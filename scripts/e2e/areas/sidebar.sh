@@ -53,7 +53,7 @@ area_sidebar() {
   # The mark's own frame: 24 wide, centred 15 in from the row's right edge (6 in from the sidebar's).
   cx=$(state | jq -r '.sidebar_w - 6 - 15')
   click_xy "$cx" "$hy"; sleep_ms 600
-  # A shell that is still busy asks first, as in Kore; that is the app working, so answer it.
+  # A shell that is still busy asks first, as in the reference design; that is the app working, so answer it.
   k=$(state | jq -r '(.window as $w|[.windows[]|select(.number==$w)][0].overlay)')
   [ "$k" = "dialog" ] && dismiss_dialog Close
   expect '.tabs==1' "1 tab after the close mark (overlay after the click: $k)"; E

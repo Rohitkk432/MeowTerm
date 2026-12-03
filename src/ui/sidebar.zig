@@ -55,10 +55,10 @@ pub const State = struct {
     attach_n: usize = 0,
     /// The sidebar has the keyboard (`focus_sidebar`): Up and Down change tab, Return or Escape leave.
     kbd: bool = false,
-    /// Row glides and fades (KORE-LOOK M11).
+    /// Row glides and fades.
     anim: rowanim.Tracker = .{},
     anim_ticking: bool = false,
-    /// A working agent row drew its sliding underline in the last frame: the next frame is due (Kore `ActivityUnderline`).
+    /// A working agent row drew its sliding underline in the last frame: the next frame is due.
     pulse_wanted: bool = false,
     pulse_ticking: bool = false,
 };
@@ -121,7 +121,7 @@ fn animTick(ctx: ?*anyopaque) callconv(.c) void {
 }
 
 const color_names = [8][:0]const u8{ "Blue", "Teal", "Green", "Sand", "Orange", "Rose", "Violet", "Grey" };
-// Kore's twelve (Settings/TabLooks.swift:16), 3.4 row 27.
+// The reference design's twelve (Settings/TabLooks.swift:16), 3.4 row 27.
 const presets = [12][:0]const u8{ "🤖", "🧠", "⚡", "🔥", "🐛", "🧪", "📦", "🚀", "🛠", "📝", "🔍", "⭐" };
 
 // Menu tags
@@ -354,17 +354,17 @@ fn itemFirstRow(w: *Win, g: usize) usize {
 /// The mark of a tab: its emoji, else the number (only when `tab-numbering` is on), else the `terminal` symbol.
 pub fn drawTabMark(t: *const ws.Tab, ordinal: usize, cx: f64, cy: f64, active: bool, tint: theme.Color, agent_claude: ?bool, working: bool, board_state: agents.BoardState) void {
     const pal = window.palette;
-    // Kore `TabMark`: a working chat shows the spinner, whatever its icon is; the logo or the emoji come back when it idles.
-    // The spinner takes the CLI's colour: Claude's orange, the others plain white (Kore `WorkingSpinner.tint`).
+    // the reference design `TabMark`: a working chat shows the spinner, whatever its icon is; the logo or the emoji come back when it idles.
+    // The spinner takes the CLI's colour: Claude's orange, the others plain white.
     if (working) if (agent_claude) |claude| {
-        const spin = if (claude) agentbar.claude_color else pal.text; // Kore multiplies a white image; on a light theme white would vanish (K4)
+        const spin = if (claude) agentbar.claude_color else pal.text; // The reference design multiplies a white image; on a light theme white would vanish (K4)
         return draw.spinner(cx, cy, z(look.space.xxl), spin, if (overlay.reduceMotion()) 0 else rowanim.spinnerStep(nowMs()));
     };
     if (t.icon) |ic| {
         const sz = z(look.font.tab_emoji);
         text(ic, cx - z(S.mark_emoji_box) / 2, cy - (sz + 5) / 2 + 1, z(S.mark_emoji_box) + 4, sz, pal.text, false);
     } else if (agent_claude) |claude| {
-        // Kore's mark of an agent tab is the provider's logo, or the emoji set for the provider in Settings
+        // The reference design's mark of an agent tab is the provider's logo, or the emoji set for the provider in Settings
         // (`TabLooks.providerIcons`); a coloured dot stands in without the file.
         const own = if (claude) runtime.settings.agent_icon_claude else runtime.settings.agent_icon_kiro;
         if (own.len > 0) {
@@ -378,7 +378,7 @@ pub fn drawTabMark(t: *const ws.Tab, ordinal: usize, cx: f64, cy: f64, active: b
         const n = std.fmt.bufPrint(&one, "{d}", .{ordinal}) catch "";
         draw.textMid(n, cx - z(S.mark_box) / 2 + z(4), cy, z(S.mark_box), z(look.font.caption), pal.tertiary, .regular);
     } else switch (t.kind()) {
-        // R6 and R5: a board is a grid, a file has the symbol of its kind (Kore `FileIcon`).
+        // R6 and R5: a board is a grid, a file has the symbol of its kind.
         .board => {
             // The grid takes its tiles' most urgent state: the accent while an agent waits for you, and a dot while one works.
             const st = board_state;
@@ -402,7 +402,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const st = &w.side_state;
     fillRect(b, pal.background, 1);
     defer {
-        // 30 frames a second while an agent row works, as Kore's `TimelineView(.animation(minimumInterval: 1/30))`.
+        // 30 frames a second while an agent row works, as the reference design's `TimelineView(.animation(minimumInterval: 1/30))`.
         if (st.pulse_wanted and !st.pulse_ticking and !overlay.reduceMotion()) {
             st.pulse_ticking = true;
             u.onMainAfter(33, @ptrFromInt(w.uid), pulseTick);
@@ -458,20 +458,20 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 draw.textMid(g.name, x, cy, @max(0, name_right - x - z(S.header_gap)), z(look.font.label), gc, .regular);
                 if (busy) fillDot(count_x - z(S.group_dot), cy, z(S.point), pal.accent);
                 draw.textMid(count, count_x, cy, count_w + 2, z(look.font.label), pal.tertiary, .regular);
-                // Kore shows a group's close mark always.
+                // the reference design shows a group's close mark always.
                 draw.symbolAt("xmark", close_cx, cy, z(look.font.glyph_close), look.weight.bold, pal.secondary, 1);
             },
             .tab => |id| {
                 const t = w.model.tab(id) orelse continue;
                 const gid = w.model.groupOf(id);
                 const active = id == w.model.active;
-                // Kore insets a member's whole row by 10 (`.padding(.leading, Space.lg)`): fill, hover, outline and
+                // the reference design insets a member's whole row by 10 (`.padding(.leading, Space.lg)`): fill, hover, outline and
                 // the underline start there. The group line sits on the full row's left edge, outside the inset.
                 const tab_rect = if (gid != null) u.Rect{ .x = rect.x + z(S.member_indent), .y = rect.y, .w = rect.w - z(S.member_indent), .h = rect.h } else rect;
                 var detail_buf: [192]u8 = undefined;
                 const agent = if (narrow) null else agents.sidebarInfo(w, id, &detail_buf);
                 if (active and st.kbd) fillRound(tab_rect, radius, pal.accent, look.alpha.selected_focused) else if (active) fillRound(tab_rect, radius, pal.surface, dim) else if (hovered) fillRound(tab_rect, radius, pal.surface, look.alpha.tab_hover * dim);
-                // A detail row has a thin border, stronger on the selected tab (Kore `TabItem` overlay).
+                // A detail row has a thin border, stronger on the selected tab.
                 if (agent != null) draw.strokeRound(tab_rect, radius, pal.text, if (active) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
                 // The keyboard has the sidebar (focus_sidebar): a ring on the row Up and Down move.
                 if (st.kbd and active) draw.strokeRound(tab_rect, radius, pal.accent, look.alpha.line, look.stroke.emphasis);
@@ -484,9 +484,9 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 const tab_label_color = tab_color orelse base;
                 // The mark's box is its own width: 16 for an emoji, 14 otherwise.
                 const box = z(if (t.icon != null) S.mark_emoji_box else S.mark_box);
-                // Collapsed, the mark is centred in the row after Kore's 6 point leading pad (`.padding(.leading, Space.sm)`).
+                // Collapsed, the mark is centred in the row after the reference design's 6 point leading pad (`.padding(.leading, Space.sm)`).
                 const mark_cx = if (narrow) tab_rect.x + (z(look.space.sm) + tab_rect.w) / 2 else tab_rect.x + z(S.mark_x) + box / 2;
-                // The detail row's content sits between 4 above and 8 below (Kore pads `Space.xs` top, `Space.md` bottom).
+                // The detail row's content sits between 4 above and 8 below.
                 const mark_cy = if (agent != null) ytop + h / 2 - z(2) else cy;
                 const kind = agents.entryOfTab(w, id);
                 const agent_claude: ?bool = if (kind) |e| (if (e.reading()) |rd| rd.provider == .claude else null) else null;
@@ -499,10 +499,10 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 const name_right = close_cx - z(S.close_box) / 2 - z(look.space.xs);
                 const title = w.model.displayTitle(id);
                 const file_path = w.model.filePathOf(id);
-                // A file deleted on disk has a struck-through title (Kore `.strikethrough(file.notice == .deleted)`).
+                // A file deleted on disk has a struck-through title.
                 const gone = if (file_path) |fp| fileGone(fp) else false;
                 const face: draw.Face = if (gone) .strike else if (t.isPreview()) .italic else .regular;
-                // Kore `TabMark.fileTint`: a file deleted on disk is `Theme.Git.deleted` (the danger colour), struck through.
+                // the reference design `TabMark.fileTint`: a file deleted on disk is `Theme.Git.deleted` (the danger colour), struck through.
                 const label_color = if (gone) pal.danger else tab_label_color;
                 var parent_buf: [96]u8 = undefined;
                 var text_right = name_right;
@@ -515,7 +515,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                     draw.textCut(parent, .head, text_right + z(look.space.md), cy, pw, z(look.font.label), pal.tertiary);
                 };
                 if (agent) |ag| {
-                    // Kore's `TabDetail`: name, then "Claude · model" and "folder · Working · 2 agents", both 12 tertiary;
+                    // The reference design's `TabDetail`: name, then "Claude · model" and "folder · Working · 2 agents", both 12 tertiary;
                     // a sliding band along the foot while the agent works (`TabActivity`).
                     draw.textMid(title, name_x, ytop + z(S.agent_name_y), @max(0, text_right - name_x), z(look.font.body), label_color, face);
                     draw.textMid(ag.a, name_x, ytop + z(S.agent_line1_y), @max(0, name_right - name_x), z(look.font.label), pal.tertiary, .regular);
@@ -609,7 +609,7 @@ fn drawDropMarks(w: *Win, b: u.Rect) void {
     draw.fillCapsule(.{ .x = pad, .y = y - look.stroke.emphasis / 2, .w = b.w - 2 * pad, .h = look.stroke.emphasis }, pal.accent, 1);
 }
 
-/// `inset` is a member row's 10 point inset: Kore's outline is part of the tab item, inside it.
+/// `inset` is a member row's 10 point inset: The reference design's outline is part of the tab item, inside it.
 fn dwellOutline(rows: []const ws.Row, row: usize, scroll: f64, width: f64, c: theme.Color, inset: f64) void {
     const pad = z(S.list_pad);
     const r = u.Rect{ .x = pad + inset, .y = geometry.rowTop(rows, row, scroll), .w = width - 2 * pad - inset, .h = geometry.rowHeight(rows, row) };
@@ -642,7 +642,7 @@ fn tipFor(w: *Win, p: u.Point) ?[]const u8 {
             .header => "Close group and its tabs",
         },
         .body => return switch (w.rows.items[h.row]) {
-            // Kore `TabItem.help`: a file tab adds its path under the title, and says when it is gone.
+            // the reference design `TabItem.help`: a file tab adds its path under the title, and says when it is gone.
             .tab => |id| if (w.model.filePathOf(id)) |fp| std.fmt.bufPrint(&tip_buf, "{s}\n{s}{s}", .{
                 w.model.displayTitle(id),
                 if (!fileGone(fp)) "" else "Deleted on disk\n",
@@ -692,7 +692,7 @@ fn mouseDragged(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
         st.drag_row = row;
         st.target = null;
     }
-    // Over a shown board a chat tab lands on it where the ghost shows, as from the strip (Kore `boardUnder`).
+    // Over a shown board a chat tab lands on it where the ghost shows, as from the strip.
     st.over_board = false;
     if (down.row != null and st.drag_row < w.rows.items.len) switch (w.rows.items[st.drag_row]) {
         .tab => |id| {
@@ -899,10 +899,10 @@ fn buildItems(a: std.mem.Allocator, w: *Win, row: usize) ?[]const Item {
         .tab => |id| {
             const t = w.model.tab(id) orelse return null;
             st.menu = .{ .is_group = false, .id = id };
-            // Kore `TabItem` menu (WorkspaceView.swift:1514-1560): Keep Open for a preview tab, Rename, Tab Icon,
+            // the reference design `TabItem` menu (WorkspaceView.swift:1514-1560): Keep Open for a preview tab, Rename, Tab Icon,
             // Tab Colour, then the group entries, then Close Tab.
             if (t.isPreview()) out.append(a, .{ .title = "Keep Open", .tag = T_KEEP }) catch return null;
-            // Kore enables Rename for chats only and offers Icon, Colour and Attach there only: a terminal or agent
+            // the reference design enables Rename for chats only and offers Icon, Colour and Attach there only: a terminal or agent
             // tab is the chat here; a file tab has no name of its own, a board keeps Rename (it has no other way).
             const chat_like = !t.isBoard() and !(t.panes.root.* == .leaf and t.panes.root.leaf.kind == .file);
             out.append(a, .{ .title = "Rename…", .enabled = t.isBoard() or chat_like, .tag = T_RENAME }) catch return null;
@@ -929,7 +929,7 @@ fn buildItems(a: std.mem.Allocator, w: *Win, row: usize) ?[]const Item {
                 colors[color_names.len + 1] = .{ .title = "Default", .tag = T_COLOR - 1, .checked = t.color == null };
                 out.append(a, .{ .title = "Tab Colour", .children = colors }) catch return null;
             }
-            // A tab goes onto a board: into one of its sections, or a new one (Kore `Attach to <board>`).
+            // A tab goes onto a board: into one of its sections, or a new one.
             st.attach_n = 0;
             if (chat_like) for (w.model.items.items) |it| {
                 const tabs: []const ws.Tab = switch (it) {
@@ -978,7 +978,7 @@ fn buildItems(a: std.mem.Allocator, w: *Win, row: usize) ?[]const Item {
         .header => |gid| {
             _ = w.model.group(gid) orelse return null;
             st.menu = .{ .is_group = true, .id = gid };
-            // Kore header menu (WorkspaceView.swift:1301-1309): the rest is in the editing popover.
+            // the reference design header menu (WorkspaceView.swift:1301-1309): the rest is in the editing popover.
             out.append(a, .{ .title = "Edit Group…", .tag = T_EDIT_GROUP }) catch return null;
             out.append(a, .{ .title = "New Tab in Group", .tag = T_NEW_IN_GROUP }) catch return null;
             out.append(a, .{ .title = "Ungroup", .tag = T_UNGROUP }) catch return null;
@@ -996,7 +996,7 @@ pub fn tabMenuAt(w: *Win, view: objc.Object, p: u.Point, row: usize) void {
     overlay.showMenu(w.ns, view, p, items, w, menuPicked);
 }
 
-/// The context menu of a group row, as `tabMenuAt`: the editing popover of Kore needs the sidebar's row, so
+/// The context menu of a group row, as `tabMenuAt`: the editing popover of the reference design needs the sidebar's row, so
 /// the strip gets the menu.
 pub fn groupMenuAt(w: *Win, view: objc.Object, p: u.Point, row: usize) void {
     if (row >= w.rows.items.len or w.rows.items[row] != .header) return;

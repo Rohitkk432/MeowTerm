@@ -1,9 +1,9 @@
-//! Markdown for the renderer (Kore `MarkdownRenderer`): the text as a flat list of styled runs the view turns into
+//! Markdown for the renderer: the text as a flat list of styled runs the view turns into
 //! an attributed string. Blocks: headings, paragraphs, fenced code, quotes, bullet and numbered lists (with task
 //! boxes), rules and pipe tables, block quotes that nest and hold any block, a picture alone on a line (`![alt](src)`
-//! or `<img src alt>`: Kore's one HTML block), and a mermaid fence (drawn by the view). Inline: code, bold, italic,
+//! or `<img src alt>`: The reference design's one HTML block), and a mermaid fence (drawn by the view). Inline: code, bold, italic,
 //! strike, links, images in a line of text (their alt text). Pure Zig.
-//! shortcut: a quote's lazy continuation line (no `>`) ends the quote; Kore's parser continues the paragraph.
+//! shortcut: a quote's lazy continuation line (no `>`) ends the quote; the reference design's parser continues the paragraph.
 const std = @import("std");
 
 /// `image`: a picture alone on its line (`text` is its alt, `link` its source). `diagram`: a mermaid fence (`text` is
@@ -48,7 +48,7 @@ fn isRule(t: []const u8) bool {
     return true;
 }
 
-/// A fence whose info string is `mermaid`: the view draws it as a diagram (Kore `MarkdownSegment.split`).
+/// A fence whose info string is `mermaid`: the view draws it as a diagram.
 fn isMermaid(line: []const u8) bool {
     const t = std.mem.trimStart(u8, line, " ");
     const info = std.mem.trim(u8, std.mem.trimStart(u8, t, "`~"), " \t");
@@ -57,7 +57,7 @@ fn isMermaid(line: []const u8) bool {
 
 pub const Picture = struct { src: []const u8, alt: []const u8 };
 
-/// `![alt](src)` or `<img src="..." alt="...">` alone on its line (Kore `standaloneImage`); a title after the source
+/// `![alt](src)` or `<img src="..." alt="...">` alone on its line; a title after the source
 /// and `<>` around it are dropped.
 pub fn standaloneImage(line: []const u8) ?Picture {
     const s = std.mem.trim(u8, line, " \t");

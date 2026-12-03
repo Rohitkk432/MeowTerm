@@ -1,4 +1,4 @@
-//! The hex view's arithmetic (Kore `HexRenderer`, `Size.Hex`): which character column a byte stands in, which byte a
+//! The hex view's arithmetic: which character column a byte stands in, which byte a
 //! column means, how many rows a file has, how a row maps to the scroll position when the file is too long for one
 //! view, and what the status row says. Pure Zig, so it is tested without a window.
 const std = @import("std");
@@ -75,7 +75,7 @@ pub fn status(buf: []u8, caret: i64, selected: i64) []const u8 {
     return std.fmt.bufPrint(buf, "Offset 0x{X:0>8}", .{@as(u64, @intCast(caret))}) catch "";
 }
 
-/// A file whose head does not decode as text opens as hex (Kore `FileInfo.isText`): no NUL byte, and valid UTF-8 (a
+/// A file whose head does not decode as text opens as hex: no NUL byte, and valid UTF-8 (a
 /// sequence cut at the end of a full head still counts) or UTF-16 with a byte order mark.
 pub fn headIsText(head: []const u8, full: bool) bool {
     if (head.len >= 2 and ((head[0] == 0xFF and head[1] == 0xFE) or (head[0] == 0xFE and head[1] == 0xFF))) return true;
@@ -112,7 +112,7 @@ pub fn copyText(out: []u8, bytes: []const u8, ascii: bool) []const u8 {
     return out[0..n];
 }
 
-test "columns follow Kore's layout" {
+test "columns follow the reference design's layout" {
     try std.testing.expectEqual(@as(usize, 11), hexStart());
     try std.testing.expectEqual(@as(usize, 11), hexColumn(0));
     try std.testing.expectEqual(@as(usize, 11 + 8 * 3 + 1), hexColumn(8));

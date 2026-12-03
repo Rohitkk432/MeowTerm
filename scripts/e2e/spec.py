@@ -51,7 +51,7 @@ Sources: `docs/dev-notes/audits/PARITY-AUDIT*.md`, the manual checklists in `doc
 | Focus guard | `lsappinfo front` is read before every step (`guard` in `lib.sh`). If the front app is the test app the run aborts with exit 3 and a `BLOCKED` file. The state query also reports `active`; `SUITE-01` asserts it is false at the end. |
 | Isolation | The test app has its own bundle id (`dev.rohit.meowterm.e2e`), data folder (`MEOWTERM_HOME`, default `~/.meowterm-e2e`), socket and config. `HOME` is moved to `<dir>/home`, so shells, `~/.claude`, `~/.kiro` and Ghostty's lookups stay inside. Without `MEOWTERM_HOME` (or the `MeowTermE2EHome` default of the test bundle id) the test build exits. Nothing under `~/Library/Application Support/MeowTerm` or `~/.config/meowterm` is read or written, and the running MeowTerm is never touched. |
 | History uses fakes | `fixture.py` writes three fake Claude chats and two fake Kiro sessions into the test HOME. |
-| One instance at a time | MeowTerm runs, quits by its own pid, then Kore is captured. |
+| One instance at a time | MeowTerm runs, quits by its own pid, then the reference app is captured. |
 | Disk | The run stops (exit 4) under 8 GB free. `zig-out-e2e` is deleted after the run; only `docs/e2e/latest` is kept. |
 
 ## 2. Test mode

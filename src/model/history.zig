@@ -1,7 +1,7 @@
-//! The history store (KORE-AGENT 3.8): stars, names, archive and delete flags for CLI sessions, kept
+//! The history store: stars, names, archive and delete flags for CLI sessions, kept
 //! in one MeowTerm-owned file, `history.json`. The CLIs' own session files are never written. Also the
 //! list rules (search, filters, sort), the selection used by the modal, bulk edits, the age text and
-//! the one-time import of Kore's metadata. Pure Zig apart from the file load and save.
+//! the one-time import of the reference design's metadata. Pure Zig apart from the file load and save.
 const std = @import("std");
 const files = @import("../agent/session_files.zig");
 const fsutil = @import("../agent/fsutil.zig");
@@ -419,7 +419,7 @@ pub fn archivedCount(store: *const Store, sums: []const Summary, q: Query) usize
     return n;
 }
 
-/// Kore's age text: `now`, `Nm`, `Nh`, `Nd` up to 6 days, then `Mon D`.
+/// The reference design's age text: `now`, `Nm`, `Nh`, `Nd` up to 6 days, then `Mon D`.
 pub fn ageText(buf: []u8, now: i64, then: i64) []const u8 {
     const d = now - then;
     if (then <= 0) return "";
@@ -614,11 +614,11 @@ pub fn bulkRename(gpa: std.mem.Allocator, store: *Store, sums: []const Summary, 
     return done;
 }
 
-// Kore import
+// the reference design import
 
 pub const Imported = struct { starred: usize = 0, deleted: usize = 0, renamed: usize = 0, archived: usize = 0 };
 
-/// Kore keeps ids unprefixed; the provider comes from the listing, else from the id's shape (Kiro ids start `sess_`).
+/// the reference design keeps ids unprefixed; the provider comes from the listing, else from the id's shape (Kiro ids start `sess_`).
 fn guessProvider(known: []const Summary, id: []const u8) Provider {
     for (known) |s| if (std.mem.eql(u8, s.id, id)) return s.provider;
     return if (std.mem.startsWith(u8, id, "sess_")) .kiro else .claude;
@@ -647,8 +647,8 @@ fn importIds(store: *Store, json: ?[]const u8, known: []const Summary, now: i64,
     return n;
 }
 
-/// One-time import of Kore's `important.json`, `deleted-sessions.json`, `session-titles.json` and its
-/// `archivedClaudeSessions` default (as JSON). Kore's files are only read. An entry the store already
+/// One-time import of the reference design's `important.json`, `deleted-sessions.json`, `session-titles.json` and its
+/// `archivedClaudeSessions` default (as JSON). The reference design's files are only read. An entry the store already
 /// has a newer stamp for is kept (imports are stamped 1, older than any user edit).
 pub fn importKore(store: *Store, important: ?[]const u8, deleted: ?[]const u8, titles: ?[]const u8, archived: ?[]const u8, known: []const Summary) Imported {
     var r = Imported{};
@@ -868,7 +868,7 @@ test "sort: updated, created, starred first" {
     try std.testing.expectEqualSlices(usize, &.{ 0, 2, 1 }, sf);
 }
 
-test "age text follows Kore" {
+test "age text follows the reference design" {
     var b: [16]u8 = undefined;
     const now: i64 = 1_800_000_000;
     try std.testing.expectEqualStrings("now", ageText(&b, now, now - 30));
@@ -955,7 +955,7 @@ test "bulk rename: pattern, prefix and numbering" {
     try std.testing.expect(st.get(.claude, "b") == null);
 }
 
-test "kore import: stars, deletes, names and archive, provider by listing or id shape" {
+test "legacy import: stars, deletes, names and archive, provider by listing or id shape" {
     const gpa = std.testing.allocator;
     var st = Store.init(gpa);
     defer st.deinit();

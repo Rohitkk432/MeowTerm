@@ -1,5 +1,5 @@
 //! A small backtracking regular expression engine over UTF-8 bytes, for the editor's find bar and the
-//! project search (Kore uses `NSRegularExpression`; Zig's standard library has none). Pure Zig.
+//! project search. Pure Zig.
 //!
 //! Supported (the part of ICU's syntax that find and search use): literals and escapes (`\n \t \r \f \v
 //! \xHH \x{H..} \uHHHH`), `.` (not a newline), classes `[a-z] [^..]` with `\d \w \s` inside, `\d \D \w \W \s

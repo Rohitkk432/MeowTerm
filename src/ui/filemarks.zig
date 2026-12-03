@@ -1,5 +1,5 @@
 //! What the file views share about the window's folder and the agent's latest turn: the folder Go to File works in,
-//! and the "+n -m" marks with a pulsing point (Kore `Touch`). Kept from the removed explorer.
+//! and the "+n -m" marks with a pulsing point. Kept from the removed explorer.
 const std = @import("std");
 const look = @import("look.zig");
 const draw = @import("draw.zig");
@@ -23,7 +23,7 @@ pub fn rootFor(w: *Win) []const u8 {
     return std.mem.span(std.c.getenv("HOME") orelse "/");
 }
 
-/// The point pulses (Kore `BlinkingDot`: 0.5 s each way down to 35 percent); the caller redraws while `pulse_wanted`.
+/// The point pulses; the caller redraws while `pulse_wanted`.
 pub var pulse_wanted = false;
 
 extern fn CFAbsoluteTimeGetCurrent() f64;

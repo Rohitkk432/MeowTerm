@@ -1,11 +1,11 @@
-//! JSON and JSON Lines as a tree drawn by hand (Kore `JSONRenderer`, look section 2): the explorer tree's rows, the
+//! JSON and JSON Lines as a tree drawn by hand: the explorer tree's rows, the
 //! editor's colours in the Code font, the roots and the level under them open, a chevron on each container, indent
 //! guides (the selected row's parent's brighter), a line number for each JSON Lines root, the selected node's path in
 //! the status row, Copy Value and Copy Path, and ⌘F to filter by key or value (the matches and the containers above
 //! them stay, lit). A double click or the chevron opens a node, with ⌥ everything under it. Only the visible rows are
 //! drawn. A document that does not parse stays in the editor with the caret on the bad line.
-//! shortcut: a string shows as the parser decoded it (Kore shows its escapes as written), and the tree keeps the
-//! whole parsed document in memory (Kore indexes bytes); the render limit (5 MB) keeps that small.
+//! shortcut: a string shows as the parser decoded it, and the tree keeps the
+//! whole parsed document in memory; the render limit (5 MB) keeps that small.
 const std = @import("std");
 const u = @import("../../app/objc_util.zig");
 const objc = u.objc;
@@ -65,7 +65,7 @@ fn yesArg(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) bool {
     return true;
 }
 
-// Geometry (Kore `Size.Tree`, `Size.JSONTree`)
+// Geometry
 
 fn rowH() f64 {
     return @round(c.z(look.grid.json_row));
@@ -133,7 +133,7 @@ fn measureGutter(d: *Data) void {
 
 const Seg = struct { text: []const u8, color: theme.Color };
 
-/// `"users": [] 3 items`, `0: {} 5 keys`, `"name": "Ada"`, `true` (Kore `label`), as runs with their colours.
+/// `"users": [] 3 items`, `0: {} 5 keys`, `"name": "Ada"`, `true`, as runs with their colours.
 fn labelSegs(d: *const Data, row: jsonindex.Row, p: theme.Palette, out: *[5]Seg, buf: []u8, vbuf: []u8) usize {
     const t = &d.tree;
     const n = t.nodes[row.node];
@@ -263,7 +263,7 @@ fn drawTree(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
 
 // Facts
 
-/// The path, the matches and the size, as the status row shows them (Kore `reportFacts`).
+/// The path, the matches and the size, as the status row shows them.
 fn reportFacts(d: *Data) void {
     const fv = d.fv orelse return;
     var buf: [fv_mod.facts_cap]u8 = undefined;
@@ -435,7 +435,7 @@ fn keyDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
 
 var tip_buf: [2100]u8 = undefined;
 
-/// The full value of a cut-off row (Kore sets it as the tree's tool tip).
+/// The full value of a cut-off row.
 fn tipAt(view: u.Id, pt: u.Point) ?[]const u8 {
     const d = dataOf(view) orelse return null;
     const row = rowAt(d, pt.y) orelse return null;
@@ -485,7 +485,7 @@ fn menuPicked(ctx: ?*anyopaque, tag: i64) void {
     if (tag == T_VALUE) copyValue(d, n) else if (tag == T_PATH) copyPath(d, n);
 }
 
-/// A right click selects the row and offers Copy Value and Copy Path in MeowTerm's own menu (Kore `rightMouseDown`).
+/// A right click selects the row and offers Copy Value and Copy Path in MeowTerm's own menu.
 fn rightDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const d = dataOf(self) orelse return;
     const fv = d.fv orelse return;

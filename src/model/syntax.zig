@@ -1,8 +1,8 @@
-//! Syntax colouring for the file editor (R5), after Kore's `Syntax.swift` code scanner: one scanner,
+//! Syntax colouring for the file editor (R5), after the reference design's `Syntax.swift` code scanner: one scanner,
 //! configured per language by keywords, comment and quote styles. It works line by line, so the
 //! editor colours only what is on screen: each line starts from the state the line before ended in.
 //! Offsets are bytes of the line; the UI converts them to UTF-16 (`utf16Len`). Pure Zig.
-//! Markdown and markup (HTML, XML) have their own line scanners below (Kore `Syntax.swift`'s two extra scanners).
+//! Markdown and markup (HTML, XML) have their own line scanners below.
 //! A markup tag that runs over several lines keeps its colours on every line (the `tag` state).
 const std = @import("std");
 
@@ -415,7 +415,7 @@ fn scanMarkdown(gpa: std.mem.Allocator, s: []const u8, start: State, out: *std.A
             };
             if (close + 1 < s.len and s[close + 1] == '(') {
                 if (std.mem.indexOfScalarPos(u8, s, close + 2, ')')) |e| {
-                    // Kore draws the whole link in the accent (`Files.swift` `Syntax.link`).
+                    // the reference design draws the whole link in the accent (`Files.swift` `Syntax.link`).
                     try out.append(gpa, .{ .start = i, .end = e + 1, .kind = .link });
                     i = e + 1;
                     continue;

@@ -1,4 +1,4 @@
-//! When MeowTerm makes a sound or bounces the Dock (KORE-PARITY N1, N2). Pure so it can be tested.
+//! When MeowTerm makes a sound or bounces the Dock. Pure so it can be tested.
 const std = @import("std");
 
 pub const Kind = enum { bell, notification, finished, approval };
@@ -10,7 +10,7 @@ pub fn shouldAlert(app_active: bool, background_tab: bool) bool {
     return !app_active or background_tab;
 }
 
-/// A desktop notification (an approval, in Kore's words) bounces until the app is activated; a bell
+/// A desktop notification (an approval, in the reference design's words) bounces until the app is activated; a bell
 /// or a finished command bounces once.
 pub fn bounce(kind: Kind) Bounce {
     return if (kind == .notification or kind == .approval) .critical else .informational;

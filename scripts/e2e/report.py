@@ -25,7 +25,7 @@ o += ["", "## Resources and focus", "", "| Item | Value |", "| --- | --- |",
       "| Focus guard checks | %s |" % rd("guard_count", "0"),
       "| MeowTerm ever front app | %s |" % ("YES, run aborted" if os.path.exists(os.path.join(out, "BLOCKED")) else "no"),
       "| App active at the end | %s |" % (rd("focus.log").split("active_at_end=")[-1].split()[0] if "active_at_end=" in rd("focus.log") else "n/a")]
-kore = sorted(glob.glob(os.path.join(out, "kore", "kore-*.png")))
-if kore:
-    o += ["", "## Kore captures", "", "| File |", "| --- |"] + ["| kore/%s |" % os.path.basename(k) for k in kore]
+ref = sorted(glob.glob(os.path.join(out, "reference", "ref-*.png")))
+if ref:
+    o += ["", "## Reference captures", "", "| File |", "| --- |"] + ["| reference/%s |" % os.path.basename(k) for k in ref]
 print("\n".join(o))

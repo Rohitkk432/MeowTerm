@@ -1,6 +1,6 @@
 //! How MeowTerm drives a CLI that runs in a terminal tab: the command lines it types, the mode
 //! cycle, the queue of picks made while the agent works, and the rule for typing safely. Ported from
-//! Kore's CLIControl.swift and GhosttyChat.swift. Pure: it builds strings and decides, it types nothing.
+//! The reference design's CLIControl.swift and GhosttyChat.swift. Pure: it builds strings and decides, it types nothing.
 const std = @import("std");
 const files = @import("session_files.zig");
 
@@ -413,7 +413,7 @@ pub fn midTurn(a: ModeAction) bool {
     };
 }
 
-/// The plan for typing into a Claude prompt, from what is on screen (Kore `GhosttyChat.swift:312-346`).
+/// The plan for typing into a Claude prompt, from what is on screen.
 pub const TypePlan = union(enum) {
     refuse: []const u8,
     /// Send Ctrl+E then Ctrl+U first to cut a one-line draft, then the text, then Return.

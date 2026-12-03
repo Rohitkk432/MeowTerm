@@ -1,4 +1,4 @@
-//! Which renderer shows a file (Kore `Renderers.all`): by extension, before any bytes are read. A file with a
+//! Which renderer shows a file: by extension, before any bytes are read. A file with a
 //! renderer also has its source (the editor), and the path row toggles between them. Pure Zig.
 const std = @import("std");
 
@@ -25,7 +25,7 @@ pub const Kind = enum {
         };
     }
 
-    /// The largest file the renderer takes on before the file stays in the too-large state (Kore `Limit`:
+    /// The largest file the renderer takes on before the file stays in the too-large state (the reference design `Limit`:
     /// `csvBytes`, `jsonBytes` for JSON and notebooks, `renderBytes` for the rest).
     pub fn byteLimit(self: Kind) u64 {
         return switch (self) {
@@ -47,7 +47,7 @@ fn inList(list: []const u8, word: []const u8) bool {
     return false;
 }
 
-/// The size an SVG says it has, in points: its `width` and `height`, else its `viewBox` (Kore `SVGFile.size`). Null when it
+/// The size an SVG says it has, in points: its `width` and `height`, else its `viewBox`. Null when it
 /// says neither.
 pub fn svgSize(head: []const u8) ?struct { w: f64, h: f64 } {
     const tag_start = std.mem.indexOf(u8, head, "<svg") orelse return null;
@@ -95,7 +95,7 @@ fn attrNumber(tag: []const u8, name: []const u8) ?f64 {
     return std.fmt.parseFloat(f64, t[0..end]) catch null;
 }
 
-/// 0:42, 3:07, 1:02:09 (Kore `MediaFileView.clock`): a media file's length.
+/// 0:42, 3:07, 1:02:09: a media file's length.
 pub fn clock(buf: []u8, seconds: f64) []const u8 {
     const total: u64 = @intFromFloat(@max(0, @round(seconds)));
     const h = total / 3600;
@@ -105,10 +105,10 @@ pub fn clock(buf: []u8, seconds: f64) []const u8 {
     return std.fmt.bufPrint(buf, "{d}:{d:0>2}", .{ m, s }) catch "";
 }
 
-/// Kore's order: Markdown, tables, JSON, notebooks, diagrams, web pages, then Quick Look's Office and iWork list.
+/// The reference design's order: Markdown, tables, JSON, notebooks, diagrams, web pages, then Quick Look's Office and iWork list.
 pub fn of(name: []const u8) ?Kind {
     const ext = std.fs.path.extension(name);
-    // `.babelrc` has no extension in the path sense; Kore opens it as JSON.
+    // `.babelrc` has no extension in the path sense; the reference design opens it as JSON.
     if (std.mem.eql(u8, std.fs.path.basename(name), ".babelrc")) return .json;
     if (ext.len < 2 or ext.len > 12) return null;
     var buf: [12]u8 = undefined;
@@ -124,7 +124,7 @@ pub fn of(name: []const u8) ?Kind {
     return null;
 }
 
-/// A JSON Lines file: a value a line (Kore opens `jsonl` and `ndjson` that way).
+/// A JSON Lines file: a value a line.
 pub fn jsonLines(name: []const u8) bool {
     const ext = std.fs.path.extension(name);
     return std.ascii.eqlIgnoreCase(ext, ".jsonl") or std.ascii.eqlIgnoreCase(ext, ".ndjson");
@@ -148,7 +148,7 @@ test "extensions pick their renderer" {
     try std.testing.expect(!Kind.quicklook.hasSource());
 }
 
-test "a renderer's byte limit follows Kore: CSV 50 MB, JSON and notebook 20 MB, the rest 5 MB" {
+test "a renderer's byte limit follows the reference design: CSV 50 MB, JSON and notebook 20 MB, the rest 5 MB" {
     const mb: u64 = 1024 * 1024;
     try std.testing.expectEqual(50 * mb, Kind.delimited.byteLimit());
     try std.testing.expectEqual(20 * mb, Kind.json.byteLimit());

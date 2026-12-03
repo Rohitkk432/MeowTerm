@@ -1,13 +1,13 @@
-//! Group icon images (R8, after Kore's `TabGroupViews.swift:284-400`): an icon can be an image from a
+//! Group icon images (R8, after the reference design's `TabGroupViews.swift:284-400`): an icon can be an image from a
 //! file or from an http or https link. The bytes are copied into `GroupIcons/` in the support folder,
 //! so a dead link keeps its icon. A group's icon string is then `img:<name>`. Pure: limits, name rules
 //! and file type checks, with no file access.
 const std = @import("std");
 
-/// Kore's limit: 5 MiB.
+/// The reference design's limit: 5 MiB.
 pub const max_bytes: usize = 5 << 20;
 pub const prefix = "img:";
-/// Kore's message for a link that does not give an image.
+/// The reference design's message for a link that does not give an image.
 pub const fetch_failed = "Couldn't fetch an image (http/https, under 5 MB)";
 pub const file_failed = "Couldn't use that file as an icon (an image under 5 MB)";
 

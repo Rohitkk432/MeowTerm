@@ -1,4 +1,4 @@
-//! Where a PDF or a media file was left, kept when its view is made again (the file changed on disk, a reload): Kore
+//! Where a PDF or a media file was left, kept when its view is made again (the file changed on disk, a reload): the reference design
 //! keeps a renderer's place with its tab (`RendererMemory`). The last 8 files, by path; nothing is written to disk.
 const std = @import("std");
 

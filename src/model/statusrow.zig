@@ -1,4 +1,4 @@
-//! The editor's status row (Kore `FileEditorView.swift` StatusRow, 306-352): items right aligned in an HStack
+//! The editor's status row: items right aligned in an HStack
 //! of spacing `xl`; a menu item has `xs` padding each side, a plain text has none. Pure arithmetic so the
 //! hit rectangles can be tested.
 const std = @import("std");
@@ -40,7 +40,7 @@ pub fn hit(placed: []const Placed, px: f64) ?Kind {
     return null;
 }
 
-/// Kore `FileDocument.encodingName`.
+/// the reference design `FileDocument.encodingName`.
 pub fn encodingName(enc: @import("textfile.zig").Encoding, bom: bool) []const u8 {
     return switch (enc) {
         .utf8 => if (bom) "UTF-8 with BOM" else "UTF-8",
@@ -49,7 +49,7 @@ pub fn encodingName(enc: @import("textfile.zig").Encoding, bom: bool) []const u8
     };
 }
 
-test "items sit against the right edge with Kore's spacing" {
+test "items sit against the right edge with the reference design's spacing" {
     const items = [_]Item{ .{ .kind = .caret, .text_w = 50 }, .{ .kind = .encoding, .text_w = 30 }, .{ .kind = .language, .text_w = 40 } };
     var out: [6]Placed = undefined;
     const n = place(&items, 400, 10, 12, 4, &out);

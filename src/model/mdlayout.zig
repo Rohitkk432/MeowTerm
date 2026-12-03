@@ -1,4 +1,4 @@
-//! Layout math of Markdown tables and block quotes (Kore `MarkdownTableView`, the `.quote` case of `MarkdownBlocks`),
+//! Layout math of Markdown tables and block quotes,
 //! kept apart from AppKit so it is tested. A table is a grid of cells with a 1 pt rule around each, `Inset.tableCell`
 //! 2 inside; a quote is a box indented 16 whose content is padded 4 above and below and 8 at the sides, and a quote in
 //! a quote sits inside the outer one's padding.

@@ -1,6 +1,6 @@
 //! The NSView subclass that hosts one ghostty_surface_t. Ghostty installs its own Metal layer on the
 //! view, so this class never sets a layer. Ported from Ghostty's SurfaceView_AppKit.swift (MIT) through
-//! Kore's reduced copy.
+//! The reference design's reduced copy.
 const std = @import("std");
 const c = @import("ghostty_c");
 const u = @import("../app/objc_util.zig");

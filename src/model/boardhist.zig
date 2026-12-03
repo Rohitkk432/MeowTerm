@@ -1,8 +1,8 @@
-//! Layout undo of a board (Kore `BoardHistory`): each layout step pushes the shape it replaced, ⌘Z goes
+//! Layout undo of a board: each layout step pushes the shape it replaced, ⌘Z goes
 //! back one, ⇧⌘Z forward again. A shape is the tree without its content: splits with their ratios,
 //! sections with name and colour, tiles by id. Tiles keep their terminals and files; undo moves them.
 //!
-//! A step that closed a tile gives it back on undo (Kore gives the chat back to its strip): the shape keeps
+//! A step that closed a tile gives it back on undo: the shape keeps
 //! the tile's kind, folder and file, and undo makes a fresh terminal (its shell starts again) or file view
 //! there. Redo takes such a tile out again.
 const std = @import("std");

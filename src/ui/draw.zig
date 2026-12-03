@@ -66,7 +66,7 @@ pub fn restoreState() void {
     u.cls("NSGraphicsContext").msgSend(void, "restoreGraphicsState", .{});
 }
 
-/// `digits` is the system font with equal-width digits (Kore `monospacedDigitSystemFont`); `code` is the Code font card's.
+/// `digits` is the system font with equal-width digits; `code` is the Code font card's.
 pub const Face = enum { regular, bold, medium, semibold, mono, italic, strike, digits, code };
 
 fn attrs(size: f64, c: theme.Color, face: Face) objc.Object {
@@ -81,7 +81,7 @@ fn attrsCut(size: f64, c: theme.Color, face: Face, cut: i64) objc.Object {
         .regular, .strike => nsfont.msgSend(objc.Object, "systemFontOfSize:", .{size}),
         .bold => nsfont.msgSend(objc.Object, "boldSystemFontOfSize:", .{size}),
         .medium => nsfont.msgSend(objc.Object, "systemFontOfSize:weight:", .{ size, @as(f64, 0.23) }),
-        // NSFontWeightSemibold; Kore `Chrome.display` is `.kore(30, .semibold)`.
+        // NSFontWeightSemibold.
         .semibold => nsfont.msgSend(objc.Object, "systemFontOfSize:weight:", .{ size, @as(f64, 0.3) }),
         .mono => nsfont.msgSend(objc.Object, "monospacedSystemFontOfSize:weight:", .{ size, @as(f64, 0) }),
         .digits => nsfont.msgSend(objc.Object, "monospacedDigitSystemFontOfSize:weight:", .{ size, @as(f64, 0) }),
@@ -110,7 +110,7 @@ fn lerp(a: f64, b: f64, t: f64) f64 {
     return a + (b - a) * t;
 }
 
-/// Kore `ActivityUnderline` (Shared/Kit/ActivityUnderline.swift): a capsule along `r` with a capsule band half its
+/// the reference design `ActivityUnderline` (Shared/Kit/ActivityUnderline.swift): a capsule along `r` with a capsule band half its
 /// width, filled with a linear gradient (clear, tint, clear), that slides from the left of `r` to past its right as
 /// `phase` goes 0 to 1.
 pub fn activityBand(r: u.Rect, tint: theme.Color, phase: f64) void {
@@ -128,7 +128,7 @@ pub fn activityBand(r: u.Rect, tint: theme.Color, phase: f64) void {
     grad.msgSend(void, "drawInRect:angle:", .{ band_rect, @as(f64, 0) });
 }
 
-/// Kore's working spinner (the small system `ProgressView`, tinted with the CLI's colour): twelve rounded spokes in a
+/// The reference design's working spinner (the small system `ProgressView`, tinted with the CLI's colour): twelve rounded spokes in a
 /// ring `size` across, the bright one at `step`. `step` 0 holds it still (Reduce Motion).
 pub fn spinner(cx: f64, cy: f64, size: f64, c: theme.Color, step: usize) void {
     const rowanim = @import("rowanim.zig");
@@ -162,7 +162,7 @@ pub fn textWidth(s: []const u8, size: f64, face: Face) f64 {
     return sz.w;
 }
 
-/// An SF Symbol tinted `c`, drawn into `r` in a flipped view. Kore uses the same symbol names.
+/// An SF Symbol tinted `c`, drawn into `r` in a flipped view. The reference design uses the same symbol names.
 pub fn symbol(name: [:0]const u8, r: u.Rect, c: theme.Color) void {
     const img = u.cls("NSImage").msgSend(u.Id, "imageWithSystemSymbolName:accessibilityDescription:", .{ u.str(name).value, @as(?*anyopaque, null) });
     if (img == null) return;
@@ -181,7 +181,7 @@ pub fn symbolImage(name: [:0]const u8) ?objc.Object {
     return if (img == null) null else u.obj(img);
 }
 
-/// A rounded rectangle outline with a dash pattern (Kore's group drop target, 3.4 row 26).
+/// A rounded rectangle outline with a dash pattern.
 pub fn strokeDashed(r: u.Rect, radius: f64, c: theme.Color, alpha: f64, width: f64, on: f64, off: f64) void {
     const inset = u.Rect{ .x = r.x + width / 2, .y = r.y + width / 2, .w = r.w - width, .h = r.h - width };
     const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithRoundedRect:xRadius:yRadius:", .{ inset, radius, radius });
@@ -198,7 +198,7 @@ pub fn fillCapsule(r: u.Rect, c: theme.Color, a: f64) void {
 }
 
 /// An SF Symbol of `size` points and `weight` (look.weight), centred on (cx, cy) in a flipped view.
-/// Hierarchical colour, so one-layer symbols (the ones Kore uses) take `c` whole.
+/// Hierarchical colour, so one-layer symbols (the ones the reference design uses) take `c` whole.
 pub fn symbolAt(name: [:0]const u8, cx: f64, cy: f64, size: f64, weight: f64, c: theme.Color, alpha: f64) void {
     const img = u.cls("NSImage").msgSend(u.Id, "imageWithSystemSymbolName:accessibilityDescription:", .{ u.str(name).value, @as(?*anyopaque, null) });
     if (img == null) return;
@@ -224,7 +224,7 @@ pub fn textMid(s: []const u8, x: f64, cy: f64, w: f64, size: f64, c: theme.Color
     textFace(s, x, cy - (size + 5) / 2 + 1, w, size, c, face);
 }
 
-/// Kore `SubtleButtonStyle`, full size: the one default (`primary`) is the text colour with the background
+/// the reference design `SubtleButtonStyle`, full size: the one default (`primary`) is the text colour with the background
 /// colour on it; the rest are the surface fill with a hairline; a `danger` one has red words.
 pub const ButtonKind = enum { primary, normal, danger };
 
@@ -360,7 +360,7 @@ pub fn providerMark(claude: bool, cx: f64, cy: f64, size: f64, tint: theme.Color
     if (!providerLogo(if (claude) .claude else .kiro, cx, cy, size, tint)) fillDot(cx, cy, size * 0.7, fallback);
 }
 
-/// Kore's corner marks (M8) over a panel of `r`, in `c`, grown to `progress`.
+/// The reference design's corner marks (M8) over a panel of `r`, in `c`, grown to `progress`.
 pub fn cornerMarks(r: u.Rect, radius: f64, c: theme.Color, progress: f64) void {
     const lay = @import("overlay_layout.zig");
     var pts: [lay.max_mark_points]lay.Point = undefined;

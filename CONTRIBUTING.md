@@ -24,7 +24,6 @@ The harness must not move the cursor or take keyboard focus from the person runn
 - Screenshots use `screencapture -l` on the window only.
 - A focus guard stops the run (exit 3) if MeowTerm becomes the frontmost app.
 - The run stops (exit 4) when free disk drops under 8 GB. Run one heavy step at a time.
-- `scripts/e2e/kore.sh` captures windows of the Kore reference app when it is installed. A failure there does not fail the run.
 
 ## Code layout
 
@@ -36,6 +35,14 @@ See the table in `README.md`. `src/ui/look.zig` holds every UI constant (sizes, 
 - Doc comments (`//!`, `///`) say what a file or function does and why, in plain sentences.
 - A known limit gets a comment starting `shortcut:` with the limit and when to revisit it.
 - UI strings are English only.
+
+## Releases
+
+1. Set `.version` in `build.zig.zon`. It is the only place the version is written: the build passes it to `Info.plist`, the About page and `--version`.
+2. Add an entry to `CHANGELOG.md`.
+3. Run `scripts/release.sh`. It builds with `-Doptimize=ReleaseFast` (test mode off, build number from the commit count), signs the app ad hoc, and writes `dist/MeowTerm-<version>.dmg` and `dist/MeowTerm-<version>.dmg.sha256`. `dist/` is not committed.
+4. Check the image: `hdiutil verify`, mount it read-only (`hdiutil attach -readonly -nobrowse`), read `Contents/Info.plist`, run `codesign --verify --deep --strict` on the app inside, then detach.
+5. Tag and publish the release by hand. The app is not notarised (that needs an Apple Developer ID), so Gatekeeper asks a new user to right click, Open, or to run `xattr -dr com.apple.quarantine /Applications/MeowTerm.app`.
 
 ## Commits and pull requests
 

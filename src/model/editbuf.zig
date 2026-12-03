@@ -220,7 +220,7 @@ pub fn newline(gpa: std.mem.Allocator, text: []const u8, sel: Sel, unit: []const
 }
 
 
-// Typing and line commands (Kore `CodeEditor.swift` 1296-1580)
+// Typing and line commands
 
 fn isWordByte(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c > 0x7F;
@@ -387,7 +387,7 @@ const bracket_scan_limit = 200_000;
 
 /// The bracket that pairs the one at `cursor` (the character after it), else the one before it. Offsets are
 /// bytes; the result is the offset of the partner, and the one it pairs with is `from`. Brackets inside
-/// strings and comments are counted too (Kore's editor does the same without a parse).
+/// strings and comments are counted too.
 pub fn matchBracket(text: []const u8, cursor: usize) ?struct { from: usize, to: usize } {
     const cands = [2]?usize{ if (cursor < text.len) cursor else null, if (cursor > 0) cursor - 1 else null };
     for (cands) |maybe| {
@@ -421,7 +421,7 @@ pub fn matchBracket(text: []const u8, cursor: usize) ?struct { from: usize, to: 
     return null;
 }
 
-/// Kore `FileDocument.reindent` (VS Code's Convert Indentation): each line's leading tabs and spaces are
+/// the reference design `FileDocument.reindent` (VS Code's Convert Indentation): each line's leading tabs and spaces are
 /// read as a column (a tab runs to the next multiple of `width`) and written back as tabs plus a remainder
 /// of spaces, or as spaces. Blank lines and lines with no indent are kept. Lines end at `\n`.
 /// shortcut: a lone CR or U+2028 is not a line end here (the text view holds LF), when needed split on them too.
@@ -482,7 +482,7 @@ pub const Doc = struct {
         };
     }
 
-    /// True when `text` (or the line ending) differs from what is on disk. Kore compares the whole text; a
+    /// True when `text` (or the line ending) differs from what is on disk. The reference design compares the whole text; a
     /// hash of it gives the same answer.
     pub fn isDirty(self: *const Doc, text: []const u8) bool {
         return self.line_ending != self.saved_line_ending or text.len != self.saved_len or std.hash.Wyhash.hash(0, text) != self.saved_hash;
@@ -507,7 +507,7 @@ pub const Doc = struct {
 };
 
 /// The one span where `old` and `new` differ, with the common head and tail cut off on character boundaries
-/// (Kore `FileDocument.reloadInPlace`: only what changed is replaced, so the caret and scroll stay).
+///.
 pub const Changed = struct { start: usize, old_end: usize, new_end: usize };
 
 pub fn changedSpan(old: []const u8, new: []const u8) Changed {

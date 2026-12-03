@@ -1,4 +1,4 @@
-//! The strip under a terminal (KORE-AGENT 2.2 and 2.4): launch buttons while the tab runs no agent,
+//! The strip under a terminal: launch buttons while the tab runs no agent,
 //! and the agent bar while it does. Both are 28 points high so the terminal never resizes when an agent
 //! starts. The bar holds the mode, model and effort chips, the session id with Copy, the context meter,
 //! Remote Control, Stop, Reload, Stay Awake, the usage gauge and meters, and the queue of picks made
@@ -476,7 +476,7 @@ fn barClick(w: *Win, e: *manager.Entry, part: Part, at: u.Point, view_u: u.Id) v
 /// Config values of the Stay Awake menu rows, in order; the rule has none.
 pub const awake_names = [_][]const u8{ "agents", "always", "1h", "4h", "", "off" };
 
-/// Kore's `StayAwakeModes.items`: the four modes with the current one checked and a running timer's time left
+/// The reference design's `StayAwakeModes.items`: the four modes with the current one checked and a running timer's time left
 /// after it, a rule, then Turn Off (enabled while on). `tb` holds the two timer titles.
 pub fn awakeItems(out: *[6]overlay.Item, tb: *[2][48]u8, tag_base: i64) void {
     const titles = [_][]const u8{ "While Agents Work", "Always", "For 1 Hour", "For 4 Hours" };
@@ -503,7 +503,7 @@ fn popUp(w: *Win, view: objc.Object, at: u.Point, items: []const overlay.Item) v
     _ = at.y;
 }
 
-// Plan usage meters (Kore `UsageMeters`): a small bar and a percent for Claude's 5-hour window and its week. Kiro bills in
+// Plan usage meters: a small bar and a percent for Claude's 5-hour window and its week. Kiro bills in
 // credits, so it has no meter and shows no dash.
 
 const meter_bar_w = 34.0;
@@ -571,7 +571,7 @@ fn drawMeters(x0: f64, cy: f64, hot: bool, p: theme.Palette) void {
 
 var usage_tip: [220]u8 = undefined;
 
-/// The hover text: each window's use and its reset time (Kore `Summary.tooltip`).
+/// The hover text: each window's use and its reset time.
 fn usageTip() []const u8 {
     const ur = manager.usage_reading orelse return meterStatus();
     if (ur.signed_out) return "Claude is signed out. Use /login in the CLI.";

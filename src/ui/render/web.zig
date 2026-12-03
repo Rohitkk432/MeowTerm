@@ -1,4 +1,4 @@
-//! Web pages, diagrams and Quick Look. Kore uses a `WKWebView` for exactly two renderers: HTML pages
+//! Web pages, diagrams and Quick Look. The reference design uses a `WKWebView` for exactly two renderers: HTML pages
 //! (`WebRenderer`) and Mermaid diagrams (`MermaidRenderer`), and `QLPreviewView` for Office and iWork files
 //! (`QuickLookRenderer`). MeowTerm does the same for those three and nothing else.
 //! shortcut: a page cannot reach the network because a script at document start adds a Content-Security-Policy,
@@ -91,7 +91,7 @@ pub fn buildMermaid(source: []const u8) ?objc.Object {
     return mermaid(source, null);
 }
 
-/// A diagram in a Markdown file (Kore `DiagramPage(block: true)`): no padding at the sides, no zoom, and the page's
+/// A diagram in a Markdown file: no padding at the sides, no zoom, and the page's
 /// height is posted to `b` as the column's width changes it.
 pub fn buildMermaidBlock(source: []const u8, b: *BlockCtx) ?objc.Object {
     return mermaid(source, b);
@@ -182,7 +182,7 @@ fn mermaid(source: []const u8, block: ?*BlockCtx) ?objc.Object {
     return wv;
 }
 
-/// A block posts its height as the column's width changes it (Kore's `ResizeObserver` in `koreDraw`'s script).
+/// A block posts its height as the column's width changes it.
 const height_js =
     \\addEventListener('DOMContentLoaded', () => {
     \\  let last = 0;
@@ -194,7 +194,7 @@ const height_js =
 ;
 
 /// `mtDraw(source, config)`: draws the diagram, or the reason it cannot be and the source with its lines numbered and
-/// the bad one lit (Kore's `koreDraw`).
+/// the bad one lit.
 const draw_js =
     \\(() => {
     \\  let count = 0;
@@ -244,7 +244,7 @@ const draw_js =
 
 /// An SVG as an image on a page of its own, fitted to the pane up or down: vectors stay vectors at every zoom (pinch),
 /// and SMIL or CSS animation plays. The page runs no script (an SVG shown as an image runs none of its own) and loads
-/// nothing but its own bytes (Kore `VectorPage`).
+/// nothing but its own bytes.
 pub fn buildSvg(source: []const u8) ?objc.Object {
     if (objc.getClass("WKWebView") == null) return null;
     const enc = std.base64.standard.Encoder;

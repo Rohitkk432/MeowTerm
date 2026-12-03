@@ -122,7 +122,7 @@ pub fn chooseFile(w: *wnd.Win, gid: ws.Id) void {
 
 const Job = struct { uid: u64, gid: ws.Id, url: [2049]u8, url_len: usize, icon: [60]u8 = undefined, icon_len: usize = 0 };
 
-/// Starts the download on a worker thread. `curl` does the transfer with Kore's limits: http or https
+/// Starts the download on a worker thread. `curl` does the transfer with the reference design's limits: http or https
 /// only, 15 seconds, 5 MiB; the result is checked again here (status 200, size, type, decode).
 pub fn fetchLink(w: *wnd.Win, gid: ws.Id, url: []const u8) void {
     if (!gi.validUrl(url)) return say(w, gi.fetch_failed);

@@ -1,4 +1,4 @@
-//! The Appearance page of the settings window (ui/settings.zig), laid out like Kore's theme page
+//! The Appearance page of the settings window (ui/settings.zig), laid out like the reference design's theme page
 //! (SettingsView.swift, ThemeSettings): the page title, a "Current" card with the six role swatches,
 //! a search field, and a grid of cards, each a small terminal in the theme's own colours. A click
 //! previews the theme in every terminal and in the sidebar and says "Previewing X: not saved". The
@@ -55,7 +55,7 @@ fn readNames(path: []const u8, out: *std.ArrayList([]const u8), arena: std.mem.A
     var i: u64 = 0;
     while (i < n) : (i += 1) {
         const name = u.utf8(list.msgSend(objc.Object, "objectAtIndex:", .{i}));
-        // Kore `Appearance.names`: hidden files (.DS_Store) are not themes.
+        // the reference design `Appearance.names`: hidden files (.DS_Store) are not themes.
         if (name.len == 0 or name[0] == '.') continue;
         out.append(arena, arena.dupe(u8, name) catch continue) catch {};
     }

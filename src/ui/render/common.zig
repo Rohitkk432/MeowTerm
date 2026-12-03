@@ -1,5 +1,5 @@
 //! What the renderers share: fonts, an attributed string builder, and a read-only text view in a scroll view
-//! (Kore `RendererKit.swift`). The renderers add their view to a file pane with `fileview.addContent`.
+//!. The renderers add their view to a file pane with `fileview.addContent`.
 const std = @import("std");
 const u = @import("../../app/objc_util.zig");
 const objc = u.objc;
@@ -29,7 +29,7 @@ pub fn sysFont(size: f64, bold: bool, italic: bool) objc.Object {
     return fm.msgSend(objc.Object, "convertFont:toHaveTrait:", .{ base.value, @as(u64, 1) });
 }
 
-/// Kore `KoreSettings.codeFont(size:bold:)`: the `font-family` setting (the Code font card), Menlo when unset or gone,
+/// Follows the `font-family` setting (the Code font card), Menlo when unset or gone,
 /// the system monospaced font when Menlo is gone too. The editor, the renderers and the terminal share the one family.
 pub fn monoFont(size: f64, bold: bool) objc.Object {
     // The last font asked for is kept: a drawn view asks for it for every run of every row.
@@ -89,7 +89,7 @@ pub const Style = struct {
     /// well (`markdown.zig` `drawWells`); `well_id` tells two blocks that follow each other apart.
     well: ?f64 = null,
     well_id: i64 = 0,
-    /// A Markdown code block's lines: the view shows Copy under the well on hover (Kore `MarkdownCodeBlock`).
+    /// A Markdown code block's lines: the view shows Copy under the well on hover.
     well_copy: bool = false,
     /// Extra space between the lines of a paragraph (`ChatStyle.leading`).
     line_spacing: f64 = 0,
@@ -121,7 +121,7 @@ pub fn append(ms: objc.Object, text: []const u8, s: Style) void {
     if (s.strike) d.msgSend(void, "setObject:forKey:", .{ u.cls("NSNumber").msgSend(objc.Object, "numberWithInt:", .{@as(i32, 1)}).value, key("NSStrikethrough") });
     if (s.link) |l| if (l.len > 0) {
         // A web or mail address goes to the system; anything else is a path in the file's folder, which the
-        // view's link handler opens in a preview tab (Kore `MarkdownFileView.open`).
+        // view's link handler opens in a preview tab.
         const absolute = std.mem.indexOf(u8, l, "://") != null or std.mem.startsWith(u8, l, "mailto:");
         const url = if (absolute) u.cls("NSURL").msgSend(u.Id, "URLWithString:", .{u.strn(l).value}) else u.strn(l).value;
         if (url != null) {

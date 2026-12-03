@@ -1,6 +1,6 @@
-//! CSV and TSV for the table renderer (Kore `DelimitedRenderer`, `DelimitedTable`): which character separates the
+//! CSV and TSV for the table renderer: which character separates the
 //! cells, and the cells themselves (RFC 4180: quotes, doubled quotes, line breaks inside quotes, CRLF). Pure Zig.
-//! shortcut: files stop at 100,000 rows (Kore's limit); a longer one shows the first rows and says so (`truncated`).
+//! shortcut: files stop at 100,000 rows; a longer one shows the first rows and says so (`truncated`).
 const std = @import("std");
 
 pub const Delim = enum {
@@ -28,7 +28,7 @@ pub const Delim = enum {
     }
 };
 
-/// Kore `Limit.csvRows`: a longer file shows its first rows and a note says so.
+/// the reference design `Limit.csvRows`: a longer file shows its first rows and a note says so.
 pub const max_rows = 100_000;
 
 /// A `.tsv` is tab separated. Otherwise the candidate that gives the same count (above zero) on most of the first
@@ -167,7 +167,7 @@ pub fn columnChars(t: *const Table, col: usize) usize {
     return @min(w, 60);
 }
 
-/// True when nine in ten of a column's filled cells (from row `first`) are numbers: it sorts as numbers (Kore `numeric`).
+/// True when nine in ten of a column's filled cells (from row `first`) are numbers: it sorts as numbers.
 pub fn isNumericColumn(t: *const Table, first: usize, col: usize) bool {
     var filled: usize = 0;
     var numbers: usize = 0;
@@ -248,7 +248,7 @@ pub fn order(gpa: std.mem.Allocator, t: *const Table, first: usize, col: usize, 
     return idx;
 }
 
-/// "1,204" for a status row and a note (Kore `count`: thousands separators).
+/// "1,204" for a status row and a note.
 pub fn count(buf: []u8, n: usize) []const u8 {
     var tmp: [24]u8 = undefined;
     const digits = std.fmt.bufPrint(&tmp, "{d}", .{n}) catch return "";
@@ -274,7 +274,7 @@ test "thousands separators" {
     try std.testing.expectEqualStrings("100,000", count(&b, 100000));
 }
 
-// The grid's geometry and selection (Kore `GridCanvas`): pure, so the drawn view only asks.
+// The grid's geometry and selection: pure, so the drawn view only asks.
 
 /// The table row a display row shows: the file's order is row 1 up (row 0 is the header), a sort is its list.
 pub fn tableRow(sorted: ?[]const u32, display: usize) usize {
@@ -325,7 +325,7 @@ pub const Selection = struct {
     }
 };
 
-/// The cell an arrow, page, Home or End key lands on from `cur` (Kore `keyDown`): rows and columns are clamped.
+/// The cell an arrow, page, Home or End key lands on from `cur`: rows and columns are clamped.
 pub fn step(cur: Cell, dr: i64, dc: i64, rows: usize, cols: usize) Cell {
     const r: i64 = @as(i64, @intCast(cur.row)) + dr;
     const c: i64 = @as(i64, @intCast(cur.col)) + dc;
@@ -335,7 +335,7 @@ pub fn step(cur: Cell, dr: i64, dc: i64, rows: usize, cols: usize) Cell {
     };
 }
 
-/// The selected cells as tab-separated text, a line per row (Kore `copy`). Caller frees.
+/// The selected cells as tab-separated text, a line per row. Caller frees.
 pub fn tsv(gpa: std.mem.Allocator, t: *const Table, sorted: ?[]const u32, rg: Range) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
@@ -364,7 +364,7 @@ pub fn colAt(lefts: []const f64, x: f64) ?usize {
     return lo;
 }
 
-/// The column whose right edge is within `hit / 2` of `x` (Kore `edge(atX:)`): the drag area of a column's rule.
+/// The column whose right edge is within `hit / 2` of `x`: the drag area of a column's rule.
 pub fn edgeAt(lefts: []const f64, x: f64, hit: f64) ?usize {
     if (lefts.len < 2) return null;
     const half = hit / 2;

@@ -1,4 +1,4 @@
-//! The Welcome window (R2, M19), after Kore's WelcomeView: the brand mark, the name, "Open a folder to
+//! The Welcome window (R2, M19), after the reference design's WelcomeView: the brand mark, the name, "Open a folder to
 //! start", an Open Folder button and up to five recent folders. Up and Down light a folder, Return
 //! opens it. The list is `recent-folders` in state.json (model/recents.zig).
 const std = @import("std");
@@ -68,7 +68,7 @@ const button_label = "Open Folder…";
 
 fn rowRect(i: usize) u.Rect {
     const top = recents.welcomeLayout().rows_y;
-    // Kore: the rows are the content's own 380 points wide (`RecentRow`, WelcomeView.swift:126-157).
+    // the reference design: the rows are the content's own 380 points wide (`RecentRow`, WelcomeView.swift:126-157).
     return .{ .x = content_x, .y = top + @as(f64, @floatFromInt(i)) * W.recent_pitch, .w = W.content_w, .h = W.recent_pitch - look.space.xs };
 }
 
@@ -81,7 +81,7 @@ fn drawCentred(s: []const u8, y: f64, size: f64, c: @import("theme.zig").Color, 
 fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const pal = wnd.palette;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
-    // Kore's WelcomeView sets no background: the window's own (`windowBackgroundColor`), near black in dark mode.
+    // The reference design's WelcomeView sets no background: the window's own (`windowBackgroundColor`), near black in dark mode.
     u.cls("NSColor").msgSend(objc.Object, "windowBackgroundColor", .{}).msgSend(void, "setFill", .{});
     u.rectFill(b);
     const L = recents.welcomeLayout();
@@ -89,7 +89,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     drawCentred("MeowTerm", L.title_y, look.font.display, pal.text, .semibold);
     drawCentred("Open a folder to start", L.subtitle_y, look.font.body, pal.secondary, .regular);
     const br = buttonRect();
-    // Kore's prominent button: the one primary look of `draw.button`; the symbol and the label sit over it (K2).
+    // The reference design's prominent button: the one primary look of `draw.button`; the symbol and the label sit over it (K2).
     draw.button(br, "", look.font.body, look.radius.control, .primary, hover_btn, pal);
     const tw = draw.textWidth(button_label, look.font.body, .medium);
     const sx = br.x + W.button_pad_x;
@@ -101,7 +101,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const r = rowRect(i);
         if (lit != null and lit.? == i) draw.fillRound(r, look.radius.control, pal.surface, 1);
         const cy = r.y + r.h / 2;
-        // Kore RecentRow: Inset.row (10 across), the folder, its name, a spacer of at least 12, then the parent
+        // the reference design RecentRow: Inset.row (10 across), the folder, its name, a spacer of at least 12, then the parent
         // folder (home as "~") at the right edge, tertiary, cut at the head.
         draw.symbolAt("folder", r.x + 17, cy, look.font.label, look.weight.regular, pal.secondary, 1);
         const name = std.fs.path.basename(f);
@@ -121,7 +121,7 @@ fn drawMark(y: f64) void {
     draw.appIcon(.{ .x = recents.centredX(W.w, W.mark), .y = y, .w = W.mark, .h = W.mark });
 }
 
-/// Kore `URL.abbreviatedPath`: the home folder as "~".
+/// the reference design `URL.abbreviatedPath`: the home folder as "~".
 fn abbreviated(buf: []u8, path: []const u8) []const u8 {
     const home = std.mem.span(std.c.getenv("HOME") orelse return path);
     if (home.len == 0 or !std.mem.startsWith(u8, path, home)) return path;
@@ -136,7 +136,7 @@ fn rowAt(p: u.Point) ?usize {
     return null;
 }
 
-/// Kore `.help(folder.path)`: the tooltip of a recent row is the full path.
+/// the reference design `.help(folder.path)`: the tooltip of a recent row is the full path.
 fn tooltipFor(_: u.Id, p: u.Point) ?[]const u8 {
     return if (rowAt(p)) |i| list[i] else null;
 }

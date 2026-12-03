@@ -113,7 +113,7 @@ pub fn run(a: keys.Action) void {
         .close_tab => if (w.model.active != 0) closeTabUser(w, w.model.active),
         .open_themes => settings.show(.appearance),
         .open_settings => settings.show(null),
-        // With an image in front the zoom keys zoom the picture, as Kore's viewer takes them.
+        // With an image in front the zoom keys zoom the picture, as the reference design's viewer takes them.
         .zoom_in => if (!files.imageKey(w, .in)) zoom.step(1),
         .zoom_out => if (!files.imageKey(w, .out)) zoom.step(-1),
         .zoom_reset => if (!files.imageKey(w, .fit)) zoom.reset(),
@@ -330,7 +330,7 @@ fn doClosePane2(w: *Win, id: ws.Id) void {
     afterClose(w, w.model.closeTab(id, true) catch |e| return fail("close tab", e));
 }
 
-/// A working agent counts as busy even when Ghostty sees only a shell (KORE-AGENT A13, A14).
+/// A working agent counts as busy even when Ghostty sees only a shell.
 fn agentWorking(w: *Win, id: ws.Id) bool {
     return agents.tabWorking(w, id);
 }

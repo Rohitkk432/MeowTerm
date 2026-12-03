@@ -1,6 +1,6 @@
 //! Pure layout and hit testing for the in-window overlay kit (ui/overlay.zig): tooltip, context
 //! menu, confirm dialog, popover and modal. No AppKit here, so every rule has a unit test.
-//! Numbers follow Kore: menus are 280 wide with 28 point rows (OptionsMenu.swift `Layout.Options`),
+//! Numbers follow the reference design: menus are 280 wide with 28 point rows (OptionsMenu.swift `Layout.Options`),
 //! 4 point padding, at most 260 high; the delete card is 520 wide; the modal keeps 12 points
 //! around it (HistoryModal.swift); the history panel is `min(380, window - 16)`.
 const std = @import("std");
@@ -13,7 +13,7 @@ pub fn contains(r: Rect, p: Point) bool {
     return p.x >= r.x and p.x < r.x + r.w and p.y >= r.y and p.y < r.y + r.h;
 }
 
-/// Kore `Layout.Options`.
+/// the reference design `Layout.Options`.
 pub const menu_w: f64 = 280;
 pub const menu_row: f64 = 28;
 pub const menu_max: f64 = 260;
@@ -33,7 +33,7 @@ pub const button_pad: f64 = look.dialog.button_pad;
 pub const modal_margin: f64 = look.space.xl;
 pub const popover_gap: f64 = 4;
 
-// Corner marks (M8, Kore `CornerMarks.swift`): four heavier arcs at a panel's corners. Each arm runs
+// Corner marks (M8, the reference design `CornerMarks.swift`): four heavier arcs at a panel's corners. Each arm runs
 // up to 20 points from the outer corner, or 30 percent of the shorter side, never less than the
 // arc plus 2 points of straight edge, and follows the panel's radius with its outer edge on the
 // panel's own. Shown, the arms grow out of the middle of each arc.
@@ -42,7 +42,7 @@ pub const mark_width: f64 = look.stroke.corner_mark;
 pub const mark_max_arm: f64 = 20;
 pub const mark_share: f64 = 0.3;
 pub const mark_min_straight: f64 = 2;
-/// Kore `Motion.drawIn`: 0.18 s.
+/// the reference design `Motion.drawIn`: 0.18 s.
 pub const mark_ms: i64 = 180;
 
 pub const Corner = enum { top_leading, top_trailing, bottom_leading, bottom_trailing };
@@ -200,7 +200,7 @@ pub fn menuNext(items: []const MenuItem, cur: ?usize, dir: i32) ?usize {
     return null;
 }
 
-/// First actionable item whose title starts with `ch` (case-insensitive): Kore's type to select.
+/// First actionable item whose title starts with `ch` (case-insensitive): The reference design's type to select.
 pub fn menuTypeSelect(items: []const MenuItem, ch: u8) ?usize {
     for (items, 0..) |it, i| {
         if (isActionable(it) and it.title.len > 0 and std.ascii.toLower(it.title[0]) == std.ascii.toLower(ch)) return i;
@@ -208,7 +208,7 @@ pub fn menuTypeSelect(items: []const MenuItem, ch: u8) ?usize {
     return null;
 }
 
-/// Kore `OptionsMenu.fitting`: the point is the top left; the box stays `edge` inside the window.
+/// the reference design `OptionsMenu.fitting`: the point is the top left; the box stays `edge` inside the window.
 pub fn fit(point: Point, w: f64, h: f64, bounds: Rect) Rect {
     const room = Rect{ .x = bounds.x + edge, .y = bounds.y + edge, .w = @max(0, bounds.w - 2 * edge), .h = @max(0, bounds.h - 2 * edge) };
     const fw = @min(w, room.w);
@@ -369,7 +369,7 @@ test "popover hangs under its anchor, flips above, and aligns right" {
     try std.testing.expectEqual(@as(f64, 650 - 4 - 200), low.y);
 }
 
-test "history panel width and modal rectangle follow Kore" {
+test "history panel width and modal rectangle follow the reference design" {
     try std.testing.expectEqual(@as(f64, 380), historyPanelWidth(900));
     try std.testing.expectEqual(@as(f64, 284), historyPanelWidth(300));
     try std.testing.expectEqual(@as(f64, 200), historyPanelWidth(100));

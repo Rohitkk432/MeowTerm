@@ -1,4 +1,4 @@
-//! Sidebar row motion (KORE-LOOK M11, Kore `Motion.fade`): when the list changes, a row that was
+//! Sidebar row motion: when the list changes, a row that was
 //! already there glides from where it was to where it is, and a new row fades in, both over 0.15 s
 //! with an ease-out curve. Pure: the sidebar gives it the rows' keys and tops, and asks for the
 //! offset and opacity of a row at a time. Off under Reduce Motion.
@@ -6,7 +6,7 @@ const std = @import("std");
 
 pub const duration_ms: i64 = 150;
 
-/// Kore `ActivityUnderline.period`: the underline band of a working agent row crosses in 1.6 seconds.
+/// the reference design `ActivityUnderline.period`: the underline band of a working agent row crosses in 1.6 seconds.
 pub const band_period_ms: i64 = 1600;
 
 /// Where the band is, 0 to 1, at `now_ms`.
@@ -14,7 +14,7 @@ pub fn bandPhase(now_ms: i64) f64 {
     return @as(f64, @floatFromInt(@mod(now_ms, band_period_ms))) / @as(f64, @floatFromInt(band_period_ms));
 }
 
-/// A point that fades between full and `low` opacity and back, `period_ms` each way, linear (Kore `pulse` on a blinking dot).
+/// A point that fades between full and `low` opacity and back, `period_ms` each way, linear.
 pub fn pulseAlpha(now_ms: i64, period_ms: i64, low: f64) f64 {
     const t = @as(f64, @floatFromInt(@mod(now_ms, 2 * period_ms))) / @as(f64, @floatFromInt(period_ms));
     return 1 - (1 - low) * (if (t > 1) 2 - t else t);

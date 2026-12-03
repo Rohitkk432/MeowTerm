@@ -1,4 +1,4 @@
-//! Which lines of a file differ from the last commit (Kore `LineChanges`, the editor's change bars). The
+//! Which lines of a file differ from the last commit. The
 //! reader runs `git diff --unified=0` and this parses the hunk headers: lines added or modified get a bar,
 //! and a place where lines were removed gets a triangle. A hunk keeps the old text for the peek. Pure Zig.
 const std = @import("std");
@@ -40,7 +40,7 @@ pub const Changes = struct {
     }
 
     /// Lines were added (`delta` > 0) or removed (< 0) by an edit that left the caret on 1-based `caret`: the bars below it
-    /// move with the text, and the hunk it is in grows or shrinks (Kore keeps its bars on their lines while typing).
+    /// move with the text, and the hunk it is in grows or shrinks.
     /// The next read of git replaces all of it.
     pub fn shift(self: *Changes, caret: usize, delta: i64) void {
         if (delta == 0) return;

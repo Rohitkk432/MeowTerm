@@ -1,4 +1,4 @@
-//! Where code can fold (Kore `FoldRegions.swift`, VS Code's default): by indentation. A line followed by lines
+//! Where code can fold: by indentation. A line followed by lines
 //! indented deeper folds up to the last of them. Blank lines inside count as part of the region but never end it,
 //! and trailing blank lines stay outside. Pure Zig.
 const std = @import("std");
@@ -74,7 +74,7 @@ pub fn compute(gpa: std.mem.Allocator, text: []const u8, tab_width: usize) !Regi
     return .{ .ends = ends };
 }
 
-/// Indent guides of one line (Kore `guidePath`): how many 1 pt lines it draws, one per indent stop. A blank line
+/// Indent guides of one line: how many 1 pt lines it draws, one per indent stop. A blank line
 /// keeps the line above's count (`carried`); `carried` is updated for the next line.
 pub fn guideLevels(line: []const u8, unit: usize, carried: *usize) usize {
     const u = @max(unit, 1);
@@ -84,7 +84,7 @@ pub fn guideLevels(line: []const u8, unit: usize, carried: *usize) usize {
 }
 
 /// A text edit at `old_loc` of `old_len` UTF-16 units that changed the length by `delta`, applied to the folded
-/// ranges (Kore `foldsEdited`): folds before the edit move with it, folds after it stay, and a fold the edit
+/// ranges: folds before the edit move with it, folds after it stay, and a fold the edit
 /// touches opens (removed from `folds`, its new extent appended to `opened`). `T` has `location` and `length`.
 pub fn edited(comptime T: type, gpa: std.mem.Allocator, folds: *std.ArrayList(T), opened: *std.ArrayList(T), old_loc: u64, old_len: u64, delta: i64) !void {
     var keep: usize = 0;

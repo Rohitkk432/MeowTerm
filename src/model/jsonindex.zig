@@ -1,5 +1,5 @@
-//! The JSON tree (Kore `JSONIndex.swift`, `JSONRenderer`): a document as flat nodes in document order, each with its
-//! key or index, a value and its children, so the outline view asks for rows by number. Like Kore the nodes point
+//! The JSON tree: a document as flat nodes in document order, each with its
+//! key or index, a value and its children, so the outline view asks for rows by number. Like the reference design the nodes point
 //! back into the file's bytes and nothing is decoded: strings keep their escapes, numbers read as written, and an
 //! object keeps every member, a repeated key included. Copy Value decodes a string. Pure Zig.
 const std = @import("std");
@@ -32,7 +32,7 @@ pub const Tree = struct {
     kids: []u32,
     /// The top-level values: one for JSON, one a line for JSON Lines.
     roots: []u32,
-    /// JSON Lines: each root's 1-based line in the file; empty for JSON (Kore `rootLines`).
+    /// JSON Lines: each root's 1-based line in the file; empty for JSON.
     root_lines: []u32,
 
     pub fn deinit(self: *Tree) void {
@@ -44,13 +44,13 @@ pub const Tree = struct {
         return self.kids[n.first .. n.first + n.count];
     }
 
-    /// The node's JSON as written in the file (Kore `source`).
+    /// The node's JSON as written in the file.
     pub fn source(self: *const Tree, i: usize) []const u8 {
         const n = self.nodes[i];
         return self.data[n.src_start .. n.src_start + n.src_len];
     }
 
-    /// What Copy Value puts on the pasteboard: a string decoded, anything else as written (Kore `copyValue`).
+    /// What Copy Value puts on the pasteboard: a string decoded, anything else as written.
     /// Owned by `a`.
     pub fn copyText(self: *const Tree, a: std.mem.Allocator, i: usize) std.mem.Allocator.Error![]u8 {
         const src = self.source(i);
@@ -247,7 +247,7 @@ pub fn parse(gpa: std.mem.Allocator, text: []const u8) Error!Tree {
 }
 
 /// JSON Lines: a value a line, blank lines skipped. `BadJson` names the first bad line (1-based) in `bad_line`;
-/// a file with no value at all is bad too (Kore: "The file is empty").
+/// a file with no value at all is bad too.
 pub fn parseLines(gpa: std.mem.Allocator, text: []const u8, bad_line: *usize) Error!Tree {
     var arena = std.heap.ArenaAllocator.init(gpa);
     errdefer arena.deinit();
@@ -290,7 +290,7 @@ pub fn parseLines(gpa: std.mem.Allocator, text: []const u8, bad_line: *usize) Er
 /// One row of the drawn tree: a node, its depth, and its position when it sits in an array (else -1).
 pub const Row = struct { node: u32, depth: u32, ordinal: i32 };
 
-/// The rows of what is open, depth first, iteratively (Kore `TreeCanvas.rebuild`). With `keep` only those nodes show,
+/// The rows of what is open, depth first, iteratively. With `keep` only those nodes show,
 /// and every one of them is open (a filter is on). `out` is cleared first.
 pub fn buildRows(gpa: std.mem.Allocator, t: *const Tree, expanded: []const bool, keep: ?[]const bool, out: *std.ArrayList(Row)) !void {
     out.clearRetainingCapacity();
@@ -317,7 +317,7 @@ pub fn buildRows(gpa: std.mem.Allocator, t: *const Tree, expanded: []const bool,
     }
 }
 
-/// The roots open, and their children too while that stays a screenful or so (Kore `defaultExpanded`): up to 200
+/// The roots open, and their children too while that stays a screenful or so: up to 200
 /// roots, and the containers under them until 5,000 children have been opened.
 pub fn defaultExpanded(t: *const Tree, expanded: []bool) void {
     @memset(expanded, false);
@@ -352,7 +352,7 @@ pub fn lineOf(t: *const Tree, node: usize) ?u32 {
     return null;
 }
 
-/// `$.users[0].name`; a key that is not an identifier is bracketed (Kore `JSONTreeCanvas.path`).
+/// `$.users[0].name`; a key that is not an identifier is bracketed.
 pub fn path(a: std.mem.Allocator, t: *const Tree, node: usize) ![]u8 {
     var parts: std.ArrayList([]const u8) = .empty;
     defer parts.deinit(a);
@@ -393,7 +393,7 @@ pub fn path(a: std.mem.Allocator, t: *const Tree, node: usize) ![]u8 {
     return out.toOwnedSlice(a);
 }
 
-/// Which nodes a filter keeps (Kore `JSONTreeCanvas.setFilter`): those whose key or scalar value holds `query`
+/// Which nodes a filter keeps: those whose key or scalar value holds `query`
 /// (case ignored), and the containers above them. `keep` and `hit` have one entry per node: `hit` marks the matches
 /// themselves (drawn lit), `keep` the rows that show. Returns the number of matches.
 pub fn filter(t: *const Tree, query: []const u8, keep: []bool, hit: []bool) usize {
@@ -434,7 +434,7 @@ fn explain(gpa: std.mem.Allocator, text: []const u8, line_out: *usize) []const u
     return why;
 }
 
-/// "This JSON couldn't be parsed: line 214, unexpected end of input. Showing the source." (Kore's notice text).
+/// "This JSON couldn't be parsed: line 214, unexpected end of input. Showing the source.".
 /// `line_out` gets the bad line: the source opens with the caret there.
 pub fn failureText(gpa: std.mem.Allocator, text: []const u8, lines: bool, buf: []u8, line_out: *usize) []const u8 {
     var line: usize = 1;

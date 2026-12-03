@@ -1,4 +1,4 @@
-//! Occurrences of the selected word (Kore `CodeEditor.occurrencePath`): when the selection is one word of letters,
+//! Occurrences of the selected word: when the selection is one word of letters,
 //! digits and underscores (at most 100 bytes), every other whole-word copy of it in the range shows a faint fill.
 //! Pure Zig; offsets are bytes of the text.
 const std = @import("std");

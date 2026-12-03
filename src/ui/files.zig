@@ -76,7 +76,7 @@ pub fn saveAll(w: *Win) void {
 }
 
 /// Cmd+R with a file tab in front: a file with no edits is read again in place; one with edits is left as it is
-/// (Kore `Workspace.reload`).
+///.
 pub fn reloadActive(w: *Win) bool {
     const fv = activeFile(w) orelse return false;
     fileview.reload(fv);
@@ -119,7 +119,7 @@ pub fn toggleComment(w: *Win) void {
     if (activeFile(w)) |fv| fileview.toggleComment(fv);
 }
 
-/// ⇧⌘V: the front file's renderer flips between Preview and Source (Kore `PreviewSourceSwitch`).
+/// ⇧⌘V: the front file's renderer flips between Preview and Source.
 pub fn toggleSource(w: *Win) void {
     if (activeFile(w)) |fv| fileview.toggleSource(fv);
 }
@@ -159,7 +159,7 @@ pub fn pathsChanged(w: *Win) void {
     while (it.next()) |fv| fileview.checkDisk(fv.*);
 }
 
-// Go to File (⌘P) and Go to Line (⌃G, or `:` typed first). One picker for both, as Kore's `QuickOpenView`.
+// Go to File (⌘P) and Go to Line (⌃G, or `:` typed first). One picker for both, as the reference design's `QuickOpenView`.
 
 const QuickOpen = struct {
     uid: u64,
@@ -262,7 +262,7 @@ fn qoPlaceholder(ctx: ?*anyopaque, buf: []u8) []const u8 {
     return std.fmt.bufPrint(buf, "Go to line 1\u{2013}{d}", .{n}) catch "Go to line";
 }
 
-/// Return in line mode: the number after the colons, when a text editor is in front (Kore `submit`).
+/// Return in line mode: the number after the colons, when a text editor is in front.
 fn qoAccept(ctx: ?*anyopaque, text: []const u8) ?usize {
     const q = qoOf(ctx);
     const w = window.byUid(q.uid) orelse return null;
@@ -334,7 +334,7 @@ fn qoClosed(ctx: ?*anyopaque) void {
     gpa.destroy(q);
 }
 
-/// A file was shown: it heads the recent list (Kore `Workspace.remember`: each once, 20 at most).
+/// A file was shown: it heads the recent list.
 fn remember(w: *Win, path: []const u8) void {
     recents.remember(gpa, &w.recent_files, path) catch {};
 }

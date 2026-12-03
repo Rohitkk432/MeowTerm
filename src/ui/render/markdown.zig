@@ -1,10 +1,10 @@
-//! Markdown, rendered (Kore `MarkdownRenderer`): the runs of `model/mdrender.zig` as an attributed string in a
+//! Markdown, rendered: the runs of `model/mdrender.zig` as an attributed string in a
 //! read-only text view. Headings by size, code on a faint fill, quotes indented and dim at each depth, lists with
 //! their marks, a rule as a line, tables in the code font. A picture alone on a line is drawn from the file's folder,
 //! fitted to the column and never scaled up (remote ones show their alt text); a mermaid fence is drawn by mermaid.js
 //! in a web view laid over its place in the text and as tall as the diagram says; a link to another file opens it in a
 //! preview tab, a web or mail link goes to the system, a bare `#anchor` does nothing.
-//! A selection across a picture or diagram copies it as Markdown (`![alt](src)`, a mermaid fence) as Kore does; a
+//! A selection across a picture or diagram copies it as Markdown (`![alt](src)`, a mermaid fence) as the reference design does; a
 //! picture's alt text is its tooltip; a diagram's web view is made when its place scrolls near, and only the last few
 //! (`keep_views`) are kept, the others made again when they come back.
 const std = @import("std");
@@ -27,7 +27,7 @@ const theme = @import("../theme.zig");
 const gpa = std.heap.c_allocator;
 const body_size = look.markdown.body;
 const rule_line = "────────────────────────────────────────";
-/// Diagram web views kept at once (Kore keeps the last few); the ones furthest back in use are let go.
+/// Diagram web views kept at once; the ones furthest back in use are let go.
 const keep_views = 4;
 /// Attributes on a picture's or diagram's character: what Copy puts in its place, and the alt text for the tooltip.
 const copy_key = "MTMdCopy";
@@ -262,7 +262,7 @@ pub fn nextWellId() i64 {
 /// first and below the last, which with the inset puts `Layout.Markdown.blockGap` between the well and what follows.
 /// `gap` is extra room under the well (a notebook's output gap). The well starts where the block's left indent is.
 ///
-/// shortcut: a long line wraps inside the well where Kore scrolls it sideways (`SidewaysWhenWide`). One NSTextView
+/// shortcut: a long line wraps inside the well where the reference design scrolls it sideways (`SidewaysWhenWide`). One NSTextView
 /// cannot hold a scroll view per block; upgrade by drawing each well as an attachment cell with its own scroll view.
 pub fn appendWell(ms: objc.Object, text: []const u8, base: c.Style, gap: f64) void {
     const id = nextWellId();
@@ -341,7 +341,7 @@ fn lineSpan(lm: objc.Object, from: u64, to: u64) ?struct { top: f64, bottom: f64
 
 const QuoteOpen = struct { start: u64 = 0, first: u8 = 0 };
 
-/// The box of quote level `d` over the characters `from..to` (Kore `.background(Theme.quoteFill, in: RoundedRectangle(
+/// The box of quote level `d` over the characters `from..to` (the reference design `.background(Theme.quoteFill, in: RoundedRectangle(
 /// Radius.chip))`), which is `first` and `last` deep at its first and last line.
 fn drawQuoteBox(tv: objc.Object, d: u8, from: u64, to: u64, first: u8, last: u8, vis: u.Range) void {
     if (to <= vis.location or from >= vis.location + vis.length) return;
@@ -384,7 +384,7 @@ fn drawQuotes(tv: objc.Object, vis: u.Range) void {
     while (d > 0) : (d -= 1) drawQuoteBox(tv, d, open[d - 1].start, total, open[d - 1].first, prev, vis);
 }
 
-/// The grid of each visible table: the rule colour behind, a background rectangle in every cell (Kore
+/// The grid of each visible table: the rule colour behind, a background rectangle in every cell (the reference design
 /// `MarkdownTableView`: cells on a rule-coloured ground with 1 pt between them).
 fn drawTables(tv: objc.Object, vis: u.Range) void {
     const lm = tv.getProperty(objc.Object, "layoutManager");
@@ -427,7 +427,7 @@ fn drawTables(tv: objc.Object, vis: u.Range) void {
 }
 
 /// The wells behind the visible code blocks: one rounded rectangle from the first line to the last, the width of the
-/// column from the block's left indent (Kore `CodeWell`), and Copy under the one the pointer is on.
+/// column from the block's left indent, and Copy under the one the pointer is on.
 fn drawWells(tv: objc.Object, dirty: u.Rect) void {
     const lm = tv.getProperty(objc.Object, "layoutManager");
     const tc = tv.getProperty(objc.Object, "textContainer");
@@ -455,7 +455,7 @@ fn drawWells(tv: objc.Object, dirty: u.Rect) void {
     }
 }
 
-// Copy under a code block (Kore `MarkdownCodeBlock`: `doc.on.doc` mini button at the well's right edge, shown while the pointer is on the block).
+// Copy under a code block.
 
 /// Which text view and which well the pointer is on, whether it is on the button, and whether Copy was just pressed.
 var hover: struct { tv: u.Id = null, at: u64 = 0, over_button: bool = false, copied: bool = false } = .{};
@@ -463,7 +463,7 @@ var hover: struct { tv: u.Id = null, at: u64 = 0, over_button: bool = false, cop
 var copied_gen: u64 = 0;
 const CopiedReset = struct { tv: u.Id, gen: u64 };
 
-/// Kore resets the check mark after `Motion.copied` (1.2 s); a later Copy keeps it for its own 1.2 s.
+/// the reference design resets the check mark after `Motion.copied` (1.2 s); a later Copy keeps it for its own 1.2 s.
 fn copiedReset(ctx: ?*anyopaque) callconv(.c) void {
     const r: *CopiedReset = @ptrCast(@alignCast(ctx.?));
     defer gpa.destroy(r);
@@ -574,7 +574,7 @@ fn drawViewBackground(self: u.Id, sel: u.Sel, rect: u.Rect) callconv(.c) void {
 // Pictures
 
 /// The file a picture's source names: an absolute path as it is, a relative one in the page's folder, nothing for an
-/// address on the network (Kore `MarkdownImage.localURL`).
+/// address on the network.
 fn localPath(page: *const Page, src: []const u8, buf: []u8) ?[]const u8 {
     if (std.mem.indexOf(u8, src, "://")) |at| {
         if (!std.mem.eql(u8, src[0..at], "file")) return null;
@@ -686,7 +686,7 @@ fn mark(ms: objc.Object, at: u64, markdown: []const u8, alt: []const u8) void {
 const object_char = "\u{FFFC}";
 
 /// ⌘C over a selection that holds pictures or diagrams: the text as it reads, each picture or diagram as its Markdown
-/// (Kore `MarkdownRuns.selectionMarkdown`). Any other selection copies as the text view does.
+///. Any other selection copies as the text view does.
 fn copyAction(self: u.Id, sel: u.Sel, sender: u.Id) callconv(.c) void {
     const tv = u.obj(self);
     const range = tv.getProperty(u.Range, "selectedRange");
@@ -725,7 +725,7 @@ fn copyAction(self: u.Id, sel: u.Sel, sender: u.Id) callconv(.c) void {
     _ = pb.msgSend(bool, "setString:forType:", .{ u.strn(out.items).value, u.str("public.utf8-plain-text").value });
 }
 
-/// The alt text of the picture under the pointer (Kore `.help(alt)`), in MeowTerm's own tooltip.
+/// The alt text of the picture under the pointer, in MeowTerm's own tooltip.
 fn pictureTip(view: u.Id, p: u.Point) ?[]const u8 {
     const tv = u.obj(view);
     const lm = tv.getProperty(objc.Object, "layoutManager");
@@ -762,7 +762,7 @@ fn appendDiagram(page: *Page, ms: objc.Object, source: []const u8, after: f64) v
         gpa.destroy(d);
         return;
     };
-    // Kore `Size.Diagram.blockHeight`, until the diagram has measured itself.
+    // the reference design `Size.Diagram.blockHeight`, until the diagram has measured itself.
     d.* = .{ .page = page, .at = ms.getProperty(u64, "length"), .source = src, .height = c.z(120) };
     d.block = .{ .ctx = d, .on_height = heightKnown };
     page.diagrams.append(gpa, d) catch return;
@@ -886,7 +886,7 @@ fn openRelative(page: *Page, raw: []const u8) void {
 // The view
 
 /// The text view of `ms` in its scroll view, with the page's link handler and the observers that keep a diagram's web
-/// view over its place. The page margins are Kore's reading column (`ChatColumn.window`, `Layout.Renderer.column*`).
+/// view over its place. The page margins are the reference design's reading column (`ChatColumn.window`, `Layout.Renderer.column*`).
 pub fn finish(page: *Page, ms: objc.Object) objc.Object {
     ensureClasses();
     const scroll = c.textView(ms, 0);

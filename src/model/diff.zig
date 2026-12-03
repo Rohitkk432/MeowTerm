@@ -1,4 +1,4 @@
-//! A line diff of two texts as unified rows (for the Compare button of a file that changed on disk: Kore
+//! A line diff of two texts as unified rows (for the Compare button of a file that changed on disk: the reference design
 //! `FileDocument.compare` and `DiffLayout`). Hunks carry three lines of context. Pure Zig.
 //! shortcut: the difference between the common head and tail is found with a table of lengths, so a change in
 //! the middle of two huge files falls back to "everything replaced" past 4 million cells.

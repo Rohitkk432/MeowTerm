@@ -1,4 +1,4 @@
-//! A search field over a list in a popover (Kore `QuickOpen`: 560 wide, a 36 point field, 26 point rows, 12
+//! A search field over a list in a popover (the reference design `QuickOpen`: 560 wide, a 36 point field, 26 point rows, 12
 //! rows at most). Go to File (⌘P) and project search (⇧⌘F) are two sources for it. The source owns the rows:
 //! the picker asks for the count and for each row, tells the source when the text changes, and tells it what
 //! was picked. A source that fills its rows later (a search on a worker) calls `refresh`.
@@ -33,13 +33,13 @@ pub const Source = struct {
     width: f64 = E.quick_w,
     /// Shown in the list when it is empty after a query.
     empty: []const u8 = "No results",
-    /// Replaces `empty` when set: the text may depend on what is typed (Kore: "No recently opened files", "Listing files…").
+    /// Replaces `empty` when set: the text may depend on what is typed.
     empty_fn: ?*const fn (ctx: ?*anyopaque) []const u8 = null,
-    /// A caption over the rows (Kore: "recently opened"); empty for none.
+    /// A caption over the rows; empty for none.
     header_fn: ?*const fn (ctx: ?*anyopaque) []const u8 = null,
     /// Text in the field when it opens (":" for Go to Line).
     initial: []const u8 = "",
-    /// True while the list is hidden and the field stands alone (Kore's `:` line mode).
+    /// True while the list is hidden and the field stands alone.
     hidden_fn: ?*const fn (ctx: ?*anyopaque) bool = null,
     /// The placeholder for what is typed now; written into `buf`.
     placeholder_fn: ?*const fn (ctx: ?*anyopaque, buf: []u8) []const u8 = null,
@@ -130,7 +130,7 @@ fn headerText(s: *const State) []const u8 {
     return if (s.src.header_fn) |f| f(s.src.ctx) else "";
 }
 
-/// The caption's band over the rows (Kore: caption text, 6 above it).
+/// The caption's band over the rows.
 fn headerH(s: *const State) f64 {
     return if (headerText(s).len > 0) z(look.space.sm) + z(look.font.caption) + 4 else 0;
 }
@@ -359,7 +359,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         draw.symbolAt(r.symbol, rect.x + z(look.space.xl) + z(7), cy, z(look.font.label), look.weight.regular, r.tint orelse p.secondary, 1);
         var x = rect.x + z(look.space.xl) + z(look.space.xxl) + z(look.space.md);
         const room = rect.x + rect.w - x - z(look.space.md);
-        // Matched characters in the accent (the title's in semibold; a git-tinted name keeps its tint, as Kore's row).
+        // Matched characters in the accent (the title's in semibold; a git-tinted name keeps its tint, as the reference design's row).
         const title_w = @min(drawMarked(r.title, r.title_marks, x, cy, room, z(look.font.body), r.tint orelse p.text, r.tint orelse p.accent, true) + 2, room);
         x += title_w + z(look.space.md);
         if (r.detail.len > 0 and x < rect.x + rect.w - z(40)) _ = drawMarkedHead(r.detail, r.detail_marks, x, cy, rect.x + rect.w - x - z(look.space.md), z(look.font.label), p.tertiary, p.accent);
@@ -371,7 +371,7 @@ fn charLen(b: u8) usize {
 }
 
 /// As `drawMarked`, but a text too wide for `room` is cut at its head with an ellipsis, so the folder next to the file
-/// stays visible (Kore truncates a row's detail with `.truncationMode(.head)`).
+/// stays visible.
 fn drawMarkedHead(text: []const u8, marks: []const u32, x0: f64, cy: f64, room: f64, size: f64, base: theme.Color, mark: theme.Color) f64 {
     if (draw.textWidth(text, size, .regular) <= room) return drawMarked(text, marks, x0, cy, room, size, base, mark, false);
     const ell = "\u{2026}";

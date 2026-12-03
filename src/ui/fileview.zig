@@ -1,8 +1,8 @@
-//! The view of one file pane (R5, after Kore's Files/FileEditorView.swift, CodeEditor.swift and the
+//! The view of one file pane (R5, after the reference design's Files/FileEditorView.swift, CodeEditor.swift and the
 //! renderers): a path row, the content, and a status row. Text files open in an `NSTextView` with a line
 //! number gutter, current line and bracket marks, syntax colours, auto indent, MeowTerm's own find bar with
-//! replace (Kore `EditorFind.swift`), save, auto save and the unsaved guard. Images, PDF and media have their
-//! own AppKit view; a binary, a large or an unreadable file shows Kore's state with its buttons. A notice bar
+//! replace, save, auto save and the unsaved guard. Images, PDF and media have their
+//! own AppKit view; a binary, a large or an unreadable file shows the reference design's state with its buttons. A notice bar
 //! says when the disk disagrees (Compare, Reload, Keep Mine). The decisions (lines, edits, dirty state, tokens,
 //! matches) are in model/editbuf.zig, textfile.zig, syntax.zig and findmodel.zig; this file only shows them.
 const std = @import("std");
@@ -62,7 +62,7 @@ pub const FileView = struct {
     ruler: ?objc.Object = null,
     doc: editbuf.Doc = undefined,
     lang: syntax.Language = syntax.plain_text,
-    /// Word wrap (⌥Z); on at the start for Markdown and plain text (Kore `FileDocument.wraps`).
+    /// Word wrap (⌥Z); on at the start for Markdown and plain text.
     wrap: bool = false,
     /// UTF-16 offset of each line's start.
     line_starts: std.ArrayList(u32) = .empty,
@@ -73,7 +73,7 @@ pub const FileView = struct {
     /// The status item under the pointer (a `statusrow.Kind`), for its hover fill.
     status_hot: ?statusrow.Kind = null,
     save_gen: u64 = 0,
-    /// What the notice bar says (Kore `FileDocument.Notice`), with the reason of a failed auto save.
+    /// What the notice bar says, with the reason of a failed auto save.
     notice: Notice = .none,
     notice_reason: [120]u8 = undefined,
     notice_reason_len: usize = 0,
@@ -118,16 +118,16 @@ pub const FileView = struct {
     /// Programmatic text changes do not count as edits.
     loading: bool = false,
     shown: bool = true,
-    /// Faint fills on the other copies of the selected word (Kore's occurrence layer).
+    /// Faint fills on the other copies of the selected word.
     occ_marks: std.ArrayList(u.Range) = .empty,
     /// What differs from HEAD, for the bars in the gutter.
     changes: ?linechanges.Changes = null,
     /// Where code can fold, and the folded ranges (UTF-16, from the end of a region's first line to the end of its last).
     regions: ?fold.Regions = null,
-    /// The latest edit's number: the regions are worked out 300 ms after the last one (Kore `scheduleFolding`).
+    /// The latest edit's number: the regions are worked out 300 ms after the last one.
     regions_gen: u64 = 0,
     folds: std.ArrayList(u.Range) = .empty,
-    /// Folds an edit opened, whose glyphs are made again once the storage is at rest (Kore `foldsEdited`).
+    /// Folds an edit opened, whose glyphs are made again once the storage is at rest.
     opened: std.ArrayList(u.Range) = .empty,
     /// The " ⋯ " chips on screen (in the text view's coordinates), the view that draws them and the indent guides,
     /// and the change peek that is open.
@@ -466,7 +466,7 @@ fn load(fv: *FileView) void {
     // Office and iWork files go to Quick Look before the bytes are read: the editor could not show them.
     if (fv.render_kind == .quicklook and renderContent(fv, "")) return;
     // A renderer takes files over the editor's 5 MB (CSV 50 MB, JSON and notebook 20 MB): the bytes go to the
-    // renderer only, and the source stays behind "Open Anyway" (Kore `Limit`).
+    // renderer only, and the source stays behind "Open Anyway".
     const render_big = !fv.show_raw and fv.size > textfile.edit_limit and (if (fv.render_kind) |k| fv.size <= k.byteLimit() and k != .quicklook else false);
     var l = textfile.readLimit(gpa, fv.path, if (render_big) fv.render_kind.?.byteLimit() else textfile.edit_limit);
     defer l.deinit(gpa);
@@ -482,7 +482,7 @@ fn load(fv: *FileView) void {
                 return;
             }
             buildEditor(fv, l.text);
-            // The renderer could not show the file: the source shows, and the notice says why (Kore `RendererNotice`).
+            // The renderer could not show the file: the source shows, and the notice says why.
             if (want) {
                 var mb: [fv_notice_cap]u8 = undefined;
                 var bad_line: usize = 0;
@@ -491,11 +491,11 @@ fn load(fv: *FileView) void {
                 else
                     std.fmt.bufPrint(&mb, "This file couldn't be shown as a {s}. Showing the source.", .{std.ascii.lowerString(&lb_dummy, fv.render_kind.?.label())}) catch "Showing the source.";
                 setNotice(fv, .render_failed, msg);
-                // The source opens with the caret on the bad line (Kore `context.failed(message, line)`).
+                // The source opens with the caret on the bad line.
                 if (bad_line > 0) caretOnLine(fv, bad_line);
             }
         },
-        // Whatever does not decode as text opens as hex (Kore's last renderer); a text file too large to edit stays a state.
+        // Whatever does not decode as text opens as hex; a text file too large to edit stays a state.
         .binary => _ = hexview.load(fv),
         .too_large => if (headIsBinary(fv)) {
             _ = hexview.load(fv);
@@ -504,7 +504,7 @@ fn load(fv: *FileView) void {
     }
 }
 
-/// The first 8 KB of the file do not decode as text (Kore `FileInfo.isText`).
+/// The first 8 KB of the file do not decode as text.
 fn headIsBinary(fv: *const FileView) bool {
     var head: [8192]u8 = undefined;
     const n = @import("../agent/fsutil.zig").readAt(fv.path, 0, &head);
@@ -529,7 +529,7 @@ fn renderContent(fv: *FileView, text: []const u8) bool {
     return true;
 }
 
-/// The path row's toggle between the rendered view and the source (Kore's "raw" switch).
+/// The path row's toggle between the rendered view and the source.
 pub fn toggleSource(fv: *FileView) void {
     const kind = fv.render_kind orelse return;
     if (!kind.hasSource()) return;
@@ -543,7 +543,7 @@ fn hasToggle(fv: *const FileView) bool {
     return k.hasSource() and (fv.state == .text or (fv.state == .too_large and fv.size <= k.byteLimit()));
 }
 
-/// The two-word box of the path row (Kore `PreviewSourceSwitch`): one bordered box, a hairline between the words.
+/// The two-word box of the path row: one bordered box, a hairline between the words.
 fn toggleRect(b: u.Rect) u.Rect {
     const w = switchWords(&.{}).w;
     return .{ .x = b.w - z(E.path_inset) - w, .y = (rowH() - z(look.segment.height)) / 2, .w = w, .h = z(look.segment.height) };
@@ -565,14 +565,14 @@ fn switchAt(b: u.Rect, p: u.Point) u8 {
     return if (p.x < box.x + switchWords(&.{}).preview_w) 1 else 2;
 }
 
-/// Kore `PreviewSourceSwitch.segment`: the word that is not selected carries ⇧⌘V in its tooltip.
+/// the reference design `PreviewSourceSwitch.segment`: the word that is not selected carries ⇧⌘V in its tooltip.
 fn switchTip(fv: *const FileView, which: u8) []const u8 {
     const selected = (which == 2) == fv.show_raw;
     if (selected) return if (which == 1) "Preview" else "Source";
     return if (which == 1) "Show Preview (\u{21E7}\u{2318}V)" else "Show Source (\u{21E7}\u{2318}V)";
 }
 
-/// The switch sets the view it names (Kore `showsRaw = ...`); a click on the word already shown changes nothing.
+/// The switch sets the view it names; a click on the word already shown changes nothing.
 fn setRaw(fv: *FileView, raw: bool) void {
     if (fv.show_raw != raw) toggleSource(fv);
 }
@@ -631,7 +631,7 @@ fn styleText(fv: *FileView, tv: objc.Object, scroll: objc.Object) void {
     applyLineHeight(tv);
 }
 
-/// A fixed line height of 18 points (Kore `Size.Editor.line`), for typing and for the text that is there.
+/// A fixed line height of 18 points, for typing and for the text that is there.
 fn applyLineHeight(tv: objc.Object) void {
     const ps = u.cls("NSMutableParagraphStyle").msgSend(objc.Object, "new", .{}).msgSend(objc.Object, "autorelease", .{});
     ps.msgSend(void, "setMinimumLineHeight:", .{z(E.line)});
@@ -648,7 +648,7 @@ fn buildEditor(fv: *FileView, text: []const u8) void {
     tv.msgSend(void, "setAllowsUndo:", .{true});
     tv.msgSend(void, "setDelegate:", .{fv.delegate.value});
     tv.getProperty(objc.Object, "layoutManager").msgSend(void, "setDelegate:", .{fv.delegate.value});
-    // Pinch zooms the text, never below its size (Kore `PinchZoom`: 1 to 3).
+    // Pinch zooms the text, never below its size.
     scroll.msgSend(void, "setAllowsMagnification:", .{true});
     scroll.msgSend(void, "setMinMagnification:", .{@as(f64, 1)});
     scroll.msgSend(void, "setMaxMagnification:", .{@as(f64, 3)});
@@ -659,7 +659,7 @@ fn buildEditor(fv: *FileView, text: []const u8) void {
     fv.loading = true;
     tv.msgSend(void, "setString:", .{u.strn(text).value});
     fv.loading = false;
-    // Edits move the folds (Kore `foldsEdited`): the storage reports each one.
+    // Edits move the folds: the storage reports each one.
     tv.getProperty(objc.Object, "textStorage").msgSend(void, "setDelegate:", .{fv.delegate.value});
     const deco = deco_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }});
     deco.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(fv))));
@@ -708,7 +708,7 @@ fn lossy(bytes: []const u8) ![]u8 {
     return out.toOwnedSlice(gpa);
 }
 
-/// "Open Anyway" on a file over the size limit: plain, read-only text without highlighting (Kore
+/// "Open Anyway" on a file over the size limit: plain, read-only text without highlighting (the reference design
 /// `FileDocument.openAnyway`).
 pub fn openAnyway(fv: *FileView) void {
     if (fv.state != .too_large) return;
@@ -930,7 +930,7 @@ fn highlightText(fv: *FileView) void {
 
 fn dirtyCheck(fv: *FileView) void {
     if (fv.loading) return;
-    // A failed automatic save is tried again after the next edit, never on a timer (Kore `edited`).
+    // A failed automatic save is tried again after the next edit, never on a timer.
     if (fv.notice == .save_failed) clearNotice(fv);
     const w = winOf(fv) orelse return;
     const d = fv.doc.isDirty(textOf(fv));
@@ -949,7 +949,7 @@ fn textDidChange(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     closePeek(fv);
     const lines_before = fv.line_starts.items.len;
     rebuildLines(fv);
-    // The change bars move with the lines (Kore keeps them on their lines while typing); the next git read replaces them.
+    // The change bars move with the lines; the next git read replaces them.
     if (fv.changes) |*ch| {
         const caret = fv.text.?.getProperty(u.Range, "selectedRange").location;
         ch.shift(lineAt(fv, caret) + 1, @as(i64, @intCast(fv.line_starts.items.len)) - @as(i64, @intCast(lines_before)));
@@ -979,7 +979,7 @@ fn scrolled(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
 }
 
 /// A selection that lands in a fold's hidden text (find, go to line, a search result, a click on a chip) opens
-/// that fold and no other (Kore `revealSelection`).
+/// that fold and no other.
 fn revealSelection(fv: *FileView) void {
     if (fv.folds.items.len == 0) return;
     const tv = fv.text orelse return;
@@ -1039,12 +1039,12 @@ fn applyEdit(fv: *FileView, text: []const u8, e: editbuf.Edit) void {
 /// Set while `applyEdit` runs, so the typing hook does not see the edit it made.
 var applying = false;
 
-/// Pairs (auto-closing brackets and quotes) work in code and markup, not in plain text or Markdown (Kore `pairsEnabled`).
+/// Pairs (auto-closing brackets and quotes) work in code and markup, not in plain text or Markdown.
 fn pairsOn(fv: *const FileView) bool {
     return !fv.lang.plain and !fv.lang.markdown;
 }
 
-/// A key typed into the editor: a bracket or quote pairs, steps over its closer or wraps the selection (Kore `insertText`).
+/// A key typed into the editor: a bracket or quote pairs, steps over its closer or wraps the selection.
 fn shouldChange(self: u.Id, _: u.Sel, tvid: u.Id, range: u.Range, repl: u.Id) callconv(.c) bool {
     if (applying or repl == null) return true;
     const fv = fvOf(self) orelse return true;
@@ -1185,7 +1185,7 @@ pub fn moveLines(fv: *FileView, down: bool, copy: bool) void {
     applyEdit(fv, text, e);
 }
 
-/// ⌥Z: lines wrap at the view's width, or run on (Kore `CodeEditorController.setWrap`).
+/// ⌥Z: lines wrap at the view's width, or run on.
 pub fn toggleWrap(fv: *FileView) void {
     if (!isEditor(fv)) return;
     fv.wrap = !fv.wrap;
@@ -1212,7 +1212,7 @@ fn applyWrap(fv: *FileView) void {
     if (fv.ruler) |r| r.msgSend(void, "setNeedsDisplay:", .{true});
 }
 
-// The editor's context menu (Kore `EditorTextView.menu(for:)`): AppKit's menu without Speech, Layout Orientation and
+// The editor's context menu: AppKit's menu without Speech, Layout Orientation and
 // Substitutions, drawn in the kit's look instead of as a system menu.
 
 const M_CUT: i64 = 9101;
@@ -1319,7 +1319,7 @@ pub fn isDirty(fv: *FileView) bool {
 
 // Saving
 
-/// Says what the notice bar says, and shows it (Kore `FileDocument.notice`).
+/// Says what the notice bar says, and shows it.
 fn setNotice(fv: *FileView, n: Notice, reason: []const u8) void {
     fv.notice = n;
     const k = @min(reason.len, fv.notice_reason.len);
@@ -1370,7 +1370,7 @@ fn scheduleAutoSave(fv: *FileView) void {
     u.onMainAfter(750, t, autoSaveFired);
 }
 
-/// An automatic save, with Kore's checks first (`FileDocument.saveAutomatically`): the file gone, changed on
+/// An automatic save, with the reference design's checks first (`FileDocument.saveAutomatically`): the file gone, changed on
 /// disk, or not writable says so in the notice bar instead of writing.
 fn autoSaveFired(ctx: ?*anyopaque) callconv(.c) void {
     const t: *AutoSave = @ptrCast(@alignCast(ctx.?));
@@ -1391,7 +1391,7 @@ fn autoSaveFired(ctx: ?*anyopaque) callconv(.c) void {
     afterWrite(fv, text);
 }
 
-/// Reload Tab: a file with no edits reads its disk again in place; one with edits is left as it is (Kore
+/// Reload Tab: a file with no edits reads its disk again in place; one with edits is left as it is (the reference design
 /// `Workspace.reload`), and the notice bar is where a changed file asks.
 pub fn reload(fv: *FileView) void {
     if (isDirty(fv)) return;
@@ -1410,7 +1410,7 @@ fn reloadFull(fv: *FileView) void {
     redraw(fv);
 }
 
-/// Replaces only what changed, so the caret and scroll stay, and flashes the new lines (Kore
+/// Replaces only what changed, so the caret and scroll stay, and flashes the new lines (the reference design
 /// `FileDocument.reloadInPlace`, `CodeEditor.replaceFromDisk`).
 fn reloadInPlace(fv: *FileView) void {
     const tv = fv.text orelse return reloadFull(fv);
@@ -1454,7 +1454,7 @@ fn reloadInPlace(fv: *FileView) void {
     redraw(fv);
 }
 
-// The flash of lines a reload from disk wrote: the diff's add fill, fading over 1.2 s (Kore `Motion.flash`).
+// The flash of lines a reload from disk wrote: the diff's add fill, fading over 1.2 s.
 
 const flash_ms: u64 = 1200;
 const flash_steps: u64 = 8;
@@ -1506,7 +1506,7 @@ fn flashStep(ctx: ?*anyopaque) callconv(.c) void {
 }
 
 /// The window came to the front, or the folder changed: a file that changed under us reloads in place when it
-/// has no edits, else the notice bar asks. A deleted one says so (Kore `FileDocument.diskChanged`).
+/// has no edits, else the notice bar asks. A deleted one says so.
 pub fn checkDisk(fv: *FileView) void {
     const fsutil = @import("../agent/fsutil.zig");
     if (fv.viewer != .editor or fv.state != .text or fv.read_only) {
@@ -1608,7 +1608,7 @@ pub fn restyle(fv: *FileView) void {
 
 // Drawing: the path row, the notice, a state, the status row
 
-/// Kore `SubtleButtonStyle`: 13 medium, padding 6 and 12, the surface fill, a hairline, radius 8; the
+/// the reference design `SubtleButtonStyle`: 13 medium, padding 6 and 12, the surface fill, a hairline, radius 8; the
 /// prominent one is the text colour with the background colour on it.
 fn buttonW(label: []const u8) f64 {
     return draw.textWidth(label, z(look.font.body), .medium) + z(24);
@@ -1669,7 +1669,7 @@ fn byteText(buf: []u8, bytes: u64) []const u8 {
 
 const StateInfo = struct { symbol: [:0]const u8, title: []const u8, line: []const u8, labels: []const []const u8 };
 
-/// Kore `FileEditorView.content`: what a file the editor does not show says, and its buttons.
+/// the reference design `FileEditorView.content`: what a file the editor does not show says, and its buttons.
 fn stateInfo(fv: *const FileView, tb: []u8, lb: []u8) StateInfo {
     return switch (fv.state) {
         .binary => .{ .symbol = "doc", .title = "This file is binary.", .line = "MeowTerm shows text files and images.", .labels = &.{ "Open with Default App", "Reveal in Finder" } },
@@ -1733,7 +1733,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     // Path row: the path under the folder, last part strong.
     const rh = rowH();
     const pad = z(E.path_inset);
-    // An agent's turn changed this file: "+n −m this turn" at the right, before the source toggle (Kore `TurnMark`).
+    // An agent's turn changed this file: "+n −m this turn" at the right, before the source toggle.
     const touch: ?agents.TurnTouch = if (winOf(fv)) |tw| agents.fileTouch(tw, fv.path) else null;
     var limit = b.w - pad;
     if (hasToggle(fv)) limit = toggleRect(b).x - z(look.space.md);
@@ -1775,7 +1775,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const box = toggleRect(b);
         const words = switchWords(&.{});
         const pw = words.preview_w;
-        // Selected word on the hover fill, the other lit by the pointer; a hairline between, a border round (Kore look §2).
+        // Selected word on the hover fill, the other lit by the pointer; a hairline between, a border round.
         const cap = z(look.font.caption);
         const on = [2]bool{ !fv.show_raw, fv.show_raw };
         const segs = [2]u.Rect{
@@ -1797,7 +1797,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         draw.strokeRound(box, z(look.radius.chip), p.text, look.alpha.border, 1);
     }
     draw.fillRect(.{ .x = 0, .y = rh - 1, .w = b.w, .h = 1 }, p.text, look.alpha.border);
-    // Notice: the disk disagrees (Kore `NoticeBar`: the point, the line, the buttons, a rule under).
+    // Notice: the disk disagrees.
     if (fv.notice != .none) {
         const nh = z(32);
         draw.fillRect(.{ .x = 0, .y = rh, .w = b.w, .h = nh }, p.surface, 1);
@@ -1832,14 +1832,14 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const n = statusPlace(fv, b.w, &placed);
         for (placed[0..n]) |si| {
             const hot = fv.status_hot != null and fv.status_hot.? == si.kind;
-            // Kore StatusItem: `Row.hover(.window)` (surface at 60 percent) on the chip, the text steps to `text`.
+            // the reference design StatusItem: `Row.hover(.window)` (surface at 60 percent) on the chip, the text steps to `text`.
             if (hot and statusrow.clickable(si.kind)) draw.fillRound(.{ .x = si.x, .y = sy + sh / 2 - z(status_chip_h) / 2, .w = si.w, .h = z(status_chip_h) }, z(look.radius.chip), p.surface, look.alpha.row_hover_window);
             var tb: [96]u8 = undefined;
             const txt = statusText(fv, si.kind, &tb);
             draw.textMid(txt, si.text_x, sy + sh / 2, si.w + 2, fs2, if (hot and statusrow.clickable(si.kind)) p.text else p.secondary, .digits);
         }
     } else if (fv.facts_len > 0) {
-        // A rendered file: the renderer's facts and the size, right aligned, secondary, `xl` apart (Kore `RendererFacts`).
+        // A rendered file: the renderer's facts and the size, right aligned, secondary, `xl` apart.
         // Only a file in a renderer has this row; a binary or missing file has none.
         var kb: [32]u8 = undefined;
         const size = std.fmt.bufPrint(&kb, "{d} KB", .{(fv.size + 1023) / 1024}) catch "";
@@ -1936,7 +1936,7 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
             _ = save(fv);
         } else @import("commands.zig").closePaneUser(w, fv.pane),
         .save_failed => _ = save(fv),
-        // Show Preview: the renderer tries again (Kore sets `showsRaw` false, which clears the failure).
+        // Show Preview: the renderer tries again.
         .render_failed => {
             fv.show_raw = false;
             reloadFull(fv);
@@ -1949,7 +1949,7 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     }
 }
 
-/// Keep Mine: the file on disk as it is now is the one the next save replaces (Kore `keepMine`).
+/// Keep Mine: the file on disk as it is now is the one the next save replaces.
 fn keepMine(fv: *FileView) void {
     if (@import("../agent/fsutil.zig").stat(fv.path)) |st| {
         fv.doc.mtime = st.mtime;
@@ -2008,7 +2008,7 @@ fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     }
 }
 
-// The editor's find bar (Kore `EditorFind.swift`)
+// The editor's find bar
 
 const bar_w = E.find_w;
 const bar_margin = E.find_margin;
@@ -2315,7 +2315,7 @@ fn barExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
 }
 
-/// ⇧⌘1 replaces and ⌥⌘↩ replaces all while the replace row shows (Kore's buttons' `keyboardShortcut`s).
+/// ⇧⌘1 replaces and ⌥⌘↩ replaces all while the replace row shows.
 fn barKeyEquivalent(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) bool {
     const fv = barOf(self) orelse return false;
     if (!fv.find.show_replace) return false;
@@ -2489,7 +2489,7 @@ fn findSearch(fv: *FileView) void {
     afterSearch(fv, text);
 }
 
-/// After an edit: search again, the current match staying where it was in the count (Kore `textChanged`).
+/// After an edit: search again, the current match staying where it was in the count.
 fn findResearch(fv: *FileView) void {
     if (!fv.find.is_open) return;
     const keep = fv.find.current;
@@ -2520,7 +2520,7 @@ fn clearFindMarks(fv: *FileView) void {
     fv.find_marks.clearRetainingCapacity();
 }
 
-/// Every match on the find fill, the current one stronger; at most 2000 filled (Kore `highlight`).
+/// Every match on the find fill, the current one stronger; at most 2000 filled.
 fn markFind(fv: *FileView) void {
     clearFindMarks(fv);
     const tv = fv.text orelse return;
@@ -2553,7 +2553,7 @@ fn replaceRange(fv: *FileView, r: u.Range, with: []const u8) bool {
     return true;
 }
 
-/// Replace: the current match is replaced, the next one becomes current and shows (Kore `replaceOne`).
+/// Replace: the current match is replaced, the next one becomes current and shows.
 fn replaceOne(fv: *FileView) void {
     const cur = fv.find.current orelse return;
     if (fv.read_only or cur >= fv.find_ranges.items.len) return;
@@ -2575,7 +2575,7 @@ fn replaceOne(fv: *FileView) void {
     revealCurrent(fv);
 }
 
-/// Replace All: every match from the end, one undo step (Kore `replaceAll`).
+/// Replace All: every match from the end, one undo step.
 fn replaceAll(fv: *FileView) void {
     const tv = fv.text orelse return;
     if (fv.read_only or fv.find.matches.items.len == 0) return;
@@ -2707,7 +2707,7 @@ const diff_row: f64 = 16;
 const diff_hunk: f64 = 20;
 const diff_pad: f64 = 6;
 const diff_sign: f64 = 12;
-/// Kore `Size.changesList` and `changesListMinWindow`: under that width the file list becomes a name in the top row.
+/// the reference design `Size.changesList` and `changesListMinWindow`: under that width the file list becomes a name in the top row.
 const cmp_list_w: f64 = 240;
 const cmp_narrow_w: f64 = 560;
 /// The sticky file header (a 11 point mono line, 4 above and below, a rule) and the diff panel's side space.
@@ -2759,7 +2759,7 @@ fn cmpNumW(st: *const CompareState) f64 {
     return digits * draw.textWidth("0", z(11), .mono) + 2 * z(diff_pad);
 }
 
-/// The floating bar (Kore `FloatingBar`): "1 file · +n −m", a rule, the two chevrons, a rule, Done. Laid out left to
+/// The floating bar: "1 file · +n −m", a rule, the two chevrons, a rule, Done. Laid out left to
 /// right from its inset; `parts` gives the places of the parts.
 const CmpBar = struct { bar: u.Rect, up: u.Rect, down: u.Rect, done: u.Rect, summary_x: f64, counts_x: f64, dot_x: f64, rule1: f64, rule2: f64 };
 
@@ -2871,7 +2871,7 @@ fn drawCompare(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         _ = cmpCountsAt(st, row.x + row.w - z(10) - cw, cy, p);
         draw.fillRect(.{ .x = z(cmp_list_w), .y = 0, .w = 1, .h = b.h }, p.text, look.alpha.border);
     } else {
-        // Narrow: the file's name and counts stand where the list was (Kore's file menu).
+        // Narrow: the file's name and counts stand where the list was.
         const cy = z(10) + z(btn) / 2;
         const tw = @min(draw.textWidth(name, z(look.font.label), .regular), b.w - z(btn) - 6 * z(look.space.md));
         draw.textMid(name, z(10), cy, tw, z(look.font.label), p.accent, .regular);
@@ -3023,7 +3023,7 @@ fn compareKey(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     if (code == 53 or code == 36 or code == 76) closeCompare(st.fv);
 }
 
-// Editor depth (Kore Folding.swift, CodeEditor.swift occurrence and change layers, CrumbMenu.swift)
+// Editor depth
 
 fn lessRange(_: void, a: u.Range, b: u.Range) bool {
     return a.location < b.location;
@@ -3106,7 +3106,7 @@ fn computeRegions(fv: *FileView) void {
     fv.regions = fold.compute(gpa, text, fv.doc.indent.width()) catch null;
 }
 
-// Git changes, read off the main thread (Kore `refreshChanges`)
+// Git changes, read off the main thread
 
 const DiffJob = struct { fv: *FileView, gen: u64, dir: []u8, name: []u8, result: ?linechanges.Changes = null };
 
@@ -3251,7 +3251,7 @@ fn markOccurrences(fv: *FileView) void {
     }
 }
 
-/// What the gutter draws for a line at `y`: its fold chevron and its change bar (Kore `GutterView.draw`).
+/// What the gutter draws for a line at `y`: its fold chevron and its change bar.
 fn drawLineMarks(fv: *FileView, b: u.Rect, line: usize, y: f64, h: f64) void {
     const p = pal();
     if (fv.regions) |reg| if (reg.endOf(line) != null) {
@@ -3287,7 +3287,7 @@ fn gutterDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     if (fv.changes) |*c| if (c.hunkAt(line)) |h| togglePeek(fv, line, h);
 }
 
-// Indent guides and fold chips (Kore `updateDecorations`, `guidePath`, `placeFoldChips`): a transparent view over
+// Indent guides and fold chips: a transparent view over
 // the visible part of the text view. It lets a click through unless the click is on a chip.
 
 /// Where the deco view sits and what it draws follows the scroll position, the folds and the text.
@@ -3347,7 +3347,7 @@ fn drawDeco(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     }
 }
 
-/// 1 pt lines at each indent stop; a blank line keeps the line above's (Kore `guidePath`). A line under a fold has
+/// 1 pt lines at each indent stop; a blank line keeps the line above's. A line under a fold has
 /// none: it takes no room.
 fn drawGuides(fv: *FileView, tv: objc.Object, frame: u.Rect, p: theme.Palette) void {
     const lm = tv.getProperty(objc.Object, "layoutManager");
@@ -3408,13 +3408,13 @@ fn decoDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     };
 }
 
-// The change peek (Kore `togglePeek`, `ChangePeek`): a bordered box under the changed line, in the text view,
+// The change peek: a bordered box under the changed line, in the text view,
 // with the change's old and new lines as a diff and a close ×.
 
 const peek_inset: f64 = 12;
 const peek_pad: f64 = look.space.sm;
 const peek_btn: f64 = 20;
-/// Kore `Size.diffInlineMax`, `diffNumberPad` and `diffLineLimit`.
+/// the reference design `Size.diffInlineMax`, `diffNumberPad` and `diffLineLimit`.
 const peek_max_h: f64 = 320;
 const peek_num_pad: f64 = 6;
 const peek_line_limit: usize = 2000;
@@ -3517,7 +3517,7 @@ fn togglePeek(fv: *FileView, line: usize, h: linechanges.Hunk) void {
 }
 
 /// The change's rows: a hunk strip, the removed lines (old numbers), the added ones (new numbers). Text lives in
-/// the peek's arena, tabs as four spaces (Kore `DiffLayout`).
+/// the peek's arena, tabs as four spaces.
 fn buildPeekRows(fv: *FileView, pk: *Peek, h: linechanges.Hunk) bool {
     const a = pk.arena.allocator();
     var rows: std.ArrayList(diffmod.Row) = .empty;
@@ -3794,7 +3794,7 @@ fn crumbClick(fv: *FileView, w: *Win, self: objc.Object, p: u.Point) bool {
     return true;
 }
 
-// Status row (Kore `FileEditorView.swift` StatusRow) and path row tooltips
+// Status row and path row tooltips
 
 /// Height of a status item's chip: the 11 pt caption line.
 const status_chip_h: f64 = 15;
@@ -3896,7 +3896,7 @@ fn setIndent(fv: *FileView, ind: textfile.Indent) void {
     computeRegions(fv);
 }
 
-/// Kore `convertIndentation`: one edit through the text view, so one undo, and the width the file had (4 for tabs).
+/// the reference design `convertIndentation`: one edit through the text view, so one undo, and the width the file had (4 for tabs).
 fn convertIndent(fv: *FileView, to_tabs: bool) void {
     const tv = fv.text orelse return;
     if (fv.read_only) return;
@@ -3991,7 +3991,7 @@ fn crumbRow(fv: *const FileView) CrumbRow {
 
 var tip_buf: [512]u8 = undefined;
 
-/// Tooltips of the path row ("Files beside X", "Files in X": Kore `Crumb.help`) and of the status row.
+/// Tooltips of the path row ("Files beside X", "Files in X": the reference design `Crumb.help`) and of the status row.
 fn viewTip(view: u.Id, p: u.Point) ?[]const u8 {
     const fv = fvOf(view) orelse return null;
     if (peekTip(fv, view, p)) |t| return t;

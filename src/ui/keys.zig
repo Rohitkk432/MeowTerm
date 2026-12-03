@@ -99,7 +99,7 @@ pub const Action = union(enum) {
     copy_lines_up,
     copy_lines_down,
     toggle_wrap,
-    // Fix round I: Kore's ⇧⌘V flips a renderer's Preview and Source.
+    // Fix round I: The reference design's ⇧⌘V flips a renderer's Preview and Source.
     toggle_source,
 };
 
@@ -150,7 +150,7 @@ const defaults = blk: {
         .{ .mods = MOD_CMD, .key = "w", .action = .close_pane },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = "t", .action = .reopen_tab },
         .{ .mods = MOD_CMD, .key = "n", .action = .new_window },
-        // Kore's "New Window" is Opt+Cmd+1 and opens the Welcome window (KoreApp.swift:258).
+        // The reference design's "New Window" is Opt+Cmd+1 and opens the Welcome window.
         .{ .mods = MOD_CMD | MOD_ALT, .key = "1", .action = .open_welcome },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = "w", .action = .close_window },
         .{ .mods = MOD_CTRL, .key = "\t", .action = .next_tab },
@@ -163,7 +163,7 @@ const defaults = blk: {
         .{ .mods = MOD_CMD, .key = "\\", .action = .toggle_sidebar },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = "\\", .action = .collapse_sidebar },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = "r", .action = .rename_tab },
-        // Kore opens Settings with Opt+Cmd+,; Cmd+, stays as the usual macOS key.
+        // the reference design opens Settings with Opt+Cmd+,; Cmd+, stays as the usual macOS key.
         .{ .mods = MOD_CMD | MOD_ALT, .key = ",", .action = .open_settings },
         .{ .mods = MOD_CMD, .key = ",", .action = .open_settings },
         .{ .mods = MOD_CMD, .key = "=", .action = .zoom_in },
@@ -182,7 +182,7 @@ const defaults = blk: {
         .{ .mods = MOD_CMD, .key = "s", .action = .save },
         .{ .mods = MOD_CMD | MOD_ALT, .key = "s", .action = .save_all },
         .{ .mods = MOD_CMD, .key = "/", .action = .toggle_comment },
-        // Kore's editor keys (`CodeEditor.shortcut`). Only a text editor takes them (`isEditorAction`).
+        // The reference design's editor keys (`CodeEditor.shortcut`). Only a text editor takes them (`isEditorAction`).
         .{ .mods = MOD_CMD, .key = "]", .action = .shift_lines_right },
         .{ .mods = MOD_CMD, .key = "[", .action = .shift_lines_left },
         .{ .mods = MOD_CMD, .key = "l", .action = .select_line },
@@ -194,7 +194,7 @@ const defaults = blk: {
         .{ .mods = MOD_ALT, .key = "z", .action = .toggle_wrap },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = "v", .action = .toggle_source },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = "b", .action = .new_board },
-        // Kore splits a tile with ⌘\; here that key hides the sidebar, so the split takes ⌥⌘\.
+        // the reference design splits a tile with ⌘\; here that key hides the sidebar, so the split takes ⌥⌘\.
         .{ .mods = MOD_CMD | MOD_ALT, .key = "\\", .action = .split_tile_right },
         .{ .mods = MOD_CMD | MOD_ALT | MOD_SHIFT, .key = "\\", .action = .split_tile_down },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = "\r", .action = .zoom_tile },
@@ -437,7 +437,7 @@ pub fn actionTitle(a: Action, buf: []u8) []const u8 {
     };
 }
 
-/// A trigger as Kore's Shortcuts page shows it: modifiers in the order ⌃⌥⇧⌘, then the key.
+/// A trigger as the reference design's Shortcuts page shows it: modifiers in the order ⌃⌥⇧⌘, then the key.
 pub fn formatTrigger(t: Trigger, buf: []u8) []const u8 {
     var n: usize = 0;
     const marks = [_]struct { m: u64, s: []const u8 }{ .{ .m = MOD_CTRL, .s = "⌃" }, .{ .m = MOD_ALT, .s = "⌥" }, .{ .m = MOD_SHIFT, .s = "⇧" }, .{ .m = MOD_CMD, .s = "⌘" } };
@@ -691,14 +691,14 @@ test "look phase actions: settings, zoom and their default keys" {
     try std.testing.expectEqual(Action.zoom_reset, lookup(MOD_CMD, "0").?);
     try std.testing.expectEqual(Action.zoom_in, try parseAction("zoom_in"));
     try std.testing.expectEqual(Action.open_welcome, try parseAction("open_welcome"));
-    // Kore's New Window: Opt+Cmd+1 opens Welcome; Cmd+1 stays Go to Tab 1.
+    // The reference design's New Window: Opt+Cmd+1 opens Welcome; Cmd+1 stays Go to Tab 1.
     try std.testing.expectEqual(Action.open_welcome, lookup(MOD_CMD | MOD_ALT, "1").?);
     try std.testing.expectEqual(MOD_CMD | MOD_ALT, triggerFor(.open_welcome).?.mods);
     // The menu shows the first trigger: Opt+Cmd+,.
     try std.testing.expectEqual(MOD_CMD | MOD_ALT, triggerFor(.open_settings).?.mods);
 }
 
-test "shortcut text puts the modifiers in Kore's order" {
+test "shortcut text puts the modifiers in the reference design's order" {
     var b: [32]u8 = undefined;
     try std.testing.expectEqualStrings("⌃⌥⇧⌘T", formatTrigger(Trigger.make(MOD_CMD | MOD_SHIFT | MOD_ALT | MOD_CTRL, "t"), &b));
     try std.testing.expectEqualStrings("⌘,", formatTrigger(Trigger.make(MOD_CMD, ","), &b));
@@ -725,7 +725,7 @@ test "phase 6 keys: go to file, save and the board keys" {
     try std.testing.expectEqual(Action.toggle_sidebar, lookup(MOD_CMD, "\\").?);
     try std.testing.expectEqual(Action.toggle_comment, try parseAction("toggle_comment"));
     try std.testing.expectEqual(Action.focus_tile_right, try parseAction("focus_tile_right"));
-    // Kore's Preview and Source switch: shift-cmd-V.
+    // The reference design's Preview and Source switch: shift-cmd-V.
     try std.testing.expectEqual(Action.toggle_source, lookup(MOD_CMD | MOD_SHIFT, "v").?);
     try std.testing.expectEqual(Action.toggle_source, try parseAction("toggle_source"));
 }

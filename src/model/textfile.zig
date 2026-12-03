@@ -1,15 +1,15 @@
-//! A file as the editor opens it (R5, after Kore's `TextFile.swift`): its text with line endings made
+//! A file as the editor opens it (R5, after the reference design's `TextFile.swift`): its text with line endings made
 //! `\n`, and what is needed to write it back the way it was (line endings, byte order mark). Files that
 //! are not text, or too large to edit, say so. Reads go through libc (`agent/fsutil.zig`). Pure Zig.
 const std = @import("std");
 const fsutil = @import("../agent/fsutil.zig");
 
-/// Text files up to this size open in the editor (Kore `TextFile.editLimit`).
+/// Text files up to this size open in the editor.
 pub const edit_limit: u64 = 5 * 1024 * 1024;
 
 pub const Content = enum { text, binary, too_large, missing, unreadable };
 pub const LineEnding = enum { lf, crlf };
-/// How a file is stored (Kore `TextFile.encoding`): UTF-8, UTF-16 with a byte order mark, or ISO Latin-1.
+/// How a file is stored: UTF-8, UTF-16 with a byte order mark, or ISO Latin-1.
 pub const Encoding = enum {
     utf8,
     utf16le,
@@ -101,7 +101,7 @@ pub fn viewerFor(name: []const u8) Viewer {
     return .editor;
 }
 
-/// The SF Symbol of a file family (Kore `FileIcon.symbol`): one monochrome glyph per family.
+/// The SF Symbol of a file family: one monochrome glyph per family.
 pub fn symbolFor(name: []const u8, is_folder: bool) [:0]const u8 {
     if (is_folder) return "folder";
     var lb: [64]u8 = undefined;
@@ -131,7 +131,7 @@ pub fn decode(bytes: []const u8) ?struct { text: []const u8, bom: bool } {
         b = b[3..];
         bom = true;
     }
-    // A NUL in the first 8000 bytes makes it binary (Kore `TextFile.decode`); later ones are text.
+    // A NUL in the first 8000 bytes makes it binary; later ones are text.
     if (std.mem.indexOfScalar(u8, b[0..@min(b.len, 8000)], 0) != null) return null;
     if (!std.unicode.utf8ValidateSlice(b)) return null;
     return .{ .text = b, .bom = bom };
@@ -139,7 +139,7 @@ pub fn decode(bytes: []const u8) ?struct { text: []const u8, bom: bool } {
 
 pub const Decoded = struct { text: []u8, encoding: Encoding, bom: bool };
 
-/// Kore `TextFile.decode`: UTF-16 with a mark; else a NUL in the first 8000 bytes is binary (null); else UTF-8 with
+/// the reference design `TextFile.decode`: UTF-16 with a mark; else a NUL in the first 8000 bytes is binary (null); else UTF-8 with
 /// or without a mark; else ISO Latin-1, which every byte string is. `text` is owned.
 pub fn decodeAny(gpa: std.mem.Allocator, bytes: []const u8) !?Decoded {
     if (bytes.len >= 2 and ((bytes[0] == 0xFF and bytes[1] == 0xFE) or (bytes[0] == 0xFE and bytes[1] == 0xFF))) {
@@ -212,7 +212,7 @@ pub fn read(gpa: std.mem.Allocator, path: [:0]const u8) Loaded {
     return readLimit(gpa, path, edit_limit);
 }
 
-/// Reads a file up to `limit` bytes: the editor's own limit, or a renderer's larger one (Kore `Limit`).
+/// Reads a file up to `limit` bytes: the editor's own limit, or a renderer's larger one.
 pub fn readLimit(gpa: std.mem.Allocator, path: [:0]const u8, limit: u64) Loaded {
     const st = fsutil.stat(path) orelse return .{ .content = .missing };
     var out = Loaded{ .content = .text, .size = st.size, .mtime = st.mtime };
@@ -262,7 +262,7 @@ fn normalise(gpa: std.mem.Allocator, text: []const u8, crlf: bool) ![]u8 {
 }
 
 /// The bytes to write for `text`: its own line endings, encoding and byte order mark back. Null when the
-/// text cannot be stored in a Latin-1 file any more (Kore: `data(using:)` is nil and the save fails).
+/// text cannot be stored in a Latin-1 file any more.
 pub fn encodeAs(gpa: std.mem.Allocator, text: []const u8, le: LineEnding, bom: bool, enc: Encoding) !?[]u8 {
     var utf8: std.ArrayList(u8) = .empty;
     defer utf8.deinit(gpa);

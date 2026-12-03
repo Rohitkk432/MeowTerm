@@ -1,4 +1,4 @@
-//! The history panel and the larger modal (KORE-AGENT 3), built on the overlay kit. The panel hangs under
+//! The history panel and the larger modal, built on the overlay kit. The panel hangs under
 //! the title row's clock button; the modal fills the window less 12 points. Both show one list: search,
 //! agent, starred, archived (and in the modal date, sort and folder), rename in place, star, archive, open,
 //! keyboard. The modal adds checkboxes, bulk star, rename, archive and delete (two confirmations, files go to
@@ -298,7 +298,7 @@ fn listW(s: *const Ui) f64 {
     return if (s.modal) hl.modalListW(s.size.w) else s.size.w;
 }
 
-/// Kore `filters` / `searchBar`: one well, the full width of the list; the field sits between the magnifier and the buttons.
+/// the reference design `filters` / `searchBar`: one well, the full width of the list; the field sits between the magnifier and the buttons.
 fn wellRect(s: *const Ui) hl.Rect {
     const y: f64 = if (s.modal) hl.modalHeaderH() + hl.gap() else hl.pad();
     const w: f64 = if (s.modal) hl.modalWellW(s.size.w) else s.size.w - 2 * hl.pad();
@@ -333,7 +333,7 @@ fn chipLabel(c: *Chip, txt: []const u8) void {
     @memcpy(c.label[0..c.len], txt[0..c.len]);
 }
 
-/// The icon buttons inside the search well (Kore `searchBar` and `filters`): harness filter, important, archived,
+/// The icon buttons inside the search well: harness filter, important, archived,
 /// and in the panel this folder and the button that opens the modal. The modal's archived button is a labelled chip.
 fn wellChips(s: *Ui, out: *[max_chips]Chip) usize {
     const w = window.byUid(s.uid) orelse return 0;
@@ -369,7 +369,7 @@ fn wellChips(s: *Ui, out: *[max_chips]Chip) usize {
     return kinds.len;
 }
 
-/// The well's icon buttons for VoiceOver and the E2E suite, named as Kore's `.help` texts (HistoryPanel.swift
+/// The well's icon buttons for VoiceOver and the E2E suite, named as the reference design's `.help` texts (HistoryPanel.swift
 /// 172-226); the folder scope is MeowTerm's. Press runs the same action as a click.
 fn chipName(s: *const Ui, c: *const Chip) []const u8 {
     return switch (c.kind) {
@@ -461,7 +461,7 @@ fn chips(s: *Ui, out: *[max_chips]Chip) usize {
     return n + extraChips(s, out[n..]);
 }
 
-/// Width of Kore's `chip`: an optional symbol, `Space.xs`, the title, `Space.sm` left and right.
+/// Width of the reference design's `chip`: an optional symbol, `Space.xs`, the title, `Space.sm` left and right.
 fn textChipW(title: []const u8, symbol: ?[]const u8) f64 {
     const tw = draw.textWidth(title, z(look.font.label), .regular);
     return 2 * look.space.sm + tw + (if (symbol != null) z(look.font.label) + look.space.xs else 0);
@@ -482,7 +482,7 @@ fn rightCols(s: *const Ui, w: f64, age_w: f64) f64 {
     return c;
 }
 
-/// Kore `chip`: 12 pt, fill only while on, secondary text (the text colour while on, red for danger), no border.
+/// the reference design `chip`: 12 pt, fill only while on, secondary text (the text colour while on, red for danger), no border.
 fn drawTextChip(r: u.Rect, title: []const u8, symbol: ?[:0]const u8, on: bool, disabled: bool, danger: bool, p: theme.Palette) void {
     if (on) draw.fillRound(r, look.radius.chip, p.surface_hover, 1);
     const ink = if (disabled) p.tertiary else if (danger) p.danger else if (on) p.text else p.secondary;
@@ -495,7 +495,7 @@ fn drawTextChip(r: u.Rect, title: []const u8, symbol: ?[:0]const u8, on: bool, d
     draw.textMid(title, x, cy, r.w, z(look.font.label), ink, .regular);
 }
 
-/// A panel icon button (Kore `hoverFill(on)`: a fill only while its filter is on).
+/// A panel icon button.
 fn drawIconChip(s: *const Ui, c: Chip, p: theme.Palette) void {
     if (c.on) draw.fillRound(c.r, look.radius.chip, p.surface_hover, 1);
     const sym: [:0]const u8 = switch (c.kind) {
@@ -521,10 +521,10 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     // Header
     if (s.modal) {
         draw.textMid("History", hl.pad(), hl.modalHeaderCy(), z(200), z(look.font.body), p.text, .medium);
-        // Kore `header`: `xmark` in `Chrome.label`, regular, centred in the small icon-button box.
+        // the reference design `header`: `xmark` in `Chrome.label`, regular, centred in the small icon-button box.
         draw.symbolAt("xmark", b.w - hl.pad() - hl.closeBox() / 2, hl.modalHeaderCy(), z(look.font.label), look.weight.regular, p.secondary, 1);
     }
-    // Search: the well, the magnifier, and the icon buttons (Kore `searchBar` and `filters`)
+    // Search: the well, the magnifier, and the icon buttons
     const well = wellRect(s);
     draw.fillRound(.{ .x = well.x, .y = well.y, .w = well.w, .h = well.h }, look.radius.control, p.background, 1);
     draw.symbolAt("magnifyingglass", well.x + 14, well.y + well.h / 2, z(look.font.label), look.weight.regular, p.tertiary, 1);
@@ -561,7 +561,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const cy = y + rh / 2;
         var x: f64 = hl.rowContentX();
         if (s.modal) {
-            // Kore `row`: `checkmark.square.fill` or `square` in `Chrome.body`, the text colour on, tertiary off.
+            // the reference design `row`: `checkmark.square.fill` or `square` in `Chrome.body`, the text colour on, tertiary off.
             draw.symbolAt(if (selected) "checkmark.square.fill" else "square", x + hl.checkbox() / 2, cy, z(look.font.body), look.weight.regular, if (selected) p.text else p.tertiary, 1);
             x += hl.checkbox() + look.space.md;
         }
@@ -602,7 +602,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     if (s.modal and hl.wide(b.w)) drawDetail(s, b, sums, p);
 }
 
-/// Kore `selectionBar`: "Select all" at the left, the count after it, the actions at the right edge (Archive or
+/// the reference design `selectionBar`: "Select all" at the left, the count after it, the actions at the right edge (Archive or
 /// Restore, Delete; Star, Unstar and Rename are MeowTerm's). `kind` carries the button's index: 0 select all,
 /// 1 star, 2 unstar, 3 rename, 4 archive or restore, 5 delete.
 fn selectButtons(s: *Ui, out: *[6]Chip) usize {
@@ -798,7 +798,7 @@ fn openRow(w: *Win, sm: history.Summary) void {
 }
 
 fn refresh(s: *Ui) void {
-    // Kore: "Search archived…" while the archive is shown (`HistoryModal.swift:102`).
+    // the reference design: "Search archived…" while the archive is shown (`HistoryModal.swift:102`).
     s.search.msgSend(void, "setPlaceholderString:", .{u.strn(if (s.view == .archived) "Search archived…" else "Search chats…").value});
     recompute(s);
     resizePanel(s);

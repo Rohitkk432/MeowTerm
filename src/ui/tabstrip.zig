@@ -1,4 +1,4 @@
-//! The horizontal tab strip (R7, after Kore's `TabBar` and `TabStrip`, WorkspaceView.swift:30-1010): the tabs
+//! The horizontal tab strip (R7, after the reference design's `TabBar` and `TabStrip`, WorkspaceView.swift:30-1010): the tabs
 //! sit in the title row after the traffic lights, 220 to 90 points wide with their names, then as first
 //! letters with the active tab's name before them, then scrolling with `»N` after. A tab group has a chip
 //! before its tabs and a line under them. The arithmetic is `strip_layout.zig`; this file draws the strip in
@@ -24,7 +24,7 @@ const theme = @import("theme.zig");
 const Win = window.Win;
 const S = look.strip;
 
-/// `held`: the press did not select its tab because a board is shown; the tab may be dragged onto it (Kore).
+/// `held`: the press did not select its tab because a board is shown; the tab may be dragged onto it.
 const Down = struct { tab: ?ws.Id = null, chip: ?usize = null, x: f64 = 0, close: bool = false, started: bool = false, clicks: i64 = 1, held: bool = false };
 
 pub const State = struct {
@@ -34,12 +34,12 @@ pub const State = struct {
     hover_chip: ?usize = null,
     hover_overflow: bool = false,
     down: ?Down = null,
-    /// A tab being dragged: its place in the strip and how far the pointer has taken it (Kore `TabDrag`). The tabs it
+    /// A tab being dragged: its place in the strip and how far the pointer has taken it. The tabs it
     /// passes slide a slot aside, glides kept by `anim`.
     drag_from: ?usize = null,
     drag_dx: f64 = 0,
     /// The tab the dragged one's middle rests over, and once it has rested for the dwell time, the tab the drop
-    /// groups it with (Kore `TabDrag.groupWith`).
+    /// groups it with.
     rest: ?ws.Id = null,
     group_with: ?ws.Id = null,
     rest_gen: u64 = 0,
@@ -97,7 +97,7 @@ fn chipWidth(g: *const ws.Group, count: usize) f64 {
     if (g.folded) {
         var nb: [8]u8 = undefined;
         const cs = std.fmt.bufPrint(&nb, "{d}", .{count}) catch "";
-        // The count, then the point that says a tab in it works (Kore `TabGroupChipWidth` with `point`).
+        // The count, then the point that says a tab in it works.
         width += z(look.space.sm) + draw.textWidth(cs, z(look.font.label), .medium) + z(look.space.sm) + z(look.sidebar.point);
     }
     return std.math.clamp(width, z(S.dot_chip), z(S.tab_max));
@@ -348,7 +348,7 @@ fn drawTab(w: *Win, d: *const Data, st: *const State, i: usize, h: f64, p: theme
     if (r.x + r.w < d.region_x or r.x > d.region_x + d.strip.visible) return;
     const active = d.ids[i] == w.model.active;
     const hovered = st.hover_tab != null and st.hover_tab.? == i;
-    const radius = z(look.radius.control); // Kore `TabItem`: `Radius.control` for the active, hover and drop fills (N20)
+    const radius = z(look.radius.control); // The reference design `TabItem`: `Radius.control` for the active, hover and drop fills (N20)
     if (active) draw.fillRound(r, radius, p.surface, 1) else if (hovered) draw.fillRound(r, radius, p.surface, look.alpha.tab_hover);
     const gid = w.model.groupOf(t.id);
     // A dragged tab that rested on this one: its outline and wash, in its group's colour or the one a new group takes.
@@ -369,7 +369,7 @@ fn drawTab(w: *Win, d: *const Data, st: *const State, i: usize, h: f64, p: theme
     if (working and claude != null and !overlay.reduceMotion()) spin_wanted = true;
     sidebar.drawTabMark(t, i + 1, mark_cx, cy, active, tint orelse p.secondary, claude, working, agents.boardState(w, t.id));
     if (t.badge) draw.fillDot(mark_cx + z(look.sidebar.mark_box) / 2 + z(look.sidebar.badge_dx) - z(look.sidebar.badge) / 2, cy - z(look.sidebar.mark_box) / 2 + z(look.sidebar.badge_dy) + z(look.sidebar.badge) / 2, z(look.sidebar.badge), p.accent);
-    // A file deleted on disk: struck through, in the danger colour (Kore `TabMark.fileTint`).
+    // A file deleted on disk: struck through, in the danger colour.
     const gone = if (w.model.filePathOf(t.id)) |fp| sidebar.fileGone(fp) else false;
     const label_color = if (gone) p.danger else tint orelse if (active) p.text else p.secondary;
     const text_x = r.x + sl.textX(d.strip.label);
@@ -465,7 +465,7 @@ pub fn down(w: *Win, p: u.Point, h: f64, width: f64, clicks: i64) bool {
             return true;
         },
         .tab => |i| {
-            // Over a board a chat tab is not selected on press: the board stays shown to take it (Kore `boardUnder`).
+            // Over a board a chat tab is not selected on press: the board stays shown to take it.
             const hold = boardShown(w) and !(if (w.model.tab(d.ids[i])) |t| t.isBoard() else true);
             st.down = .{ .tab = d.ids[i], .x = p.x, .clicks = clicks, .held = hold };
             // A tab is selected on press, as in the sidebar.
@@ -480,7 +480,7 @@ fn boardShown(w: *Win) bool {
     return t.isBoard();
 }
 
-/// The tab whose middle third the dragged tab's middle is over (Kore `resting`).
+/// The tab whose middle third the dragged tab's middle is over.
 fn restingOn(d: *const Data, from: usize, dx: f64) ?usize {
     const to = d.strip.dragTarget(from, dx);
     const k: usize = if (dx > 0) to + 1 else if (dx < 0 and to > 0) to - 1 else return null;
@@ -561,7 +561,7 @@ pub fn up(w: *Win, p: u.Point, h: f64, width: f64) bool {
     }
     if (dn.started) {
         if (dn.held and boardui.incomingDrop(w, id, w.title_view, p)) return true;
-        // A tab that rested on another one is grouped with it (Kore `group(_:onto:)`).
+        // A tab that rested on another one is grouped with it.
         if (group_with) |other| {
             const had = w.model.groupOf(other) != null;
             const gid = w.model.groupOnto(id, other) catch null;
@@ -588,7 +588,7 @@ pub fn up(w: *Win, p: u.Point, h: f64, width: f64) bool {
         return true;
     }
     if (dn.held) commands.selectTab(w, id);
-    // A double click on a preview keeps it (VS Code, Kore `keep`).
+    // A double click on a preview keeps it (VS Code, the reference design `keep`).
     if (dn.clicks >= 2) {
         w.model.keepOpen(id);
         window.changed(w);

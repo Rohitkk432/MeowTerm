@@ -3,7 +3,7 @@
 #                                        scripts/e2e/run.sh sidebar    (named areas only)
 # Builds once with -Dtest-mode, starts the test app with `open -g -n` (it never takes the focus),
 # drives it over its own socket with events delivered inside the app, saves window-only PNGs with
-# screencapture -l, quits its own pid, then captures Kore's existing windows. docs/e2e/latest/ is
+# screencapture -l, quits its own pid, then captures the reference design's existing windows. docs/e2e/latest/ is
 # replaced each run. See docs/dev-notes/e2e/E2E-SPEC.md. Exit 0 all pass, 1 a check failed, 3 focus was taken.
 set -u
 E2E_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -30,7 +30,7 @@ finish_report() {
 # Fresh output folder: only the latest run is kept.
 mkdir -p "$ROOT/docs/e2e"
 [ -d "$OUT" ] && find "$OUT" -mindepth 1 -delete
-mkdir -p "$OUT/shots" "$OUT/kore"
+mkdir -p "$OUT/shots" "$OUT/reference"
 : > "$OUT/results.tsv"; : > "$OUT/focus.log"
 date +%s > "$OUT/started"
 DISK0=$(df -k / | awk 'NR==2{print $4}')
@@ -104,8 +104,8 @@ echo "$PEAK_KB" > "$OUT/peak_rss_kb"
 echo "$GUARD_N" > "$OUT/guard_count"
 echo "active_at_end=$ACTIVE_END" >> "$OUT/focus.log"
 
-# 7. Kore, one app at a time, after MeowTerm is gone.
-"$E2E_DIR/kore.sh" || echo "kore capture failed"
+# 7. The reference design, one app at a time, after MeowTerm is gone.
+"$E2E_DIR/reference.sh" || echo "reference capture failed"
 
 # 8. Disk and report.
 DISK1=$(df -k / | awk 'NR==2{print $4}')

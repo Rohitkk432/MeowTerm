@@ -25,7 +25,7 @@ pub fn add(gpa: std.mem.Allocator, existing: []const u8, path: []const u8) ![]u8
     return std.json.Stringify.valueAlloc(gpa, State{ .recent_folders = names.items }, .{ .whitespace = .indent_2 });
 }
 
-/// Files shown in one window (Kore `Workspace.remember`): `path` goes to the front, once, and the list keeps `file_limit`.
+/// Files shown in one window: `path` goes to the front, once, and the list keeps `file_limit`.
 pub const file_limit = 20;
 
 pub fn remember(gpa: std.mem.Allocator, names: *std.ArrayList([]u8), path: []const u8) !void {
@@ -106,7 +106,7 @@ pub fn step(cur: ?usize, count: usize, dir: i32) ?usize {
     return if (c == 0) 0 else c - 1;
 }
 
-/// The Welcome window's vertical layout (Kore WelcomeView.swift:23-41): the header is centred, so only
+/// The Welcome window's vertical layout: the header is centred, so only
 /// y values and the hugging button width are needed.
 pub const WelcomeLayout = struct {
     mark_y: f64,
@@ -145,7 +145,7 @@ pub fn welcomeButtonW(label_w: f64) f64 {
     return W.button_pad_x + W.button_icon_box + W.button_icon_gap + label_w + W.button_pad_x;
 }
 
-/// Height of the Welcome window for `count` recent folders: Kore's padding, mark, title, line,
+/// Height of the Welcome window for `count` recent folders: The reference design's padding, mark, title, line,
 /// button, then up to 5 rows (Metrics.swift:46-62), never under the minimum.
 pub fn welcomeHeight(count: usize) f64 {
     const look = @import("../ui/look.zig");
@@ -156,12 +156,12 @@ pub fn welcomeHeight(count: usize) f64 {
     return @max(h, W.titlebar + W.min_h);
 }
 
-test "the Welcome header is centred and its gaps are Kore's" {
+test "the Welcome header is centred and its gaps are the reference design's" {
     const l = welcomeLayout();
     try std.testing.expectEqual(@as(f64, 16), l.title_y - l.mark_y - 56);
     try std.testing.expectEqual(@as(f64, 6), l.subtitle_y - l.title_y - 36);
     try std.testing.expectEqual(@as(f64, 28), l.button_y - l.subtitle_y - 16);
-    // Kore keeps a 28 pt title bar above the content: the mark starts 28 + 48 down, one row gives 388, the height of Kore's capture.
+    // the reference design keeps a 28 pt title bar above the content: the mark starts 28 + 48 down, one row gives 388, the height of the reference design's capture.
     try std.testing.expectEqual(@as(f64, 76), l.mark_y);
     try std.testing.expectEqual(@as(f64, 388), welcomeHeight(1));
     try std.testing.expectEqual(@as(f64, 100), centredX(480, 280));

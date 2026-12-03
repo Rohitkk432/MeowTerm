@@ -1,4 +1,4 @@
-//! The 40 point title row across the top of a window (M1, after Kore's WorkspaceView title row): the
+//! The 40 point title row across the top of a window (M1, after the reference design's WorkspaceView title row): the
 //! traffic lights sit at its left, `plus` (New Tab) and the cog (Settings) at its right. Empty space
 //! drags the window, and a double click on it zooms the window (M4). Sizes are in look.zig and the
 //! button arithmetic in geometry.zig.
@@ -91,7 +91,7 @@ pub fn redraw(w: *Win) void {
 }
 
 
-/// The folder's name, between the cog and the Stay Awake button (Kore draws it after the cog, 12 pt secondary, cut in
+/// The folder's name, between the cog and the Stay Awake button (the reference design draws it after the cog, 12 pt secondary, cut in
 /// the middle, `layoutPriority(-1)`: it gives way to the buttons and the strip). Null when nothing fits.
 const Label = struct { r: u.Rect, name: []const u8, path: []const u8 };
 
@@ -133,7 +133,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     inline for (.{ geometry.TitleButton.new_tab, geometry.TitleButton.settings, geometry.TitleButton.history, geometry.TitleButton.awake }) |btn| {
         const x = geometry.titleButtonX(b.w, btn);
         const hot = w.title_state.hover != null and w.title_state.hover.? == btn;
-        // Kore: the clock stays in the hover look while History is open.
+        // the reference design: the clock stays in the hover look while History is open.
         const open = btn == .history and history_ui.isOpen(w);
         // Hover fill is `Theme.surface`, whole (NewTabButton, SettingsButton, HistoryButton, StayAwakeButton).
         const shown = !(btn == .new_tab and plusInSidebar(w));
@@ -221,7 +221,7 @@ fn rightMouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     _ = sync(w, b.w, b.h);
     if (geometry.titleButtonAt(b.w, p.x, p.y)) |btn| switch (btn) {
-        // Kore: right-click the plus for New Tab and New Board, the cup for its modes.
+        // the reference design: right-click the plus for New Tab and New Board, the cup for its modes.
         .new_tab => {
             return plusMenu(w, u.obj(self), p);
         },
@@ -278,7 +278,7 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
         if (runtime.settings.vertical_tabs) return null;
         return tabstrip.tooltip(w, p, b.h, width);
     };
-    // The words of Kore's `.help` on each button.
+    // The words of the reference design's `.help` on each button.
     return switch (btn) {
         .new_tab => "New tab (⌘T)",
         .settings => "Settings (⌥⌘,)",

@@ -1,6 +1,6 @@
-//! The renderers' entry: which view a file gets (Kore `Renderers`, `RendererHost`), built from the text read.
+//! The renderers' entry: which view a file gets, built from the text read.
 //! One file per renderer in this folder: markdown, delimited, jsontree, notebook and web (the HTML, Mermaid and
-//! Quick Look views, the three that Kore draws with WebKit and Quick Look); image, pdf and media are in their files.
+//! Quick Look views, the three that the reference design draws with WebKit and Quick Look); image, pdf and media are in their files.
 const std = @import("std");
 const u = @import("../../app/objc_util.zig");
 const objc = u.objc;

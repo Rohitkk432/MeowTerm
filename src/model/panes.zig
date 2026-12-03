@@ -22,11 +22,11 @@ pub const Pane = struct {
     path: ?[]u8 = null,
     /// Unsaved edits in a file pane. Not saved in the session: the editor knows.
     dirty: bool = false,
-    /// A file pane opened by a single click: it is replaced by the next preview (Kore's preview tab).
+    /// A file pane opened by a single click: it is replaced by the next preview.
     preview: bool = false,
 };
 
-/// A board split can pin one flat side at a chip's height (Kore `Share.pinned`): the side keeps `look.board.chip`
+/// A board split can pin one flat side at a chip's height: the side keeps `look.board.chip`
 /// at any window size, and `ratio` is only kept for when the pin goes.
 pub const Pin = enum { none, a, b };
 
@@ -36,7 +36,7 @@ pub const Split = struct { dir: Dir, ratio: f32 = 0.5, a: *Node, b: *Node, pin: 
 pub const Section = struct {
     id: Id,
     name: []u8,
-    /// 0 none, 1 to 4 the shades of blue, 5 neutral (Kore `Swatch`).
+    /// 0 none, 1 to 4 the shades of blue, 5 neutral.
     swatch: u8 = 0,
     child: *Node,
 };
@@ -47,7 +47,7 @@ pub const Rect = struct { x: f64, y: f64, w: f64, h: f64 };
 
 pub const Side = enum { up, down, left, right };
 
-/// Where a tile moved by its header lands (Kore `BoardDrop`).
+/// Where a tile moved by its header lands.
 pub const Drop = union(enum) {
     /// Beside a tile, splitting it.
     beside: struct { pane: Id, side: Side },
@@ -79,7 +79,7 @@ pub const Placed = struct { pane: Id, rect: Rect };
 /// A board section as laid out: its whole rectangle, header included.
 pub const SectionRect = struct { id: Id, rect: Rect };
 
-/// Section header height and the space between a section's edge and its tiles (Kore `Size.Board.header`, `gap`).
+/// Section header height and the space between a section's edge and its tiles.
 pub const section_header: f64 = look.board.header;
 pub const section_inset: f64 = look.board.inset;
 
@@ -478,7 +478,7 @@ pub const Tree = struct {
         return n.* == .leaf and n.leaf.kind == .slot;
     }
 
-    /// Kore `Board.mergeSection`: the tiles of `source` go under those of `target` (a column, `target` taking the
+    /// the reference design `Board.mergeSection`: the tiles of `source` go under those of `target` (a column, `target` taking the
     /// share its tile count has of the two), then `source` is gone. A lone empty slot is not a tile and is dropped.
     /// False when either section is missing, they are the same, or `source` is the only section.
     pub fn mergeSection(self: *Tree, source: Id, target: Id) !bool {
@@ -560,7 +560,7 @@ pub const Tree = struct {
         };
     }
 
-    /// A slot in the room a grip opened (Kore `Board.openSlot`): inside the split `node`, at the side the pull went to
+    /// A slot in the room a grip opened: inside the split `node`, at the side the pull went to
     /// (`forward`: toward b, so the slot comes first in b's part; else last in a's). `ratio` divides that part
     /// between the slot and the old side. The split's own ratio and the other side stay as they were.
     pub fn openSlot(self: *Tree, node: *Node, forward: bool, ratio: f64, slot: Pane) !void {
@@ -653,7 +653,7 @@ pub const Tree = struct {
         return best;
     }
 
-    /// A flat node has no split running top to bottom: it can be a chip's height (Kore `isFlat`).
+    /// A flat node has no split running top to bottom: it can be a chip's height.
     pub fn isFlat(n: *const Node) bool {
         return switch (n.*) {
             .leaf => true,
@@ -680,7 +680,7 @@ pub const Tree = struct {
         return true;
     }
 
-    /// Moves the tile `src` as `drop` says (Kore `Board.move`). A tile that was its section's only one leaves
+    /// Moves the tile `src` as `drop` says. A tile that was its section's only one leaves
     /// a slot with `slot_id`. `new_id` and `name` make the section of a `new_section` drop. False when
     /// nothing moved (the board's last tile, a drop on itself, an unknown target).
     pub fn moveLeaf(self: *Tree, src: Id, drop: Drop, slot_id: Id, new_id: Id, name: []const u8) !bool {

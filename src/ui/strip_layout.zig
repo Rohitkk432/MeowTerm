@@ -1,4 +1,4 @@
-//! The horizontal tab strip's arithmetic (R7), a port of Kore's `TabStrip` (WorkspaceView.swift:684-880):
+//! The horizontal tab strip's arithmetic (R7), a port of the reference design's `TabStrip` (WorkspaceView.swift:684-880):
 //! tabs share the strip at 220 down to 90 wide each, then show the first letters of their names with the
 //! active tab's name before them, down to 72; past that the strip scrolls with `»N` after it. A tab group
 //! has a chip before its tabs. Everything is a function of the width alone, so a switch, a new tab or a
@@ -19,7 +19,7 @@ fn sc(v: f64) f64 {
     return look.z(v);
 }
 
-/// Where a tab's mark is centred, from the tab's left edge (Kore `TabItem.select`): `name` and `letters` after their
+/// Where a tab's mark is centred, from the tab's left edge: `name` and `letters` after their
 /// leading padding; `mark` fills the room after `Space.sm`, so it is centred in what is left.
 pub fn markCx(label: Label, tab_w: f64) f64 {
     const half = sc(look.sidebar.mark_box) / 2;
@@ -215,13 +215,13 @@ pub const Strip = struct {
         return null;
     }
 
-    /// A dragged tab kept inside the strip (Kore `reorder`): `dx` from where it started.
+    /// A dragged tab kept inside the strip: `dx` from where it started.
     pub fn clampDrag(self: *const Strip, from: usize, dx: f64) f64 {
         return @min(@max(dx, -self.minX(from)), @max(0, self.content() - self.maxX(from)));
     }
 
     /// Where tab `from` dragged by `dx` would land: past a tab once its middle is past that tab's middle third
-    /// (Kore `target`).
+    ///.
     pub fn dragTarget(self: *const Strip, from: usize, dx: f64) usize {
         const c = self.minX(from) + self.tab / 2 + dx;
         var to = from;
@@ -243,7 +243,7 @@ pub const Strip = struct {
     }
 
     /// How far tab `index` is moved while tab `from` is dragged toward `to`: the dragged one with the pointer, the
-    /// ones it passes one slot aside (Kore `shift`).
+    /// ones it passes one slot aside.
     pub fn tabShift(self: *const Strip, from: usize, to: usize, dx: f64, index: usize) f64 {
         if (index == from) return dx;
         const step = self.slot();

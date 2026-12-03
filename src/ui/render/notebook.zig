@@ -1,8 +1,8 @@
-//! A notebook, rendered (Kore `NotebookRenderer`): cells in the reading column; a Markdown cell as Markdown, a code
+//! A notebook, rendered: cells in the reading column; a Markdown cell as Markdown, a code
 //! cell under its `[n]` mark in the editor's colours, and its outputs: text, an image (png, jpeg or gif, fitted to the
 //! column and never scaled up) and an error (its name in the danger colour, its message, its traceback without
 //! terminal colours). A cell's code and outputs sit right of a 36 point gutter.
-//! shortcut: the notebook is laid out whole (Kore lays cells out as they scroll in); the render limit (5 MB) keeps
+//! shortcut: the notebook is laid out whole; the render limit (5 MB) keeps
 //! that small, but a notebook with megabytes of images is shown as the editor's too-large state.
 const std = @import("std");
 const u = @import("../../app/objc_util.zig");
@@ -16,9 +16,9 @@ const c = @import("common.zig");
 const markdown = @import("markdown.zig");
 
 const gpa = std.heap.c_allocator;
-/// Kore `Size.notebookGutter`.
+/// the reference design `Size.notebookGutter`.
 const gutter: f64 = 36;
-/// Kore `Layout.Renderer.cellGap` and `outputGap`.
+/// the reference design `Layout.Renderer.cellGap` and `outputGap`.
 const cell_gap: f64 = 12;
 const output_gap: f64 = 6;
 
@@ -40,7 +40,7 @@ fn kindColor(k: syntax.Kind, p: theme.Palette) theme.Color {
     };
 }
 
-/// A cell's source in the editor's colours, as one code well right of the gutter (Kore `CodeWell`): each line is a
+/// A cell's source in the editor's colours, as one code well right of the gutter: each line is a
 /// paragraph of the well, the label before the first line sits at the well's top inset. `label` is what the first
 /// line's paragraph starts with, `first_label` its style (the paragraph takes its style from its first character).
 fn appendCode(ms: objc.Object, src: []const u8, lang: *const syntax.Language, mono: objc.Object, p: theme.Palette, label: []const u8, label_font: objc.Object) void {

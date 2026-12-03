@@ -1,4 +1,4 @@
-//! The PDF viewer (Kore `Files/Renderers/PDFRenderer.swift`): PDFKit's `PDFView` showing continuous pages fitted to
+//! The PDF viewer: PDFKit's `PDFView` showing continuous pages fitted to
 //! the width, a floating toolbar (zoom out, the zoom label that resets to actual size, zoom in, fit width, the thumbnails
 //! strip, the page field and count), a thumbnails strip with the page in view outlined in the accent, and find (⌘F,
 //! Match Case, a count, previous and next, ⌘G) with every match highlighted. ⌘= ⌘- ⌘0 zoom the pages.
@@ -224,7 +224,7 @@ fn placeField(p: *Pdf, b: *bar.Bar, i: usize, field: ?objc.Object, boxed: bool) 
     _ = p;
     const f = field orelse return;
     const r = bar.rectOf(b, i);
-    // shortcut: Kore's `Size.PDF.pageField` (36) boxes the page field; its 16 line and 8 / 2 insets are kept here as numbers, name them when the bar is zoomed apart from the text.
+    // shortcut: The reference design's `Size.PDF.pageField` (36) boxes the page field; its 16 line and 8 / 2 insets are kept here as numbers, name them when the bar is zoomed apart from the text.
     const inset: f64 = if (boxed) z(8) else z(2);
     f.msgSend(void, "setFrame:", .{u.Rect{ .x = r.x + inset, .y = r.y + (r.h - z(16)) / 2, .w = r.w - 2 * inset, .h = z(16) }});
 }

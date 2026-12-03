@@ -32,7 +32,7 @@ mkdir -p "$S/Contents/Resources/icons"
 for pair in tuxedo-teal:1-tuxedo-front-teal tuxedo-apricot:2-tuxedo-threequarter-apricot aussie-slate:3-aussie-merle-front-slate aussie-plum:4-aussie-merle-threequarter-plum; do
   [ -f "$ROOT/assets/icon/options-3/${pair#*:}/appicon-1024.png" ] && cp "$ROOT/assets/icon/options-3/${pair#*:}/appicon-1024.png" "$S/Contents/Resources/icons/${pair%%:*}.png"
 done
-# Provider logos (Kore's), drawn in the sidebar, the agent bar and the history list.
+# Provider logos, drawn in the sidebar, the agent bar and the history list.
 for n in claude kiro; do
   [ -f "$ROOT/assets/logos/$n.svg" ] && cp "$ROOT/assets/logos/$n.svg" "$S/Contents/Resources/logo-$n.svg"
 done
@@ -51,8 +51,8 @@ cat > "$S/Contents/Info.plist" <<PLIST
 $ICONKEY
 <key>CFBundleExecutable</key><string>meowterm</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>0.1</string>
-<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>CFBundleVersion</key><string>${MEOWTERM_BUILD:-1}</string>
+<key>CFBundleShortVersionString</key><string>${MEOWTERM_VERSION:-0.1.0}</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>

@@ -330,7 +330,7 @@ fn buildMenu(nsapp: objc.Object) void {
     const ctrl = keys.MOD_CTRL;
     const bar = u.cls("NSMenu").msgSend(objc.Object, "new", .{});
     const app_menu = submenu(bar, "MeowTerm");
-    // The items SwiftUI adds to a Kore app's menus: About, Hide Others, Show All.
+    // The items SwiftUI adds to a the reference design app's menus: About, Hide Others, Show All.
     chain(app_menu, "About MeowTerm", "mtAbout:", "", 0, 0);
     separator(app_menu);
     system(app_menu, "Hide MeowTerm", "hide:", "h");
@@ -339,7 +339,7 @@ fn buildMenu(nsapp: objc.Object) void {
     system(app_menu, "Quit MeowTerm", "terminate:", "q");
     item(app_menu, "Settings…", .open_settings, ",", cmd | keys.MOD_ALT);
     item(app_menu, "Reload Configuration", .reload_config, "<", cmd | shift);
-    // Kore `StayAwakeCommands` (StayAwakeButton.swift:63-76): the toggle, checked while on, and its modes.
+    // the reference design `StayAwakeCommands` (StayAwakeButton.swift:63-76): the toggle, checked while on, and its modes.
     separator(app_menu);
     item(app_menu, "Stay Awake", .stay_awake, "a", cmd | alt);
     const awake_menu = submenu(app_menu, "Stay Awake Mode");
@@ -352,7 +352,7 @@ fn buildMenu(nsapp: objc.Object) void {
     const recent = submenu(file, "Open Recent");
     recent.msgSend(void, "setDelegate:", .{nsapp.getProperty(u.Id, "delegate")});
     item(file, "Close Tab", .close_pane, "w", cmd);
-    // With no closed tab left it brings back the last closed window, as Kore's item does (KoreApp.swift:222).
+    // With no closed tab left it brings back the last closed window, as the reference design's item does.
     item(file, "Reopen Closed Tab", .reopen_tab, "T", cmd | shift);
     item(file, "Close Window", .close_window, "W", cmd | shift);
     separator(file);
@@ -371,7 +371,7 @@ fn buildMenu(nsapp: objc.Object) void {
     }
     separator(file);
     item(file, "Rename Tab…", .rename_tab, "R", cmd | shift);
-    // Kore has no key for New Group: ⇧⌘G is Find Previous.
+    // the reference design has no key for New Group: ⇧⌘G is Find Previous.
     item(file, "New Group", .new_group, "", 0);
     separator(file);
     item(file, "Save", .save, "s", cmd);
@@ -390,7 +390,7 @@ fn buildMenu(nsapp: objc.Object) void {
     separator(edit);
     chain(edit, "Emoji & Symbols", "orderFrontCharacterPalette:", " ", cmd | ctrl, 0);
     separator(edit);
-    // The find bar is MeowTerm's own (Kore `EditorFind`): the menu reaches it through actions.
+    // The find bar is MeowTerm's own: the menu reaches it through actions.
     const find = submenu(edit, "Find");
     item(find, "Find…", .find_open, "f", cmd);
     item(find, "Replace…", .find_replace, "f", cmd | alt);
@@ -398,7 +398,7 @@ fn buildMenu(nsapp: objc.Object) void {
     item(find, "Find Previous", .find_prev, "G", cmd | shift);
     item(find, "Use Selection for Find", .find_selection, "e", cmd);
     item(edit, "Toggle Comment", .toggle_comment, "/", cmd);
-    // Kore `CodeEditor.shortcut`: the line commands. They are on only with a text editor in front (`validateItem`).
+    // the reference design `CodeEditor.shortcut`: the line commands. They are on only with a text editor in front (`validateItem`).
     item(edit, "Shift Lines Right", .shift_lines_right, "]", cmd);
     item(edit, "Shift Lines Left", .shift_lines_left, "[", cmd);
     item(edit, "Select Line", .select_line, "l", cmd);
@@ -414,7 +414,7 @@ fn buildMenu(nsapp: objc.Object) void {
     item(edit, "Fold", .fold_region, "[", cmd | alt);
     item(edit, "Unfold", .unfold_region, "]", cmd | alt);
     const view = submenu(bar, "View");
-    // Kore `VerticalTabsCommand`: a toggle in the View menu, checked while the sidebar holds the tabs.
+    // the reference design `VerticalTabsCommand`: a toggle in the View menu, checked while the sidebar holds the tabs.
     chain(view, "Vertical Tabs", "mtVerticalTabs:", "", 0, tag_vertical_tabs);
     chain(view, "Enter Full Screen", "toggleFullScreen:", "f", cmd | ctrl, 0);
     separator(view);

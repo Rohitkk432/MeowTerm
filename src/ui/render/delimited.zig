@@ -1,4 +1,4 @@
-//! CSV and TSV as a grid drawn by hand (Kore `DelimitedRenderer`, look section 2): the first row is the header, always
+//! CSV and TSV as a grid drawn by hand: the first row is the header, always
 //! in view at the top; a row-number gutter, always in view at the left; columns that fit the header and the first rows
 //! (60 to 280 points), that drag at their rule and fit on a double click; a three-way sort on a header click
 //! (ascending, descending, the file's order; numbers as numbers in a numeric column); a rectangle of cells that
@@ -6,7 +6,7 @@
 //! `Row n, Col m` in the status row. Only the visible cells are drawn, so a 100,000-row file costs its parse.
 //! The cell grid, the header and the gutter are one view: the header and the gutter are drawn last, at the visible
 //! rectangle's top and left edges, and the scroll view does not copy pixels on a scroll.
-//! shortcut: the sort runs on the main thread (Kore sorts off it); a file of 100,000 rows sorts in a few ms.
+//! shortcut: the sort runs on the main thread; a file of 100,000 rows sorts in a few ms.
 const std = @import("std");
 const u = @import("../../app/objc_util.zig");
 const objc = u.objc;
@@ -58,7 +58,7 @@ fn yesArg(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) bool {
     return true;
 }
 
-// Sizes (Kore `Size.Grid`, x zoom)
+// Sizes
 
 fn rowH() f64 {
     return @round(c.z(look.grid.row));
@@ -155,7 +155,7 @@ fn measure(d: *Data) void {
     d.gutter = @ceil(draw.textWidth(label, fontSize(), .digits) + 2 * pad());
 }
 
-/// Double-clicking a column's rule fits it to everything in it, to 5,000 rows (Kore `fit`).
+/// Double-clicking a column's rule fits it to everything in it, to 5,000 rows.
 fn fitColumn(d: *Data, col: usize) void {
     const t = &d.table;
     var buf: [512]u8 = undefined;
@@ -257,7 +257,7 @@ fn drawGrid(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     drawGutter(d, v, p);
 }
 
-/// A one-point outline just inside `r` (Kore `Theme.Grid.selectionLine`).
+/// A one-point outline just inside `r`.
 fn strokeBox(r: u.Rect, color: @import("../theme.zig").Color) void {
     draw.fillRect(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1 }, color, 1);
     draw.fillRect(.{ .x = r.x, .y = r.y + r.h - 1, .w = r.w, .h = 1 }, color, 1);
@@ -345,7 +345,7 @@ fn factsWith(d: *const Data, buf: []u8) []const u8 {
     return buf[0 .. o + rest.len];
 }
 
-/// "1,204 rows · 12 columns · Comma" (Kore `reportFacts`).
+/// "1,204 rows · 12 columns · Comma".
 pub fn facts(d: *const Data, buf: []u8) []const u8 {
     var rb: [24]u8 = undefined;
     var cb: [24]u8 = undefined;
@@ -547,7 +547,7 @@ fn copyAction(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
 
 var tip_buf: [1024]u8 = undefined;
 
-/// The full text of a cut-off cell (Kore sets it as the grid's tool tip).
+/// The full text of a cut-off cell.
 fn tipAt(view: u.Id, pt: u.Point) ?[]const u8 {
     const d = dataOf(view) orelse return null;
     const v = visible(d);

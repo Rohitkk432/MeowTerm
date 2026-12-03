@@ -1,4 +1,4 @@
-//! `.gitignore` rules for the file walk behind Go to File and project search (Kore lists files through git or
+//! `.gitignore` rules for the file walk behind Go to File and project search (the reference design lists files through git or
 //! `rg`, which both honour them). Pure Zig. Supports comments, `!` negation, a trailing `/` (folders only),
 //! anchoring by a leading or inner `/`, `*`, `?`, `[...]` and `**`. A `.gitignore` applies below its own folder;
 //! the deepest and last matching rule wins.

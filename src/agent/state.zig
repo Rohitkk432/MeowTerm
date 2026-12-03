@@ -58,7 +58,7 @@ fn copyInto(dst: []u8, s: []const u8) u8 {
 }
 
 /// A reading that failed to parse keeps the previous value: fields the new reading does not know are
-/// carried over from `old` (Kore clears them; MeowTerm does not, so a half-written file cannot blank the bar).
+/// carried over from `old`.
 pub fn carryOver(old: Reading, new: *Reading) void {
     if (new.session_len == 0) {
         new.session_id = old.session_id;
@@ -81,7 +81,7 @@ pub fn carryOver(old: Reading, new: *Reading) void {
 
 pub const Attach = struct { provider: Provider, pid: i64 };
 
-/// Detection (Kore `ShellTab.swift:75-109`): a tab attaches to the foreground process when it is a CLI.
+/// Detection: a tab attaches to the foreground process when it is a CLI.
 /// While attached, only that pid decides: another tool taking the foreground does not flip the tab. When the
 /// pid is gone the tab reverts to a plain terminal.
 pub fn nextAttach(current: ?Attach, fg_pid: i64, fg_provider: ?Provider, current_alive: bool) ?Attach {
@@ -233,7 +233,7 @@ pub const AwakeInput = struct {
     on_battery: bool = false,
 };
 
-/// Stay Awake (Kore `StayAwake.swift`): holds while agents work and for two minutes after; always, or a
+/// Stay Awake: holds while agents work and for two minutes after; always, or a
 /// timer, hold regardless; below 20 percent on battery it pauses.
 pub fn awake(i: AwakeInput) AwakeState {
     if (i.mode == .off) return .off;
@@ -254,7 +254,7 @@ pub fn timerEnd(m: AwakeMode, now: i64) i64 {
     };
 }
 
-/// Kore `StayAwake.left`: "2h 14m left", "1h left", "12m left", "1m left". Whole minutes, rounded up, at least 1.
+/// the reference design `StayAwake.left`: "2h 14m left", "1h left", "12m left", "1m left". Whole minutes, rounded up, at least 1.
 pub fn timeLeft(buf: []u8, secs: i64) []const u8 {
     const m: i64 = @max(1, @divTrunc(@max(secs, 0) + 59, 60));
     if (m < 60) return std.fmt.bufPrint(buf, "{d}m left", .{m}) catch "";
@@ -262,7 +262,7 @@ pub fn timeLeft(buf: []u8, secs: i64) []const u8 {
     return std.fmt.bufPrint(buf, "{d}h {d}m left", .{ @divTrunc(m, 60), @mod(m, 60) }) catch "";
 }
 
-/// Kore `StayAwake.line`, the cup's tooltip. `timer_left` is the seconds a timed mode has left, `grace_left`
+/// the reference design `StayAwake.line`, the cup's tooltip. `timer_left` is the seconds a timed mode has left, `grace_left`
 /// the seconds the two-minute hold after the last agent has left.
 pub fn awakeLine(buf: []u8, s: AwakeState, mode: AwakeMode, working: usize, timer_left: i64, grace_left: i64, pct: ?u8) []const u8 {
     switch (s) {
@@ -284,7 +284,7 @@ pub fn awakeLine(buf: []u8, s: AwakeState, mode: AwakeMode, working: usize, time
     }
 }
 
-test "the Stay Awake tooltip reads like Kore's" {
+test "the Stay Awake tooltip reads like the reference design's" {
     var b: [64]u8 = undefined;
     try std.testing.expectEqualStrings("Stay awake", awakeLine(&b, .off, .off, 0, 0, 0, null));
     try std.testing.expectEqualStrings("Paused · battery 19%", awakeLine(&b, .paused, .always, 0, 0, 0, 19));

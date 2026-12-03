@@ -1,4 +1,4 @@
-//! Board layout decisions that need no AppKit (Kore `Board/BoardLayout.swift`, `BoardView.swift`): the
+//! Board layout decisions that need no AppKit: the
 //! density of a tile from its size, where a header drag would drop, how a divider snaps, and what the
 //! keyboard does to a boundary. Rectangles are top-down, as `panes.layout` gives them.
 const std = @import("std");
@@ -228,7 +228,7 @@ pub fn keyBoundary(divs: []const panes.Divider, r: Rect, side: Side, sections: b
 
 /// Resizes a tile to `to` along the nearest split that holds it (⌃⌘= and ⌃⌘−, a double click on a header).
 /// A chip pins its column's height; a card or full tile takes the length it needs from its sibling.
-/// shortcut: the other side gives the room by ratio; Kore picks the sibling with most to give.
+/// shortcut: the other side gives the room by ratio; the reference design picks the sibling with most to give.
 pub fn densityChange(divs: []const panes.Divider, r: Rect, to: Density) ?Change {
     const cx = r.x + r.w / 2;
     const cy = r.y + r.h / 2;
@@ -266,7 +266,7 @@ pub fn apply(node: *panes.Node, ratio: f64, pin: panes.Pin) void {
 
 // Snap labels
 
-/// The small accent label a dragged divider shows (Kore `SnapTicks`): on a tile divider what the side it shrinks
+/// The small accent label a dragged divider shows: on a tile divider what the side it shrinks
 /// turns into (Full, Card, Chip) with the share it pulled to; between sections the snap alone.
 pub const Tick = struct {
     buf: [40]u8 = undefined,
@@ -333,7 +333,7 @@ pub fn snapTick(d: panes.Divider, tile: bool, a: f64, start_a: f64, kind: Snap) 
 
 // Room pull
 
-/// A grip pulled (Kore `RoomPull`): the edge on the side it is pulled toward follows the pointer, the other stays,
+/// A grip pulled: the edge on the side it is pulled toward follows the pointer, the other stays,
 /// and the room between becomes a slot once it is at least a tile's least along the axis.
 pub const Room = struct {
     forward: bool,
@@ -377,7 +377,7 @@ pub fn roomPull(d: panes.Divider, delta_in: f64) Room {
 
 // Drop ghost
 
-/// What a drop would make (Kore `Board.preview`): where the moved tile would be, and the tile it lands on with its place after.
+/// What a drop would make: where the moved tile would be, and the tile it lands on with its place after.
 pub const Preview = struct { incoming: Rect, target: ?Id = null, target_place: ?Rect = null };
 
 const ghost_id: Id = std.math.maxInt(Id) - 2;

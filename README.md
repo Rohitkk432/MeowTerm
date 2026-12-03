@@ -1,5 +1,13 @@
 <p align="center"><img src="assets/readme/icon.png" width="128" alt="MeowTerm icon"></p>
 
+<p align="center">
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+<img src="https://img.shields.io/badge/platform-macOS%2015%2B-lightgrey" alt="Platform: macOS 15 or later">
+<img src="https://img.shields.io/badge/architecture-Apple%20silicon-lightgrey" alt="Architecture: Apple silicon">
+<img src="https://img.shields.io/badge/Zig-0.17.0%2B-orange" alt="Zig 0.17.0 or later">
+<a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.1.0-green" alt="Version 0.1.0"></a>
+</p>
+
 # MeowTerm
 
 MeowTerm is a terminal workspace for macOS, written by hand in Zig. It embeds [Ghostty](https://github.com/ghostty-org/ghostty) (libghostty) as the terminal engine and adds a vertical tab sidebar, tab groups, split panes, first-class tabs for AI coding agents, a session history, file viewers and a command-line client. It uses native AppKit and has no Electron or web view in its interface.
@@ -45,7 +53,7 @@ zig build
 open zig-out/MeowTerm.app
 ```
 
-`GHOSTTY_SRC=/path/to/clone` makes the script use an existing Ghostty clone. `zig build` produces an ad-hoc signed `zig-out/MeowTerm.app` and a `zig-out/bin/meow` symlink. `scripts/dmg.sh` packs the app into a disk image; it is not notarised.
+`GHOSTTY_SRC=/path/to/clone` makes the script use an existing Ghostty clone. `zig build` produces an ad-hoc signed `zig-out/MeowTerm.app` and a `zig-out/bin/meow` symlink. `scripts/release.sh` builds the release disk image `dist/MeowTerm-<version>.dmg`; it is ad-hoc signed, not notarised. The version is set once, in `build.zig.zon`.
 
 ## Configuration
 
@@ -86,13 +94,13 @@ Run `meow` without arguments for the full usage text.
 | `src/ipc/` | Socket server, client and protocol behind `meow` |
 | `src/testing/` | Self-test driver and the E2E test mode |
 | `scripts/` | Ghostty build, app bundle, disk image, E2E harness |
-| `docs/` | Design document, Kore reference notes, development notes |
+| `docs/` | Design document, reference notes, development notes |
 | `assets/` | App icons, provider logos, bundled Mermaid |
 | `vendor/ghostty/` | Pinned header and the built static library (library not committed) |
 
 ## Status
 
-Early development (version 0.0.0). The application works day to day on the author's machine; expect rough edges. Apple silicon and macOS 15 are the only tested targets.
+Early development (version 0.1.0; see [CHANGELOG.md](CHANGELOG.md)). The application works day to day on the author's machine; expect rough edges. Apple silicon and macOS 15 are the only tested targets.
 
 ## Documentation
 
@@ -103,3 +111,7 @@ Early development (version 0.0.0). The application works day to day on the autho
 ## License
 
 MIT. See [LICENSE](LICENSE). Third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Acknowledgements
+
+MeowTerm is built with [Ghostty](https://github.com/ghostty-org/ghostty) (libghostty), [Zig](https://ziglang.org) and [Mermaid](https://github.com/mermaid-js/mermaid). Licences are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

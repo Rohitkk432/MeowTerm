@@ -1,4 +1,4 @@
-//! The rounded well behind a code block in Markdown and notebook cells (Kore `CodeWell`, `MarkdownView` code block:
+//! The rounded well behind a code block in Markdown and notebook cells (the reference design `CodeWell`, `MarkdownView` code block:
 //! `Theme.codeBlock` in a `Radius.chip` rectangle with `Inset.codeBlock` 8 on every side). The text view lays the text
 //! out indented by the inset; this is the rectangle drawn behind it, from the first and last line's used rects.
 const std = @import("std");

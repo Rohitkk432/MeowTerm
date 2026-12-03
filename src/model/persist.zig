@@ -442,7 +442,7 @@ test "file tabs, boards and boards survive a round trip" {
     const second = try w.addSection(b.tab, ids.items[0], .horizontal, false);
     try w.renameSection(b.tab, second, "Review");
     try w.setSwatch(b.tab, second, 3);
-    const bytes = try serialize(gpa, &.{.{ .win = &w }});
+    const bytes = try serialize(gpa, &.{.{ .win = &w, .meta = .{} }});
     defer gpa.free(bytes);
     const got = try parse(gpa, bytes);
     defer {

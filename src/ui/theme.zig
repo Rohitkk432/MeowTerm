@@ -1,5 +1,5 @@
-//! Sidebar colors derived from the terminal theme. The formulas are Kore's
-//! (Sources/KoreUI/Settings/Appearance.swift:52-98, MIT). The inputs come from the loaded
+//! Sidebar colors derived from the terminal theme. The formulas are the reference design's
+//! (MIT). The inputs come from the loaded
 //! Ghostty config (runtime.themeColors), never from a second theme-file parser.
 const std = @import("std");
 
@@ -22,7 +22,7 @@ pub const Color = struct {
         return 0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b);
     }
 
-    /// Kore's light or dark test: gamma-encoded luminance.
+    /// The reference design's light or dark test: gamma-encoded luminance.
     pub fn luminance(self: Color) f64 {
         return 0.2126 * self.r + 0.7152 * self.g + 0.0722 * self.b;
     }
@@ -67,7 +67,7 @@ pub const Palette = struct {
     danger: Color,
     accent: Color,
     is_light: bool,
-    /// Kore's `Roles` (Appearance.swift:62-71): each from a plain ANSI colour of the theme.
+    /// The reference design's `Roles` (Appearance.swift:62-71): each from a plain ANSI colour of the theme.
     success: Color,
     warning: Color,
     keyword: Color,
@@ -94,7 +94,7 @@ pub const Palette = struct {
             .secondary = secondary,
             .tertiary = readable(bg, fg, 0.5, 4.0),
             .danger = ansi[1],
-            // Kore takes ANSI 12 else 4; Ghostty's palette always has both.
+            // the reference design takes ANSI 12 else 4; Ghostty's palette always has both.
             .accent = ansi[12],
             .is_light = light,
             .success = ansi[2],

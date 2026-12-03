@@ -102,11 +102,7 @@ MeowTerm links the macOS system frameworks (AppKit, Metal, WebKit, PDFKit and ot
 
 ## Provider logos
 
-`assets/logos/claude.svg` and `assets/logos/kiro.svg` depict the logos of Anthropic's Claude and Kiro. They are trademarks of their owners, are used only to identify those agents in the interface, and imply no endorsement. The SVG files were taken from the Kore application.
-
-## Kore (design reference)
-
-Kore is a macOS terminal workspace by the same author, used as the design reference for MeowTerm's behaviour and look. Several modules are ports of Kore logic into Zig (for example sidebar colour formulas in `src/ui/theme.zig`, session reading in `src/agent/session_files.zig`, agent control in `src/agent/control.zig`). The notes in `docs/reference/` describe Kore's behaviour.
+`assets/logos/claude.svg` and `assets/logos/kiro.svg` depict the logos of Anthropic's Claude and Kiro. They are trademarks of their owners, are used only to identify those agents in the interface, and imply no endorsement.
 
 ## Icon and artwork
 

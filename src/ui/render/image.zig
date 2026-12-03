@@ -1,8 +1,8 @@
-//! The image viewer (Kore `Files/Renderers/ImageRenderer.swift`, `ImageViewer.swift`): an `NSScrollView` with a
+//! The image viewer: an `NSScrollView` with a
 //! centring clip and a flipped canvas that draws the picture. Zoom from 5 percent to 1600, fit at first, drag to pan.
 //! A floating toolbar holds zoom, the pen with its five colours, undo, clear and Copy; markup is kept in the tab and
 //! never written to the file (⌘Z undoes a stroke, ⌘C copies the picture with its markup).
-//! The toolbar has Kore's three densities (full, compact, minimal) and a copy is at the pixel size.
+//! The toolbar has the reference design's three densities (full, compact, minimal) and a copy is at the pixel size.
 //! shortcut: no "Add to chat" (there is no chat).
 const std = @import("std");
 const u = @import("../../app/objc_util.zig");
@@ -19,7 +19,7 @@ const viewerframe = @import("../../model/viewerframe.zig");
 
 const gpa = std.heap.c_allocator;
 
-/// Kore `ImageEditor.PenColor` (user content, not theme colours).
+/// the reference design `ImageEditor.PenColor` (user content, not theme colours).
 const pen_colors = [_]theme.Color{
     .{ .r = 1, .g = 0.27, .b = 0.23 },
     .{ .r = 1, .g = 0.84, .b = 0.04 },
@@ -87,7 +87,7 @@ fn yes(_: u.Id, _: u.Sel) callconv(.c) bool {
     return true;
 }
 
-/// Kore `ImageScrollView`: 5 percent to 1600, fitting the pane at first and never enlarging past actual size,
+/// the reference design `ImageScrollView`: 5 percent to 1600, fitting the pane at first and never enlarging past actual size,
 /// drag to pan, double click toggles fit and 100 percent, pinch to zoom, the image centred while it is small.
 pub fn load(fv: *fv_mod.FileView) void {
     const img = u.cls("NSImage").msgSend(objc.Object, "alloc", .{}).msgSend(u.Id, "initWithContentsOfFile:", .{u.strn(fv.path).value});
@@ -172,7 +172,7 @@ fn barClick(ctx: ?*anyopaque, tag: i64) void {
 
 const pen_names = [_][]const u8{ "Red", "Yellow", "Green", "Blue", "White" };
 
-/// The compact bar's one swatch opens a menu of the five colours (Kore `OptionMenuButton` "pen-colour").
+/// The compact bar's one swatch opens a menu of the five colours.
 fn penColorMenu(m: *Markup) void {
     const b = m.bar orelse return;
     const w = fv_mod.winOf(m.fv) orelse return;
@@ -202,7 +202,7 @@ pub fn updateBar(fv: *fv_mod.FileView) void {
     const pct = std.fmt.bufPrint(&zb, "{d}%", .{@as(i64, @intFromFloat(@round(scroll.getProperty(f64, "magnification") * 100)))}) catch "";
     const parent = b.view.getProperty(u.Id, "superview");
     const room: f64 = if (parent != null) u.obj(parent).getProperty(u.Rect, "bounds").w - 2 * look.z(look.space.xxxl) else 1e9;
-    // Kore `ImageToolbar`: full in a roomy pane; in a narrow one it drops the percentage, folds the pen colours into one
+    // the reference design `ImageToolbar`: full in a roomy pane; in a narrow one it drops the percentage, folds the pen colours into one
     // swatch and drops Clear; at the smallest it keeps only fit, pen, undo and Copy. The first that fits is used.
     var density: Density = .full;
     while (true) {
@@ -295,7 +295,7 @@ fn copyImage(fv: *fv_mod.FileView) void {
     pb.msgSend(void, "clearContents", .{});
     var out = img;
     if (m != null and m.?.strokes.items.len > 0) {
-        // At the picture's pixel size, as Kore copies it, not its point size.
+        // At the picture's pixel size, as the reference design copies it, not its point size.
         var s = img.getProperty(u.Size, "size");
         const reps = img.getProperty(objc.Object, "representations");
         if (reps.getProperty(u64, "count") > 0) {
@@ -315,7 +315,7 @@ fn copyImage(fv: *fv_mod.FileView) void {
     _ = pb.msgSend(bool, "writeObjects:", .{arr.value});
 }
 
-/// A stroke smoothed through the midpoints of its samples (Kore `Stroke.path`), as cubic curves.
+/// A stroke smoothed through the midpoints of its samples, as cubic curves.
 fn drawStroke(s: Stroke, magnification: f64) void {
     _ = magnification;
     if (s.points.items.len == 0) return;
@@ -338,7 +338,7 @@ fn drawStroke(s: Stroke, magnification: f64) void {
     path.msgSend(void, "stroke", .{});
 }
 
-/// A centred clip: while the image is smaller than the pane it sits in the middle (Kore `CenteringClipView`).
+/// A centred clip: while the image is smaller than the pane it sits in the middle.
 fn constrainCentered(self: u.Id, _: u.Sel, proposed: u.Rect) callconv(.c) u.Rect {
     var r = proposed;
     const doc = u.obj(self).getProperty(u.Id, "documentView");
@@ -461,7 +461,7 @@ fn setZoom(fv: *fv_mod.FileView, value: f64, fitting: bool) void {
     updateBar(fv);
 }
 
-/// ⌘= and ⌘- with an image in front zoom the picture by a quarter, ⌘0 fits it (Kore `ImageEditor`). False when
+/// ⌘= and ⌘- with an image in front zoom the picture by a quarter, ⌘0 fits it. False when
 /// the front file is not an image, so the key goes on to the window zoom.
 pub const ZoomKey = enum { in, out, fit };
 

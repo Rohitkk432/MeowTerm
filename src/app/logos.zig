@@ -1,4 +1,4 @@
-//! Provider logos (copied from Kore's `Logos.swift`) are SVG files in the app bundle:
+//! Provider logos (copied from the reference design's `Logos.swift`) are SVG files in the app bundle:
 //! `Resources/logo-claude.svg` and `Resources/logo-kiro.svg`. Claude's keeps its own colour. Kiro's
 //! is a template that uses `currentColor`, which is replaced by the tint before the SVG is loaded.
 const std = @import("std");

@@ -6,6 +6,7 @@ zig-out-e2e/
 zig-pkg/
 *.app/
 *.dmg
+dist/
 
 # Vendored Ghostty build product (about 150 MB). Rebuilt by scripts/build-ghostty.sh.
 vendor/ghostty/*.a
@@ -30,3 +31,10 @@ tmp/
 assets/icon/options/
 assets/icon/options-2/
 assets/icon/variants/
+
+# Round reports, reference notes and local publishing notes (kept locally, not published)
+docs/dev-notes/
+docs/reference/
+docs/DOCS-CLEANUP.md
+docs/REPO-PREP.md
+docs/PUSH-*.md

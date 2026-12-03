@@ -1,9 +1,9 @@
-//! The hex view (Kore `Files/Renderers/HexRenderer.swift`): a read-only view of any file that does not decode as
+//! The hex view: a read-only view of any file that does not decode as
 //! text, 16 bytes a row with the offset, the pairs and their ASCII, a sticky header, a selection that copies as hex
 //! or ASCII, the arrow, page and ⌘ keys, and the byte under the pointer lit in both columns. Only the visible rows
 //! are drawn and the file is read 64 KB at a time (sixteen kept), so a file of any size opens at once; past a few
 //! million points the scroll position maps onto the rows by proportion (`model/hexview.zig`).
-//! The font is the Code font card's (`draw.Face.code`), as Kore's `KoreSettings.codeFont`.
+//! The font is the Code font card's (`draw.Face.code`).
 //! shortcut: pages are read on the main thread, not on a queue.
 const std = @import("std");
 const u = @import("../../app/objc_util.zig");

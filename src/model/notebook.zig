@@ -1,6 +1,6 @@
-//! A Jupyter notebook for the renderer (Kore `NotebookRenderer`): its cells with their sources and their outputs: text,
+//! A Jupyter notebook for the renderer: its cells with their sources and their outputs: text,
 //! an image (png, jpeg or gif, still base64) and an error with its traceback. Pure Zig.
-//! shortcut: an HTML or widget output with no image or text form is left out, as in Kore.
+//! shortcut: an HTML or widget output with no image or text form is left out, as in the reference design.
 const std = @import("std");
 
 pub const CellKind = enum { markdown, code, raw };
@@ -50,7 +50,7 @@ fn str(v: ?std.json.Value) []const u8 {
     return if (x == .string) x.string else "";
 }
 
-/// Kore `Notebook.output`: a stream's text, an error, or a result's first image, else its plain text.
+/// the reference design `Notebook.output`: a stream's text, an error, or a result's first image, else its plain text.
 fn output(a: std.mem.Allocator, o: std.json.ObjectMap) !?Output {
     const ot = str(o.get("output_type"));
     if (std.mem.eql(u8, ot, "stream")) return .{ .text = std.mem.trimEnd(u8, try text(a, o.get("text")), "\n") };

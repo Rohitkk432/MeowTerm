@@ -64,7 +64,7 @@ fn refreshTouches(e: *Entry, tail: []const u8, kiro: bool) void {
     e.touch_changed = true;
 }
 
-/// What the agents of a window did to one file in their latest turn (Kore `Workspace.Touch`): counts add up across agents.
+/// What the agents of a window did to one file in their latest turn: counts add up across agents.
 pub const TurnTouch = struct { added: usize = 0, removed: usize = 0, writing: bool = false, running: bool = false, provider: Provider = .claude };
 
 pub fn fileTouch(w: *Win, path: []const u8) ?TurnTouch {
@@ -83,7 +83,7 @@ pub fn fileTouch(w: *Win, path: []const u8) ?TurnTouch {
     return out;
 }
 
-/// "Claude \u{B7} tab name" for each agent whose turn changed `path`, comma separated (Kore `Touch.help`, the explorer's
+/// "Claude \u{B7} tab name" for each agent whose turn changed `path`, comma separated (the reference design `Touch.help`, the explorer's
 /// "Changed by" hover). Null when none did.
 pub fn touchHelp(w: *Win, path: []const u8, buf: []u8) ?[]const u8 {
     var n: usize = 0;
@@ -100,7 +100,7 @@ pub fn touchHelp(w: *Win, path: []const u8, buf: []u8) ?[]const u8 {
     return if (n == 0) null else buf[0..n];
 }
 
-/// True when a changed file lies under `dir` (Kore `Workspace.folders(of:)`): the folder's row shows a point.
+/// True when a changed file lies under `dir`: the folder's row shows a point.
 pub fn folderTouched(w: *Win, dir: []const u8) bool {
     for (entries.items) |e| {
         if (e.uid != w.uid) continue;
@@ -202,7 +202,7 @@ pub fn tabWorking(w: *Win, tab: ws.Id) bool {
     return e.state.isWorking();
 }
 
-/// The most urgent state among the agents in a board's tiles (Kore `BoardModel.urgent`): one that needs the
+/// The most urgent state among the agents in a board's tiles: one that needs the
 /// owner, else one that works. MeowTerm has no failed, stuck or unseen state for an agent.
 pub const BoardState = enum { idle, working, waiting };
 
@@ -241,7 +241,7 @@ pub fn groupWorking(w: *Win, g: *const ws.Group) bool {
     return false;
 }
 
-/// The urgent state among the tabs of a group (Kore `FoldedPoint`): one that waits for an answer, else one that works.
+/// The urgent state among the tabs of a group: one that waits for an answer, else one that works.
 pub fn groupState(w: *Win, g: *const ws.Group) BoardState {
     var out: BoardState = .idle;
     for (g.tabs.items) |t| {
@@ -274,7 +274,7 @@ pub fn windowClosed(w: *Win) void {
     }
 }
 
-/// `a` is "Claude · model", `b` is "folder · Working · 2 agents": the two detail lines of Kore's `TabDetail`.
+/// `a` is "Claude · model", `b` is "folder · Working · 2 agents": the two detail lines of the reference design's `TabDetail`.
 pub const SidebarInfo = struct { a: []const u8, b: []const u8, working: bool, claude: bool, needs_you: bool };
 
 /// The two detail lines under an agent tab's name, or null for a plain terminal (or when the detail is off).
@@ -603,7 +603,7 @@ fn readKiro(e: *Entry, r: *st.Reading, folder: []const u8, screen: ?[]const u8, 
 }
 
 /// The session folder `~/.kiro/sessions/<hash>/sess_<id>`: by id when we resumed one, else the newest
-/// one created since this agent started in the folder (Kore `kiroSession`).
+/// one created since this agent started in the folder.
 fn findKiroSession(e: *Entry, folder: []const u8) void {
     var rb: [600]u8 = undefined;
     const root = fsutil.pathZ(&rb, "{s}/.kiro/sessions", .{fsutil.home()}) orelse return;
@@ -670,7 +670,7 @@ fn takeLaunch(e: *Entry, p: Provider) void {
 }
 
 // Typing into an agent. Text goes in with the terminal's text call and Return follows as a key 80 ms
-// later: a carriage return inside a bracketed paste does not submit (Kore GhosttyChat.swift:312-346).
+// later: a carriage return inside a bracketed paste does not submit.
 
 pub fn setNotice(e: *Entry, msg: []const u8) void {
     const n = @min(msg.len, e.notice.len);
@@ -1056,7 +1056,7 @@ pub fn installed(p: Provider) bool {
 }
 
 /// Types the start command for `p` into the active pane of `w` (an empty shell prompt). The command
-/// takes the mode, model and effort from the config; Kore's badge ignored them.
+/// takes the mode, model and effort from the config; the reference design's badge ignored them.
 pub fn launch(w: *Win, p: Provider) void {
     const t = w.model.tab(w.model.active) orelse return;
     const s = w.surfaces.get(t.active_pane) orelse return;
@@ -1357,7 +1357,7 @@ pub fn toggleStar(s: history.Summary) void {
     saveStore();
 }
 
-/// False when the session is running (archive skips it, like Kore).
+/// False when the session is running (archive skips it, like the reference design).
 pub fn setArchived(s: history.Summary, on: bool) bool {
     if (on and s.running) return false;
     storePtr().setArchived(s.provider, s.id, on, fsutil.now()) catch return false;
@@ -1397,7 +1397,7 @@ pub fn trashFiles(list: []const []const u8) usize {
     return n;
 }
 
-/// Settings, Agents, Import from Kore: reads Kore's four files and writes MeowTerm's store.
+/// Settings, Agents, Import previous history: reads the earlier app's four files and writes MeowTerm's store.
 pub fn importKoreHistory(buf: []u8) []const u8 {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -1416,16 +1416,16 @@ pub fn importKoreHistory(buf: []u8) []const u8 {
             if (cmd) |c| archived = fsutil.runShell(a, c, 4 * 1024 * 1024);
         } else |_| {}
     }
-    if (imp == null and del == null and titles == null and archived == null) return "No Kore history data was found.";
+    if (imp == null and del == null and titles == null and archived == null) return "No earlier history data was found.";
     const r = history.importKore(storePtr(), imp, del, titles, archived, sessions());
     saveStore();
     if (on_history) |f| f();
-    return std.fmt.bufPrint(buf, "Imported {d} stars, {d} names, {d} archived and {d} deleted entries. Kore's files were not changed.", .{ r.starred, r.renamed, r.archived, r.deleted }) catch "Imported.";
+    return std.fmt.bufPrint(buf, "Imported {d} stars, {d} names, {d} archived and {d} deleted entries. The earlier files were not changed.", .{ r.starred, r.renamed, r.archived, r.deleted }) catch "Imported.";
 }
 
-/// First launch: imports Kore's stars, names, archive and delete lists once. A marker file in the
+/// First launch: imports the earlier app's stars, names, archive and delete lists once. A marker file in the
 /// support folder records it, so later launches keep MeowTerm's own edits. Nothing is marked when
-/// Kore left no data, so a later launch can still import.
+/// the earlier app left no data, so a later launch can still import.
 pub fn autoImportKore() void {
     var mb: [600]u8 = undefined;
     const marker = supportPath(&mb, "kore-import-done") orelse return;
@@ -1585,7 +1585,7 @@ fn usageDone(ctx: ?*anyopaque) callconv(.c) void {
     usage_busy = false;
     const res: *UsageResult = @ptrCast(@alignCast(ctx orelse return));
     defer gpa.destroy(res);
-    // A failed read keeps the last good one (Kore does the same) and is tried again in a minute.
+    // A failed read keeps the last good one and is tried again in a minute.
     if (res.reading) |r| {
         usage_reading = r;
         usage_failed = false;
@@ -1655,7 +1655,7 @@ fn isExecutable(path: [:0]const u8) bool {
 }
 
 /// The PATH of the user's interactive login shell, read once by `installedWorker`. nvm and friends
-/// put their folders on PATH from `.zshrc`, which a non-interactive login shell never reads (Kore's
+/// put their folders on PATH from `.zshrc`, which a non-interactive login shell never reads (the reference design's
 /// `CLIExecutable.loginShellPATH` runs `-ilc` for the same reason).
 var login_path_buf: [8192]u8 = undefined;
 var login_path_len = std.atomic.Value(usize).init(0);
@@ -1671,7 +1671,7 @@ fn readLoginPath() void {
     var q: std.ArrayList(u8) = .empty;
     defer q.deinit(gpa);
     control.quote(&q, gpa, fsutil.env("SHELL") orelse "/bin/zsh") catch return;
-    // 10 s ceiling (Kore: 5 to 10) so a broken rc file cannot hang; no stdin, so -i never waits on a terminal.
+    // 10 s ceiling so a broken rc file cannot hang; no stdin, so -i never waits on a terminal.
     const cmd = std.fmt.allocPrintSentinel(gpa, "perl -e 'alarm 10; exec @ARGV' {s} -ilc 'printf \"{s}%s{s}\" \"$PATH\"' </dev/null 2>/dev/null", .{ q.items, control.path_marker, control.path_marker }, 0) catch return;
     defer gpa.free(cmd);
     const out = fsutil.runShell(gpa, cmd, 64 * 1024) orelse return;
@@ -1732,10 +1732,10 @@ pub fn copyText(text: []const u8) void {
     _ = pb.msgSend(bool, "setString:forType:", .{ u.strn(text).value, u.str("public.utf8-plain-text").value });
 }
 
-/// The mode a click turns Stay Awake on in: the last one picked, a timer only while it runs (Kore `StayAwake.mode`).
+/// The mode a click turns Stay Awake on in: the last one picked, a timer only while it runs.
 var awake_last: st.AwakeMode = .agents;
 
-/// The title-row cup and ⌥⌘A (Kore `StayAwake.toggle`): on in the last mode, or off. Written to the config.
+/// The title-row cup and ⌥⌘A: on in the last mode, or off. Written to the config.
 pub fn cycleAwake() void {
     const cur = awakeMode();
     if (cur != .off) {
@@ -1745,7 +1745,7 @@ pub fn cycleAwake() void {
     @import("../ui/settings.zig").commit("agent-stay-awake", st.awakeName(awake_last));
 }
 
-/// The cup's tooltip (Kore `StayAwake.line`).
+/// The cup's tooltip.
 pub fn awakeLine(buf: []u8) []const u8 {
     const now = fsutil.now();
     const mode = awakeMode();
@@ -1762,7 +1762,7 @@ pub fn awakeTimerLeft() ?i64 {
     };
 }
 
-// Agent tabs across a restart (KORE-AGENT F7). Kore forgets them; MeowTerm records for each agent tab
+// Agent tabs across a restart. The reference design forgets them; MeowTerm records for each agent tab
 // its window number, its place in the tab order, the provider and the session id, in `agent-tabs.json`.
 // After the windows are back, `agent-restore = resume` (the default since fix round S) types
 // the resume command and Return once the tab's shell shows its prompt, `ask` types it without Return (the

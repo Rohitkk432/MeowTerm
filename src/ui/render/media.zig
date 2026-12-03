@@ -1,4 +1,4 @@
-//! Audio and video (Kore `Files/Renderers/MediaRenderer.swift`): AVKit's player with its inline controls. A video is
+//! Audio and video: AVKit's player with its inline controls. A video is
 //! fitted and never scaled past its own size; audio is the `waveform` glyph over its file name and length, with the
 //! controls under them (at most 420 wide, 40 tall). It never plays on its own and pauses when the tab is left. The
 //! status row says "1920 × 1080 · 3:07" and the size follows.
@@ -105,7 +105,7 @@ pub fn load(fv: *fv_mod.FileView) void {
     const player_cls = objc.getClass("AVPlayer") orelse return;
     const url = u.cls("NSURL").msgSend(objc.Object, "fileURLWithPath:", .{u.strn(fv.path).value});
     const asset = asset_cls.msgSend(objc.Object, "URLAssetWithURL:options:", .{ url.value, @as(?*anyopaque, null) });
-    // A file macOS does not play is a state of its own (Kore: "Its format isn't one macOS plays.").
+    // A file macOS does not play is a state of its own.
     if (!asset.getProperty(bool, "isPlayable")) {
         fv.state = .unreadable;
         return;

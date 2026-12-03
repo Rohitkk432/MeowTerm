@@ -1,6 +1,6 @@
 //! The theme picker's logic without any window: the merged theme list, the search filter, the
 //! colours of a theme file for its card, and the preview, save and revert state machine
-//! (KORE-PARITY A2 to A4). The UI in ui/themes.zig only draws this and applies its answers.
+//!. The UI in ui/themes.zig only draws this and applies its answers.
 const std = @import("std");
 
 pub const Rgb = struct { r: u8, g: u8, b: u8 };
@@ -50,7 +50,7 @@ pub fn parseHex(s: []const u8) ?Rgb {
     return .{ .r = @intCast(v >> 16), .g = @intCast((v >> 8) & 0xff), .b = @intCast(v & 0xff) };
 }
 
-/// Reads `background`, `foreground` and `palette = N=#rrggbb` from a theme file, as Kore does.
+/// Reads `background`, `foreground` and `palette = N=#rrggbb` from a theme file, as the reference design does.
 /// shortcut: hex and 22 common X11 names; the rest of the X11 list is ignored for the card preview
 /// (the live terminal still honours them through Ghostty). None of the 819 bundled themes uses a name.
 pub fn parseTheme(text: []const u8) Theme {

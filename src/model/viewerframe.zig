@@ -1,4 +1,4 @@
-//! Where the image viewer's canvas sits inside its pane (Kore `ImageRenderer.swift:21-25`): 24 at the sides and the top,
+//! Where the image viewer's canvas sits inside its pane: 24 at the sides and the top,
 //! 68 at the bottom so the floating toolbar (16 up, 28 + 2 x 6 tall) never lies over the picture.
 const std = @import("std");
 const look = @import("../ui/look.zig");

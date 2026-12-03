@@ -8,7 +8,13 @@ pub fn build(b: *std.Build) void {
     // The E2E suite's test mode (docs/dev-notes/e2e/E2E-SPEC.md): socket commands that deliver events inside the
     // app. Off by default; a build with it on is for scripts/e2e/run.sh only.
     const test_mode = b.option(bool, "test-mode", "Build the E2E test mode (off by default)") orelse false;
+    // The version is the single source in build.zig.zon. The build number (CFBundleVersion) defaults
+    // to 1; scripts/release.sh passes the commit count.
+    const zon = @import("build.zig.zon");
+    const build_number = b.option([]const u8, "build-number", "CFBundleVersion of the app bundle (default 1)") orelse "1";
     const opts = b.addOptions();
+    opts.addOption([]const u8, "version", zon.version);
+    opts.addOption([]const u8, "build_number", build_number);
     opts.addOption(bool, "test_mode", test_mode);
 
     // ghostty.h is Ghostty's internal embedding API; see docs/DESIGN.md section 3.1.
@@ -46,6 +52,8 @@ pub fn build(b: *std.Build) void {
     // zig-out/MeowTerm.app.
     const bundle = b.addSystemCommand(&.{ "sh", "scripts/bundle.sh" });
     bundle.addArtifactArg(exe);
+    bundle.setEnvironmentVariable("MEOWTERM_VERSION", zon.version);
+    bundle.setEnvironmentVariable("MEOWTERM_BUILD", build_number);
     // A test-mode app is a different app: its own folder and bundle id, so it never shares a
     // preferences domain or a path with the one in use.
     if (test_mode) {

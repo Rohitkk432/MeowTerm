@@ -1,4 +1,4 @@
-//! The floating toolbar of a renderer (Kore `FloatingBar`, `IconButton`, `BarDivider`): one panel holding tool
+//! The floating toolbar of a renderer: one panel holding tool
 //! groups at the bottom centre of a view. Used by the image, PDF and media panes. The caller gives the items and a
 //! callback that gets the tag of the one clicked; text is copied, so a caller may format it into a scratch buffer.
 const std = @import("std");
@@ -78,7 +78,7 @@ fn z(v: f64) f64 {
 fn itemWidth(it: *const Item) f64 {
     return switch (it.kind) {
         .icon => z(icon_w),
-        // A label with `w` has a fixed box (the zoom label, Kore `zoomLabel` 44 wide) so the bar does not jump as the text changes.
+        // A label with `w` has a fixed box (the zoom label, the reference design `zoomLabel` 44 wide) so the bar does not jump as the text changes.
         .label => if (it.w > 0) z(it.w) else draw.textWidth(it.text, z(look.font.label), .regular) + z(look.space.sm) * 2,
         .rule => z(1) + 2 * z(look.space.sm),
         .swatch => z(24),

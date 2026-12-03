@@ -1,4 +1,4 @@
-//! Whole-UI zoom per display (R4, after Kore's Shared/Theme/Zoom.swift). The level is 0.6 to 2.5 in
+//! Whole-UI zoom per display (R4, after the reference design's Shared/Theme/Zoom.swift). The level is 0.6 to 2.5 in
 //! steps of 0.1, remembered per display in `zoom.json`, and follows the display of the window in use.
 //! Pure: the AppKit side (ui/zoom.zig) asks which display a window is on and applies the answer.
 const std = @import("std");
@@ -25,7 +25,7 @@ pub fn fromPercent(p: f64) f64 {
     return clamp(p / 100);
 }
 
-/// The terminal font size for a base size at a zoom: Kore's `12 * scale`.
+/// The terminal font size for a base size at a zoom: The reference design's `12 * scale`.
 pub fn fontSize(base: f64, scale: f64) f64 {
     return @round(base * clamp(scale) * 10) / 10;
 }

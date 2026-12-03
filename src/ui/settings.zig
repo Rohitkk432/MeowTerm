@@ -6,6 +6,7 @@
 //! for Save (ui/themes.zig). A page's rarely used keys sit in a collapsed Advanced group. Cmd+, and Opt+Cmd+, open
 //! the window; the cog in the title row too.
 const std = @import("std");
+const build_options = @import("build_options");
 const u = @import("../app/objc_util.zig");
 const objc = u.objc;
 const look = @import("look.zig");
@@ -148,7 +149,7 @@ fn listDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const sel = p == current;
         const row = u.Rect{ .x = look.space.lg, .y = y, .w = b.w - 2 * look.space.lg, .h = L.list_row_h };
         if (sel) {
-            // Kore's page list is a SwiftUI sidebar `List`: the selected row is the system accent, its text white.
+            // The reference design's page list is a SwiftUI sidebar `List`: the selected row is the system accent, its text white.
             u.cls("NSColor").msgSend(objc.Object, "controlAccentColor", .{}).msgSend(void, "setFill", .{});
             u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithRoundedRect:xRadius:yRadius:", .{ row, look.radius.control, look.radius.control }).msgSend(void, "fill", .{});
         } else if (list_hover == i) draw.fillRound(row, look.radius.control, pal.surface_hover, 0.6);
@@ -232,7 +233,7 @@ fn cgColor(c: theme.Color, a: f64) ?*anyopaque {
     return draw.col(c, a).getProperty(?*anyopaque, "CGColor");
 }
 
-/// A card: surface fill, hairline border, radius 12 (Kore's `Card`).
+/// A card: surface fill, hairline border, radius 12.
 fn card(parent: objc.Object, frame: u.Rect) objc.Object {
     const pal = wnd.palette;
     const v = flipView(frame);
@@ -396,7 +397,7 @@ fn itemIndex(key: []const u8) usize {
     return 0;
 }
 
-/// A card of read-only text rows (Kore's Groups card).
+/// A card of read-only text rows.
 fn textCard(doc: objc.Object, y: f64, width: f64, rows: []const [2][]const u8) f64 {
     var total: f64 = 0;
     for (rows) |_| total += L.note_row_h;
@@ -530,10 +531,10 @@ fn disclosure(doc: objc.Object, y: f64, width: f64, count: usize) f64 {
 }
 
 fn buildHistoryData(doc: objc.Object, y_in: f64, width: f64) f64 {
-    // History data: the one-time import of Kore's stars, names, archive and delete lists.
+    // History data: the one-time import of the reference design's stars, names, archive and delete lists.
     const y = cardHead(doc, y_in, width, "History data");
     const cd = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = L.note_row_h });
-    rowText(cd, width, 0, L.note_row_h, "Import from Kore", "Reads Kore's stars, names, archive and delete lists. Kore's files are not changed.", true, 90);
+    rowText(cd, width, 0, L.note_row_h, "Import previous history", "Reads the stars, names, archive and delete lists of the earlier app. Its files are not changed.", true, 90);
     const b = setctl.button(.{ .x = width - L.row_pad_x - 90, .y = (L.note_row_h - 24) / 2, .w = 90, .h = 24 }, "Import…", .normal, null, cbImportKore);
     cd.msgSend(void, "addSubview:", .{b.value});
     return y + L.note_row_h + L.detail_gap;
@@ -583,7 +584,7 @@ fn buildText(doc: objc.Object, width: f64) f64 {
     cf.msgSend(void, "addSubview:", .{pb.value});
     setSampleFont(cur);
     y += L.note_row_h + L.detail_gap;
-    // "Redraw everything" (Kore `SettingsView:479`).
+    // "Redraw everything".
     var rb: [4]model.Item = undefined;
     const rs = model.itemsOf(.text, &rb);
     if (rs.len > 0) y = buildCard(doc, y, width, rs, 0, rs.len, rs[0].card);
@@ -661,7 +662,7 @@ fn buildAbout(doc: objc.Object, width: f64) f64 {
     const logo = logoView(.{ .x = L.row_pad_x + 4, .y = 24, .w = L.logo, .h = L.logo });
     cd.msgSend(void, "addSubview:", .{logo.value});
     _ = label(cd, "MeowTerm", L.row_pad_x + L.logo + 20, 30, 300, look.font.display, look.weight.semibold, pal.text);
-    _ = label(cd, "Version 0.1. A terminal workspace in Zig on libghostty.", L.row_pad_x + L.logo + 20, 76, width - 120, look.font.body, look.weight.regular, pal.secondary);
+    _ = label(cd, "Version " ++ build_options.version ++ " (build " ++ build_options.build_number ++ "). A terminal workspace in Zig on libghostty.", L.row_pad_x + L.logo + 20, 76, width - 120, look.font.body, look.weight.regular, pal.secondary);
     _ = label(cd, "Uses the Ghostty terminal engine (MIT).", L.row_pad_x + L.logo + 20, 98, width - 120, look.font.caption, look.weight.regular, pal.tertiary);
     y += 150 + L.detail_gap;
     return y;
@@ -779,7 +780,7 @@ fn onPopup(ctx: ?*anyopaque, i: usize) void {
     // An empty value leaves the CLI's own default. When the key has a default of its own (Claude: auto,
     // opus, high) the key is written empty, so the saved choice survives; else it is removed.
     commit(it.key, if (p.values[i].len == 0 and it.default.len == 0) null else p.values[i]);
-    // A sound plays when it is picked (Kore).
+    // A sound plays when it is picked.
     if (std.mem.endsWith(u8, it.key, "-sound") and i > 0) _ = notify.playSound(p.values[i]);
 }
 
@@ -850,7 +851,7 @@ fn cbKeyboard(_: ?*anyopaque, _: f64, _: bool) void {
 fn cbImportKore(_: ?*anyopaque, _: f64, _: bool) void {
     var buf: [256]u8 = undefined;
     const msg = agents.importKoreHistory(&buf);
-    overlay.alert(win.?, "Import from Kore", msg);
+    overlay.alert(win.?, "Import previous history", msg);
 }
 
 fn cbSave(_: ?*anyopaque, _: f64, _: bool) void {
@@ -958,7 +959,7 @@ pub fn show(page: ?Page) void {
         const w = u.cls("NSWindow").msgSend(objc.Object, "alloc", .{})
             .msgSend(objc.Object, "initWithContentRect:styleMask:backing:defer:", .{ frame, @as(u64, 1 | 2 | 4), @as(u64, 2), false });
         w.msgSend(void, "setTitle:", .{u.str("Settings").value});
-        // Kore: the title sits centred in the title bar, in the system's small title font. AppKit puts it at the
+        // the reference design: the title sits centred in the title bar, in the system's small title font. AppKit puts it at the
         // leading edge here, so the system title is hidden and a centred label takes its place.
         w.msgSend(void, "setTitleVisibility:", .{@as(i64, 1)});
         centredTitle(w, "Settings");

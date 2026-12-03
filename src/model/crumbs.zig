@@ -1,4 +1,4 @@
-//! The path row's crumb placement (Kore FileEditorView.swift:113-190): each crumb is a box, the next one
+//! The path row's crumb placement: each crumb is a box, the next one
 //! follows after a chevron's room. When the row is too short the file name (the last crumb) keeps its
 //! width and the folders before it give way from the left, each cut at the head.
 const std = @import("std");

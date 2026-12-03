@@ -1,4 +1,4 @@
-//! Pure layout of the history panel and modal (KORE-AGENT 3): row positions with scrolling, the three
+//! Pure layout of the history panel and modal: row positions with scrolling, the three
 //! hover icons of a panel row, the checkbox of a modal row, the wide column rules and the date text.
 //! ui/historyui.zig draws and handles events; every number it hits tests with comes from here.
 const std = @import("std");
@@ -10,30 +10,30 @@ fn sc(v: f64) f64 {
     return look.z(v);
 }
 
-// Sizes and line heights follow the whole-UI zoom, like the text; `Space` and `Inset` values do not (Kore's are constants) (K3, L12).
+// Sizes and line heights follow the whole-UI zoom, like the text; `Space` and `Inset` values do not (K3, L12).
 pub fn pad() f64 {
     return look.space.lg;
 }
 pub fn gap() f64 {
     return look.space.md;
 }
-/// Kore `Size.iconButtonSmall`-free control: a 12 pt line with `Space.xs` above and below (`.padding(.vertical, Space.xs)`).
+/// the reference design `Size.iconButtonSmall`-free control: a 12 pt line with `Space.xs` above and below (`.padding(.vertical, Space.xs)`).
 pub fn iconBtnH() f64 {
     return @round(sc(look.font.label) * 1.25) + 2 * look.space.xs;
 }
-/// Kore `searchBar`: `Inset.search` (8 above and below) around the tallest control, which is an icon button. `.panel(.well)`
+/// the reference design `searchBar`: `Inset.search` (8 above and below) around the tallest control, which is an icon button. `.panel(.well)`
 /// adds no padding of its own (`Panel.swift`).
 pub fn searchH() f64 {
     return iconBtnH() + 2 * look.history.search_v;
 }
-/// The modal's second row of extra filters (date, sort, folder, deleted): MeowTerm's, beyond Kore.
+/// The modal's second row of extra filters (date, sort, folder, deleted): MeowTerm's, beyond the reference design.
 pub fn filterH() f64 {
     return iconBtnH();
 }
 pub fn iconW() f64 {
     return sc(22);
 }
-/// Kore `HistoryModal.swift:50,85-98`: `.padding(Space.lg)` around a header as tall as its close button.
+/// the reference design `HistoryModal.swift:50,85-98`: `.padding(Space.lg)` around a header as tall as its close button.
 pub fn modalHeaderH() f64 {
     return pad() + closeBox();
 }
@@ -51,12 +51,12 @@ pub const detail_w: f64 = 260;
 pub fn checkbox() f64 {
     return sc(look.history.checkbox);
 }
-/// Kore `HistoryModal.header`: the close button's box (`Size.iconButtonSmall`).
+/// the reference design `HistoryModal.header`: the close button's box (`Size.iconButtonSmall`).
 pub fn closeBox() f64 {
     return sc(look.history.close_box);
 }
 
-/// A row's fill starts this far from the list's edge, level with the search well (Kore: the list sits inside the
+/// A row's fill starts this far from the list's edge, level with the search well (the reference design: the list sits inside the
 /// panel's `.padding(Space.lg)`, `HistoryPanel.swift:113`, `HistoryModal.swift:50`).
 pub fn rowInset() f64 {
     return pad();
@@ -70,10 +70,10 @@ pub fn rowFillRect(list_w: f64, y: f64) Rect {
     return .{ .x = rowInset(), .y = y, .w = list_w - 2 * rowInset(), .h = rowFillH() };
 }
 
-/// The panel keeps this much of the window below it (Kore's bottom padding 12 plus the title row).
+/// The panel keeps this much of the window below it.
 pub const panel_bottom_margin: f64 = 12;
 
-/// Kore `HistoryPanel.swift:330-352`: the 13 pt title's line with `Space.md` above and below, so 32 at
+/// the reference design `HistoryPanel.swift:330-352`: the 13 pt title's line with `Space.md` above and below, so 32 at
 /// 100 percent and taller as the whole-UI zoom grows the text. The panel and the modal share it. This is the
 /// fill's height; the next row starts `Space.xxs` lower (`LazyVStack(spacing: Space.xxs)`, `HistoryModal.swift:158`).
 pub fn rowFillH() f64 {
@@ -86,7 +86,7 @@ pub fn rowH(modal: bool) f64 {
     return rowFillH() + look.space.xxs;
 }
 
-/// An icon button after the field (Kore `searchBar`): a 12 pt glyph with `Space.sm` left and right.
+/// An icon button after the field: a 12 pt glyph with `Space.sm` left and right.
 pub const icon_btn_pad: f64 = look.space.sm;
 pub const icon_glyph: f64 = 14;
 
@@ -112,7 +112,7 @@ pub fn iconBtnW(label_w: f64) f64 {
 /// Height of the panel: the search row, rows (hugging the list), padding; never more than `max_h`.
 pub fn panelHeight(rows: usize, max_h: f64) f64 {
     const head = pad() + searchH() + gap();
-    // Kore: n rows and the 2 pt line between them (`HistoryPanel.swift:70-90`), none under the last.
+    // the reference design: n rows and the 2 pt line between them (`HistoryPanel.swift:70-90`), none under the last.
     const list: f64 = if (rows == 0) 56 else @as(f64, @floatFromInt(rows)) * rowH(false) - look.space.xxs;
     return @min(max_h, head + list + pad());
 }
@@ -183,7 +183,7 @@ pub fn modalListW(w: f64) f64 {
     return if (wide(w)) w - detail_w - pad() else w;
 }
 
-/// The modal's search well: the width of the list less the padding on both sides (Kore: the full width of the modal).
+/// The modal's search well: the width of the list less the padding on both sides.
 pub fn modalWellW(w: f64) f64 {
     return modalListW(w) - 2 * pad();
 }

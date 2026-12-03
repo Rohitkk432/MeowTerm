@@ -108,7 +108,7 @@ fn isWordStart(text: []const u8, i: usize) bool {
     return std.ascii.isUpper(text[i]) and std.ascii.isLower(prev);
 }
 
-/// Each query character at a word start or next to the one before when it has one, else its first place (Kore `FuzzyMatch.greedy`).
+/// Each query character at a word start or next to the one before when it has one, else its first place.
 fn greedy(query: []const u8, text: []const u8, from: usize, out: []u32) bool {
     var i = from;
     for (query, 0..) |q, k| {
@@ -144,7 +144,7 @@ fn score(pos: []const u32, text: []const u8, name_start: usize) i32 {
 
 pub const max_query = 64;
 
-/// Kore's quick open match: the query's characters in order, any case, the file name alone first (+1000), then the
+/// The reference design's quick open match: the query's characters in order, any case, the file name alone first (+1000), then the
 /// whole path. `marks` gets the byte offset of each matched character; the result is the score and how many. Null when
 /// the letters do not all appear (or `query` is longer than `max_query`). Higher is better.
 pub fn match(query: []const u8, path: []const u8, marks: *[max_query]u32) ?struct { score: i32, n: usize } {

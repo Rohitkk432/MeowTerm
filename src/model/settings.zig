@@ -1,4 +1,4 @@
-//! The settings window without a window (KORE-LOOK section 2.3): the page list, every control with
+//! The settings window without a window: the page list, every control with
 //! its config key, range and default, how a control's value is written to the MeowTerm config and
 //! read back, and Restore Defaults. ui/settings.zig builds the controls from this table and
 //! applies the answers. Pure Zig, so the round trip is unit tested.
@@ -45,7 +45,7 @@ pub const Page = enum {
         };
     }
 
-    /// The SF Symbol of the page in the list (Kore SettingsView.swift:15-21).
+    /// The SF Symbol of the page in the list.
     pub fn symbol(self: Page) [:0]const u8 {
         return switch (self) {
             .appearance => "paintpalette",
@@ -123,7 +123,7 @@ pub const Item = struct {
     kind: Kind,
     /// What the file means when the key is missing, as written to the file.
     default: []const u8,
-    /// A toggle key that must be on for this row to be enabled (Kore disables the width slider with the sidebar off).
+    /// A toggle key that must be on for this row to be enabled.
     needs: []const u8 = "",
     /// Rarely used: shown in the page's collapsed Advanced group.
     advanced: bool = false,
@@ -345,7 +345,7 @@ pub fn popupIndex(values: []const []const u8, value: []const u8) usize {
 }
 
 /// Every key the settings window owns. Restore Defaults removes these and nothing else, so the
-/// theme, `resources-dir` and the user's `keybind` lines stay, like Kore keeps tab looks.
+/// theme, `resources-dir` and the user's `keybind` lines stay, like the reference design keeps tab looks.
 pub fn ownedKeys() []const []const u8 {
     const S = struct {
         const keys = blk: {
@@ -488,7 +488,7 @@ test "Restore Defaults removes owned keys and keeps the theme, bindings and comm
     try std.testing.expectEqualStrings("Nord", cfg.theme.?);
 }
 
-test "every page has a title, a summary and a symbol, and the page list is the Kore order" {
+test "every page has a title, a summary and a symbol, and the page list is the the reference design order" {
     for (pages) |p| {
         try std.testing.expect(p.title().len > 0 and p.summary().len > 0 and p.symbol().len > 0);
     }
@@ -509,7 +509,7 @@ test "pages that are made from the table list their rows in order" {
 }
 
 /// The shell line that opens the app again once this process has gone: wait a second, then
-/// `open -n <bundle>` (what Kore does, `KoreSettings.relaunch`). Null outside an app bundle.
+/// `open -n <bundle>`. Null outside an app bundle.
 pub fn relaunchLine(a: std.mem.Allocator, bundle: []const u8) !?[]u8 {
     if (!std.mem.endsWith(u8, bundle, ".app")) return null;
     if (std.mem.indexOfAny(u8, bundle, "\r\n\x00") != null) return null;

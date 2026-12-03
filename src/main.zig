@@ -8,6 +8,7 @@ const server = @import("ipc/server.zig");
 const sys = @import("ipc/sys.zig");
 const crashlog = @import("app/crashlog.zig");
 const u = @import("app/objc_util.zig");
+const build_options = @import("build_options");
 
 extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
@@ -86,6 +87,14 @@ pub fn main(init: std.process.Init) !void {
     var it = init.minimal.args.iterate();
     const argv0: []const u8 = it.next() orelse "";
     if (std.mem.eql(u8, std.fs.path.basename(argv0), "meow")) {
+        if (it.next()) |first| {
+            if (std.mem.eql(u8, first, "--version")) {
+                putOut(null, "meow " ++ build_options.version ++ " (build " ++ build_options.build_number ++ ")\n");
+                std.process.exit(0);
+            }
+        }
+        it = init.minimal.args.iterate();
+        _ = it.next();
         var list: std.ArrayList([]const u8) = .empty;
         while (it.next()) |a| try list.append(gpa, a);
         clientMain(gpa, list.items);
@@ -100,6 +109,7 @@ pub fn main(init: std.process.Init) !void {
             var argv = [_]?[*:0]u8{null};
             if (c.ghostty_init(0, @ptrCast(&argv)) != c.GHOSTTY_SUCCESS) return error.GhosttyInit;
             const info = c.ghostty_info();
+            std.debug.print("meowterm " ++ build_options.version ++ " (build " ++ build_options.build_number ++ ")\n", .{});
             std.debug.print("ghostty {s} build_mode={d}\n", .{ info.version[0..info.version_len], @as(u32, @intCast(info.build_mode)) });
             return;
         }

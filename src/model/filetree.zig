@@ -1,6 +1,6 @@
-//! The explorer's tree model (R5, after Kore's `FilesStore.swift`): the folder the window belongs to, which
+//! The explorer's tree model (R5, after the reference design's `FilesStore.swift`): the folder the window belongs to, which
 //! folders are open, and the visible rows in order. `.git` and Finder's litter are hidden; other dotfiles
-//! show (Kore: "VS Code's files.exclude"). Folders come first, names in natural order. A folder is read
+//! show. Folders come first, names in natural order. A folder is read
 //! when it is first opened. Pure Zig over libc; the view only draws `rows` and calls `toggle`.
 const std = @import("std");
 const fsutil = @import("../agent/fsutil.zig");
@@ -21,7 +21,7 @@ pub const Row = struct {
     depth: usize,
     is_dir: bool,
     expanded: bool,
-    /// Folders on this row: more than one when each of them holds only one folder (Kore's chain, VS Code's
+    /// Folders on this row: more than one when each of them holds only one folder (the reference design's chain, VS Code's
     /// compact folders). `path` and `name` are the last; the upper ones are `chainPath`.
     chain: u8 = 1,
 
@@ -41,7 +41,7 @@ pub const Row = struct {
     }
 };
 
-/// Kore `ExplorerView.activeGuide`: the selected row's parent folder (the row itself when it is an open folder),
+/// the reference design `ExplorerView.activeGuide`: the selected row's parent folder (the row itself when it is an open folder),
 /// whose indent guide is drawn brighter. `null` when nothing is selected or the parent is the root.
 pub const ActiveGuide = struct { path: []const u8, depth: usize };
 
@@ -59,12 +59,12 @@ pub fn activeGuide(rows: []const Row, selected: ?[]const u8, root: []const u8) ?
     return null;
 }
 
-/// Whether a row at `path` lies inside the active guide's folder (Kore `row.id.hasPrefix(path + "/")`).
+/// Whether a row at `path` lies inside the active guide's folder.
 pub fn inGuide(g: ActiveGuide, path: []const u8) bool {
     return path.len > g.path.len and std.mem.startsWith(u8, path, g.path) and path[g.path.len] == '/';
 }
 
-/// `a2` before `a10`, case ignored: Finder's order (Kore `localizedStandardCompare`).
+/// `a2` before `a10`, case ignored: Finder's order.
 pub fn naturalLess(a: []const u8, b: []const u8) bool {
     var i: usize = 0;
     var j: usize = 0;
@@ -205,7 +205,7 @@ pub const Tree = struct {
         try self.expand(path);
     }
 
-    /// Opens a folder, and the folder inside it when that is its only entry, as far down as that goes (Kore
+    /// Opens a folder, and the folder inside it when that is its only entry, as far down as that goes (the reference design
     /// `FilesStore.load`), so a chain shows open.
     pub fn expand(self: *Tree, path: []const u8) !void {
         try self.markOpen(path);
@@ -263,7 +263,7 @@ pub const Tree = struct {
         for (gone.items) |p| if (self.open.fetchRemove(p)) |kv| self.gpa.free(kv.key);
     }
 
-    /// A moved folder keeps its open folders, at their new paths (Kore `follow`).
+    /// A moved folder keeps its open folders, at their new paths.
     pub fn follow(self: *Tree, old: []const u8, new: []const u8) void {
         var moved: std.ArrayList([]u8) = .empty;
         defer moved.deinit(self.gpa);
@@ -340,7 +340,7 @@ pub const Tree = struct {
     }
 };
 
-/// Type to find (Kore `ExplorerSidebar.find`): the next row whose name starts with `query`, case ignored. A fresh
+/// Type to find: the next row whose name starts with `query`, case ignored. A fresh
 /// start, or one letter, looks from the row after the selection; a longer word keeps the selected row if it fits.
 pub fn typeFindIndex(rows: []const Row, selected: ?usize, query: []const u8, fresh: bool) ?usize {
     if (rows.len == 0 or query.len == 0) return null;

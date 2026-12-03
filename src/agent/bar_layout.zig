@@ -1,6 +1,6 @@
-//! Layout of the agent bar under a terminal (KORE-AGENT 1.2). The bar is a strip of fixed height with
+//! Layout of the agent bar under a terminal. The bar is a strip of fixed height with
 //! chips on the left, the session id in the middle and meters and buttons on the right. When the
-//! window narrows, parts leave in Kore's order (ChatStatusBar.swift:18-24): the effort chip, then the
+//! window narrows, parts leave in the reference design's order (ChatStatusBar.swift:18-24): the effort chip, then the
 //! chip labels, then the usage meters, then the usage gauge. Pure: the UI measures text and passes sizes.
 const std = @import("std");
 
@@ -152,7 +152,7 @@ test "a wide bar shows every part, left group left and right group right" {
     };
 }
 
-test "parts leave in Kore's order as the window narrows" {
+test "parts leave in the reference design's order as the window narrows" {
     const i = sample();
     // Everything: 3 chips 320 + gaps, right group, padding.
     const full = plan(1000, i);

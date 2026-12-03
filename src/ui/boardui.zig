@@ -1,13 +1,13 @@
-//! The chrome of a board tab (R6, after Kore's Board/BoardView.swift and BoardMenus.swift): an overlay on
+//! The chrome of a board tab (R6, after the reference design's Board/BoardView.swift and BoardMenus.swift): an overlay on
 //! the tab container that draws each section's header (colour swatch, name, + and ⋯), each tile's header (its
 //! title and ⋯), the dashed outline of an empty slot with its + and ×, and a ring on the active tile. The
 //! tiles themselves are the terminals and files of `Win.surfaces` and `Win.files`; the layout is
 //! `model/panes.zig`. Clicks that hit no control fall through to the tile below.
 //! A tile moves by its header (drop on a tile's ring splits it, its middle swaps, a section takes it, the
 //! tab's edge makes a section), snaps and steps by density, and every layout step can be undone (⌘Z).
-//! shortcut: tiles are cards in a section with 1 point dividers, not Kore's 8 point gaps; a card shows the live
-//! terminal like a full tile (Kore shows a summary), only a chip (under 64 points tall) is header only; the
-//! drop shows Kore's ghost of the result (the moved tile's place filled, the tile it lands on outlined).
+//! shortcut: tiles are cards in a section with 1 point dividers, not the reference design's 8 point gaps; a card shows the live
+//! terminal like a full tile, only a chip (under 64 points tall) is header only; the
+//! drop shows the reference design's ghost of the result (the moved tile's place filled, the tile it lands on outlined).
 const std = @import("std");
 const u = @import("../app/objc_util.zig");
 const objc = u.objc;
@@ -43,7 +43,7 @@ const Rename = struct { section: ws.Id, field: objc.Object };
 /// A header drag in progress: it starts after `drag_start` points.
 const Drag = struct { pane: ws.Id, from: u.Point, active: bool = false, zone: ?boardlayout.Zone = null, pre: ?boardlayout.Preview = null };
 
-/// A strip tab dragged over the board: where it would land and the ghost of the result (Kore `BoardModel.incoming`).
+/// A strip tab dragged over the board: where it would land and the ghost of the result.
 const Incoming = struct { zone: boardlayout.Zone, pre: ?boardlayout.Preview, tab: ws.Id };
 
 /// A grip pulled apart: the room it opens.
@@ -57,9 +57,9 @@ pub const Ui = struct {
     tiles: std.ArrayList(panes.Placed) = .empty,
     zoomed: ?ws.Id = null,
     hover: Hit = .none,
-    /// The section whose header the pointer is in (its buttons show then), as Kore's `hovered` on the header.
+    /// The section whose header the pointer is in (its buttons show then), as the reference design's `hovered` on the header.
     hover_sec: ws.Id = 0,
-    /// The section whose + or ... menu was opened last; its buttons stay while that menu is open (R9, Kore's menu keeps
+    /// The section whose + or... menu was opened last; its buttons stay while that menu is open (R9, the reference design's menu keeps
     /// the header's buttons shown).
     menu_sec: ws.Id = 0,
     rename: ?Rename = null,
@@ -196,7 +196,7 @@ fn headerRect(r: u.Rect) u.Rect {
 }
 
 /// A header button, `from_right` places in from the trailing edge, `margin` away from it: a section header
-/// keeps `Space.lg`, a tile header `Space.sm` (Kore `padding(.trailing, ...)`, `BoardTiles.swift:204,587`).
+/// keeps `Space.lg`, a tile header `Space.sm`.
 fn btnRectAt(area: u.Rect, from_right: usize, h: f64, margin: f64) u.Rect {
     const s = z(B.header_button);
     return .{ .x = area.x + area.w - margin - @as(f64, @floatFromInt(from_right + 1)) * s - @as(f64, @floatFromInt(from_right)) * z(look.space.xs), .y = area.y + (h - s) / 2, .w = s, .h = s };
@@ -240,7 +240,7 @@ fn swatchOf(ui: *Ui, id: ws.Id) u8 {
     return (t.panes.findSection(id) orelse return 0).swatch;
 }
 
-/// Kore `SectionView.count`: the section's tiles, a slot not counted ("3").
+/// the reference design `SectionView.count`: the section's tiles, a slot not counted ("3").
 fn tileCount(ui: *Ui, t: anytype, sec: panes.SectionRect) usize {
     var n: usize = 0;
     for (ui.tiles.items) |tl| {
@@ -346,7 +346,7 @@ fn drawBoard(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             x += z(B.swatch) + z(look.space.sm);
         }
         const nr = nameRect(ui, s);
-        // Kore: the name is `Chrome.label` semibold in the text colour, the count after it in secondary digits.
+        // the reference design: the name is `Chrome.label` semibold in the text colour, the count after it in secondary digits.
         var nw: f64 = 0;
         if (ui.rename == null or ui.rename.?.section != s.id) {
             nw = @min(nr.w, draw.textWidth(sec.name, fs, .semibold) + 2);
@@ -356,7 +356,7 @@ fn drawBoard(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const count = std.fmt.bufPrint(&cb, "{d}", .{tileCount(ui, t, s)}) catch "";
         const cx = x + nw + z(look.space.sm);
         if (cx + draw.textWidth(count, z(look.font.caption), .digits) < nr.x + nr.w) draw.textMid(count, cx, cy, z(40), z(look.font.caption), p.secondary, .digits);
-        // The buttons show while the pointer is in the header (Kore `.opacity(hovered.value ? 1 : 0)`).
+        // The buttons show while the pointer is in the header.
         if (ui.hover_sec == s.id or (ui.menu_sec == s.id and overlay.menuOpen(w.ns))) {
             drawButton(secBtn(h, 0, h.h), "ellipsis", ui.hover == .sec_menu and ui.hover.sec_menu == s.id, p);
             drawButton(secBtn(h, 1, h.h), "plus", ui.hover == .sec_add and ui.hover.sec_add == s.id, p);
@@ -378,7 +378,7 @@ fn drawBoard(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             draw.fillRect(head, p.surface, 1);
             const cy = head.y + head.h / 2;
             const sym: [:0]const u8 = if (pane.kind == .file) "doc.text" else "terminal";
-            // Kore `TileHeader`: leading `Space.lg`, the mark at `Size.logoTab` (14), `Space.md`, then the title.
+            // the reference design `TileHeader`: leading `Space.lg`, the mark at `Size.logoTab` (14), `Space.md`, then the title.
             const mark = z(look.sidebar.mark_box);
             draw.symbolAt(sym, head.x + z(look.space.lg) + mark / 2, cy, z(look.sidebar.mark_symbol), look.weight.regular, p.text, 1);
             const tx = head.x + z(look.space.lg) + mark + z(look.space.md);
@@ -387,12 +387,12 @@ fn drawBoard(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             const menu = tileBtn(head, head.h);
             const room = @max(0, menu.x - tx - z(look.space.sm));
             const chip = isChip(tile.rect);
-            // A chip is the header alone: its title, then where the shell is (Kore's chip shows the latest line).
+            // A chip is the header alone: its title, then where the shell is.
             const tw = if (chip) @min(room, draw.textWidth(title, z(look.font.body), .medium) + 2) else room;
             draw.textMid(title, tx, cy, tw, z(look.font.body), p.text, .medium);
             if (chip and room - tw > z(40)) if (pane.cwd) |cwd| draw.textMid(cwd, tx + tw + z(look.space.md), cy, room - tw - z(look.space.md), fs, p.secondary, .regular);
             if (pane.dirty) draw.fillDot(menu.x - z(look.space.md), cy, z(6), p.text);
-            // Kore: the menu shows while the header is hovered or the tile has the focus.
+            // the reference design: the menu shows while the header is hovered or the tile has the focus.
             const over = (ui.hover == .tile_head and ui.hover.tile_head == tile.pane) or (ui.hover == .tile_menu and ui.hover.tile_menu == tile.pane);
             if (over or tile.pane == active) drawButton(menu, "ellipsis", ui.hover == .tile_menu and ui.hover.tile_menu == tile.pane, p);
         }
@@ -411,7 +411,7 @@ fn drawZone(ui: *Ui, p: theme.Palette) void {
     if (ui.tick) |*t| drawLabel(t.text(), t.x, t.y, p);
 }
 
-/// A drag's small accent label on the board's ground (Kore `DragLabel`).
+/// A drag's small accent label on the board's ground.
 fn drawLabel(text: []const u8, cx: f64, cy: f64, p: theme.Palette) void {
     const fs = z(look.font.caption);
     const tw = draw.textWidth(text, fs, .regular);
@@ -426,7 +426,7 @@ fn drawRoom(r: RoomShown, p: theme.Palette) void {
     drawLabel("Room", rect.x + rect.w / 2, rect.y + rect.h / 2, p);
 }
 
-/// The ghost of the result (Kore `DropPreviewView`): the moved tile's place filled and named, the tile it lands on
+/// The ghost of the result: the moved tile's place filled and named, the tile it lands on
 /// outlined where it will be, and the tile it lands on dimmed where it is.
 fn drawGhost(ui: *Ui, p: theme.Palette, pre: ?boardlayout.Preview, zone: boardlayout.Zone, moving: ws.Id) void {
     const w = winOf(ui) orelse return;
@@ -464,7 +464,7 @@ fn ghostName(r: u.Rect, pane: *const panes.Pane, title: []const u8, c: theme.Col
     ghostNameText(r, if (pane.kind == .file) "doc.text" else "terminal", title, c);
 }
 
-/// A mark and a name, centred in `r`, in medium weight (Kore's body medium).
+/// A mark and a name, centred in `r`, in medium weight.
 fn ghostNameText(r: u.Rect, sym: [:0]const u8, title: []const u8, c: theme.Color) void {
     const fs = z(look.font.body);
     const icon = z(look.space.xxl);
@@ -797,7 +797,7 @@ fn sectionMenu(w: *Win, ui: *Ui, id: ws.Id, p: u.Point) void {
     var ids: std.ArrayList(ws.Id) = .empty;
     defer ids.deinit(gpa);
     t.panes.sectionIds(&ids) catch {};
-    // Merge Into lists the other sections by name (Kore `BoardMenus.section`).
+    // Merge Into lists the other sections by name.
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -839,7 +839,7 @@ fn tileMenu(w: *Win, ui: *Ui, pane: ws.Id, p: u.Point) void {
         ui.menu_sections.append(gpa, sid) catch return;
         moves.append(a, .{ .title = a.dupe(u8, sec.name) catch return, .tag = tag(.move_to, ui.menu_sections.items.len - 1) }) catch return;
     }
-    // The density the tile draws at now is checked (Kore `BoardMenus.tile`).
+    // The density the tile draws at now is checked.
     var cur: ?boardlayout.Density = null;
     if (w.board) |bui| for (bui.tiles.items) |tl| if (tl.pane == pane) {
         cur = boardlayout.densityOf(tl.rect.w, tl.rect.h);

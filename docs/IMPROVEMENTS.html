@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MeowTerm: how to make it better</title>
+<style>
+:root{
+  /* Page chrome (documentation only). */
+  --page:#1b1d23; --page-text:#e4e6eb; --page-dim:#9ba1ad; --page-line:#33373f; --page-card:#22252c;
+  /* MeowTerm dark palette, sampled from docs/e2e/latest/shots (the palette is derived from the terminal theme, so these are approximations). */
+  --bg:#282c34; --surface:#313640; --surface-hover:#3a404c; --text:#e8e9ec; --secondary:#a4a8b1; --tertiary:#7c818c;
+  --accent:#7ea3e6; --claude:#d97757; --kiro:#c9c9d1; --warn:#e5c07b; --danger:#d06c6c; --ok:#8fbf7f;
+  --border:rgba(232,233,236,.09); --border-focus:rgba(232,233,236,.22); --accent-line:rgba(126,163,230,.6);
+  /* look.zig values (points shown as px). */
+  --r-chip:7px; --r-control:8px; --r-panel:12px; --r-card:14px;
+  --sp-xs:4px; --sp-sm:6px; --sp-md:8px; --sp-lg:10px; --sp-xl:12px; --sp-xxxl:16px;
+  --f-body:13px; --f-label:12px; --f-caption:11px;
+  --row-h:30px; --agent-row-h:66px; --row-gap:4px; --list-pad:6px; --bar-h:28px; --ctl-h:20px;
+  --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,monospace;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--page);color:var(--page-text);font:15px/1.55 var(--font)}
+.wrap{max-width:1040px;margin:0 auto;padding:20px 14px 60px}
+h1{font-size:26px;line-height:1.2;margin:8px 0 6px}
+h2{font-size:19px;line-height:1.3;margin:0}
+h3{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--page-dim);margin:0 0 6px;font-weight:600}
+p{margin:0 0 10px}
+a{color:#8fb3f0}
+.lede{color:var(--page-dim);max-width:70ch}
+.tablewrap{overflow-x:auto;border:1px solid var(--page-line);border-radius:10px;background:var(--page-card)}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--page-line);vertical-align:top}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--page-dim)}
+tr:last-child td{border-bottom:0}
+td.n{font-variant-numeric:tabular-nums;color:var(--page-dim)}
+.tag{display:inline-block;padding:0 7px;border-radius:99px;font-size:12px;border:1px solid var(--page-line);color:var(--page-dim);white-space:nowrap}
+.tag.feat{color:#9fc0f5;border-color:#3a5078}.tag.ui{color:#e5c07b;border-color:#6d5a2f}
+.card{background:var(--page-card);border:1px solid var(--page-line);border-radius:14px;padding:16px;margin:22px 0}
+.card header{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:10px}
+.rank{font-size:13px;color:var(--page-dim);font-variant-numeric:tabular-nums}
+.facts{display:grid;grid-template-columns:1fr;gap:10px;margin:10px 0 14px}
+.facts div{font-size:14px}
+.facts code,.card code,td code{font-family:var(--mono);font-size:12.5px;background:#2a2e36;padding:1px 5px;border-radius:5px;word-break:break-word}
+.meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.compare{display:grid;grid-template-columns:1fr;gap:12px}
+@media(min-width:700px){.compare{grid-template-columns:1fr 1fr}.facts{grid-template-columns:1fr 1fr}.facts .wide{grid-column:1/-1}}
+.pane{border:1px solid var(--page-line);border-radius:10px;padding:10px;min-width:0;background:#1f2127}
+.pane.after{border-color:#3a5078}
+.pane .cap{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;color:var(--page-dim)}
+.pane.after .cap{color:#9fc0f5}
+.diff{margin:8px 0 0;padding:0 0 0 18px;font-size:13px;color:var(--page-dim)}
+.diff li{margin:2px 0}
+.diff b{color:var(--page-text);font-weight:600}
+.scroll{overflow-x:auto}
+
+/* ---- MeowTerm mock parts ---- */
+.mt{font-family:var(--font);color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:var(--r-panel);overflow:hidden;font-size:var(--f-body);line-height:1.2}
+.mt *{box-sizing:border-box}
+.sb{width:220px;max-width:100%;padding:var(--list-pad);display:flex;flex-direction:column;gap:var(--row-gap);background:var(--bg)}
+.row{height:var(--row-h);border-radius:var(--r-control);display:flex;align-items:center;gap:8px;padding:0 12px;color:var(--secondary);position:relative;transition:background .15s}
+.row.sel{background:var(--surface);color:var(--text)}
+.row:hover{background:rgba(49,54,64,.5)}
+.row .mk{width:14px;height:11px;border:1.5px solid currentColor;border-radius:3px;flex:none;opacity:.85}
+.row .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .x{font-size:9px;font-weight:700;color:var(--secondary)}
+.arow{height:var(--agent-row-h);border-radius:var(--r-control);padding:0 12px;position:relative;color:var(--secondary);transition:background .15s}
+.arow.sel{background:var(--surface);color:var(--text)}
+.arow:hover{background:rgba(49,54,64,.5)}
+.arow .t{position:absolute;left:36px;right:30px;top:14px;transform:translateY(-50%);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:var(--f-body)}
+.arow .l1,.arow .l2{position:absolute;left:36px;right:10px;font-size:var(--f-label);color:var(--tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transform:translateY(-50%)}
+.arow .l1{top:34px}.arow .l2{top:49px}
+.arow .logo{position:absolute;left:12px;top:14px;transform:translateY(-50%);font-size:14px;color:var(--claude);line-height:1}
+.arow .logo.k{color:var(--kiro)}
+.band{position:absolute;left:10px;right:10px;bottom:6px;height:2px;border-radius:2px;background:rgba(217,119,87,.25);overflow:hidden}
+.band i{display:block;height:100%;width:30%;background:var(--claude);border-radius:2px}
+.hl{color:var(--accent)}.hw{color:var(--warn)}.hd{color:var(--danger)}.ho{color:var(--ok)}
+.grp{height:24px;display:flex;align-items:center;gap:6px;padding:0 8px;font-size:var(--f-label);color:var(--accent)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none}
+.cnt{margin-left:auto;color:var(--tertiary)}
+.pill{display:inline-flex;align-items:center;gap:4px;height:16px;padding:0 6px;border-radius:99px;font-size:var(--f-caption);line-height:16px;border:1px solid var(--border-focus);color:var(--secondary);white-space:nowrap}
+.pill.a{color:var(--accent);border-color:var(--accent-line)}.pill.w{color:var(--warn);border-color:rgba(229,192,123,.6)}.pill.d{color:var(--danger);border-color:rgba(208,108,108,.6)}
+.pill.fill{background:var(--accent);color:#14161a;border-color:transparent;font-weight:600}
+.abar{height:var(--bar-h);min-width:430px;display:flex;align-items:center;gap:6px;padding:0 12px;border-top:1px solid var(--border);background:var(--bg);font-size:var(--f-label);color:var(--secondary);white-space:nowrap}
+.chip{height:var(--ctl-h);display:inline-flex;align-items:center;gap:6px;padding:0 8px;border:1px solid var(--border-focus);border-radius:var(--r-chip);font-size:var(--f-label);color:var(--secondary)}
+.chip.med{font-weight:500;color:var(--text)}
+.chip:hover{background:var(--surface-hover)}
+.meter{display:inline-flex;align-items:center;gap:4px;font-size:var(--f-caption);color:var(--tertiary)}
+.meter .tr{width:44px;height:4px;border-radius:2px;background:rgba(232,233,236,.12);overflow:hidden;display:inline-block}
+.meter .tr i{display:block;height:100%;border-radius:2px;background:var(--accent)}
+.meter b{font-weight:400;color:var(--secondary)}
+.sp{flex:1;min-width:6px}
+.term{padding:10px 12px;font:12px/1.5 var(--mono);color:var(--text);background:var(--bg)}
+.term .g{color:#98c379}.term .p{color:#c678dd}.term .c{color:#7fbfb8}
+.pop{width:min(360px,100%);background:var(--bg);border:1px solid var(--border-focus);border-radius:var(--r-card);padding:8px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.field{height:28px;border-radius:var(--r-control);background:var(--surface);display:flex;align-items:center;gap:8px;padding:0 10px;color:var(--tertiary);font-size:var(--f-body);margin-bottom:4px}
+.field .typed{color:var(--text)}
+.hrow{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:var(--r-control);font-size:var(--f-body);color:var(--text);min-height:30px;transition:background .15s}
+.hrow:hover,.hrow.sel{background:var(--surface-hover)}
+.hrow .logo{color:var(--claude);width:13px;flex:none;text-align:center}.hrow .logo.k{color:var(--kiro)}
+.hrow .tt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hrow .age{color:var(--tertiary);font-size:var(--f-label);flex:none}
+.hrow .sub{display:block;font-size:var(--f-caption);color:var(--tertiary);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hrow .stack{flex:1;min-width:0}
+mark{background:rgba(126,163,230,.28);color:var(--text);border-radius:3px;padding:0 1px}
+.kbd{font:11px var(--mono);color:var(--tertiary);border:1px solid var(--border-focus);border-radius:5px;padding:1px 5px;flex:none}
+.title{height:40px;display:flex;align-items:center;gap:8px;padding:0 10px 0 82px;background:var(--bg);color:var(--secondary);font-size:var(--f-label);min-width:360px}
+.title .ic{width:28px;height:28px;border-radius:var(--r-control);display:inline-flex;align-items:center;justify-content:center;font-size:13px;color:var(--secondary)}
+.title .ic:hover{background:var(--surface-hover)}
+.title .lights{position:absolute}
+.set{display:grid;grid-template-columns:150px 1fr;min-width:320px}
+.set .list{padding:10px;background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;gap:2px}
+.set .li{height:30px;border-radius:var(--r-control);display:flex;align-items:center;padding:0 10px;font-size:var(--f-body);color:var(--text)}
+.set .li.sys{background:#3478f6;color:#fff}
+.set .li.soft{background:rgba(126,163,230,.16);color:var(--text)}
+.set .body{padding:12px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.set .sbox{height:28px;border-radius:99px;background:#16181d;display:flex;align-items:center;padding:0 12px;color:var(--tertiary);font-size:var(--f-body)}
+.setrow{min-height:44px;border:1px solid var(--border);border-radius:var(--r-panel);padding:10px 12px;display:flex;justify-content:space-between;gap:10px;font-size:var(--f-body)}
+.setrow small{display:block;color:var(--tertiary);font-size:var(--f-caption)}
+.savebar{height:42px;border-top:1px solid var(--border);display:flex;align-items:center;gap:8px;padding:0 12px;color:var(--tertiary);font-size:var(--f-label)}
+.btn{height:24px;padding:0 14px;border-radius:var(--r-chip);background:var(--surface);color:var(--tertiary);display:inline-flex;align-items:center;font-size:var(--f-label)}
+.btn.on{background:var(--accent);color:#14161a}
+.empty{padding:22px 16px;text-align:center;color:var(--tertiary);font-size:var(--f-label)}
+.empty .big{font-size:13px;color:var(--secondary);margin-bottom:6px}
+.empty .acts{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:10px}
+.pal{width:min(420px,100%)}
+.pal .grpt{font-size:var(--f-caption);color:var(--tertiary);padding:6px 10px 2px;text-transform:uppercase;letter-spacing:.05em}
+.nc{width:min(300px,100%)}
+.nc .it{display:flex;gap:8px;padding:8px 10px;border-radius:var(--r-control);font-size:var(--f-label);color:var(--text);align-items:flex-start}
+.nc .it:hover{background:var(--surface-hover)}
+.nc .it small{display:block;color:var(--tertiary);font-size:var(--f-caption)}
+.nc .it .d{width:8px;height:8px;border-radius:50%;margin-top:4px;flex:none}
+.preset{border:1px solid var(--border-focus);border-radius:var(--r-card);padding:10px 12px;font-size:var(--f-label);color:var(--secondary);display:flex;flex-direction:column;gap:3px;min-width:150px}
+.preset b{color:var(--text);font-weight:500;font-size:var(--f-body)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.note{font-size:13px;color:var(--page-dim)}
+.foot{margin-top:30px;border-top:1px solid var(--page-line);padding-top:14px;font-size:13px;color:var(--page-dim)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>MeowTerm: how to make it better</h1>
+<p class="lede">Twenty-three proposals (items 14 to 23 added in a second pass), ranked for a developer who spends the day in Claude Code and Kiro: launching agents, resuming from History, and moving between vertical tabs. Each item shows the problem in today's code, the proposal, effort and risk, and a NOW and AFTER mock built from the real values in <code>src/ui/look.zig</code> (dark theme). Nothing here adds a chat view or a file explorer.</p>
+<p class="note">Mock colours are sampled from the E2E screenshots in <code>docs/e2e/latest/shots</code>. MeowTerm derives its palette from the terminal theme, so the exact hues change with the theme. Sizes, radii and spacing are the real tokens. Effort is one developer, including tests.</p>
+
+<h3>Summary</h3>
+<div class="tablewrap"><table>
+<thead><tr><th>#</th><th>Item</th><th>Type</th><th>Effort</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td><a href="#i1">Make "needs you" impossible to miss, and jump to it</a></td><td><span class="tag feat">Feature</span></td><td>S to M (1 to 2 days)</td></tr>
+<tr><td class="n">2</td><td><a href="#i2">Command palette and tab switcher (Cmd+K)</a></td><td><span class="tag feat">Feature</span></td><td>L (3 to 5 days)</td></tr>
+<tr><td class="n">3</td><td><a href="#i3">History: show folder and match context, search inside sessions</a></td><td><span class="tag feat">Feature</span></td><td>M (2 to 3 days)</td></tr>
+<tr><td class="n">4</td><td><a href="#i4">Agent bar: readable context meter, cost and warning colour</a></td><td><span class="tag ui">UI</span></td><td>S (3 to 5 hours)</td></tr>
+<tr><td class="n">5</td><td><a href="#i5">Agent bar launch: folder, resume last, one click</a></td><td><span class="tag feat">Feature</span></td><td>M (1 to 2 days)</td></tr>
+<tr><td class="n">6</td><td><a href="#i6">Agent rows: elapsed time and last action, tighter height</a></td><td><span class="tag ui">UI</span></td><td>S (4 to 6 hours)</td></tr>
+<tr><td class="n">7</td><td><a href="#i7">Git branch and dirty state on every tab row</a></td><td><span class="tag feat">Feature</span></td><td>M (1 to 2 days)</td></tr>
+<tr><td class="n">8</td><td><a href="#i8">Group header summarises its tabs</a></td><td><span class="tag ui">UI</span></td><td>S (3 to 4 hours)</td></tr>
+<tr><td class="n">9</td><td><a href="#i9">Notifications centre</a></td><td><span class="tag feat">Feature</span></td><td>M (2 days)</td></tr>
+<tr><td class="n">10</td><td><a href="#i10">Workspace presets (folders, groups, agents)</a></td><td><span class="tag feat">Feature</span></td><td>L (3 to 4 days)</td></tr>
+<tr><td class="n">11</td><td><a href="#i11">Settings: search, quiet selection, no Save bar for simple toggles</a></td><td><span class="tag ui">UI</span></td><td>M (1 to 2 days)</td></tr>
+<tr><td class="n">12</td><td><a href="#i12">Empty states that offer the next action</a></td><td><span class="tag ui">UI</span></td><td>S (3 to 4 hours)</td></tr>
+<tr><td class="n">13</td><td><a href="#i13">Title row: label the right-hand cluster</a></td><td><span class="tag ui">UI</span></td><td>S (2 to 3 hours)</td></tr>
+<tr><td class="n">14</td><td><a href="#i14">Collapsed sidebar: agent state on the icon rail</a></td><td><span class="tag ui">UI</span></td><td>S (3 to 4 hours)</td></tr>
+<tr><td class="n">15</td><td><a href="#i15">Pin tabs to the top of the sidebar</a></td><td><span class="tag feat">Feature</span></td><td>M (1 to 2 days)</td></tr>
+<tr><td class="n">16</td><td><a href="#i16">Sidebar keyboard control: type to find, F2 rename, move</a></td><td><span class="tag feat">Feature</span></td><td>M (1 to 2 days)</td></tr>
+<tr><td class="n">17</td><td><a href="#i17">Rich tab tooltip: path, branch, session id, runtime</a></td><td><span class="tag ui">UI</span></td><td>S to M (5 to 8 hours)</td></tr>
+<tr><td class="n">18</td><td><a href="#i18">Label split panes</a></td><td><span class="tag ui">UI</span></td><td>S to M (6 to 8 hours)</td></tr>
+<tr><td class="n">19</td><td><a href="#i19">Idle time on agents and a stale-agent cleanup</a></td><td><span class="tag feat">Feature</span></td><td>S to M (1 day)</td></tr>
+<tr><td class="n">20</td><td><a href="#i20">Send a selection or path to another agent tab</a></td><td><span class="tag feat">Feature</span></td><td>M (1 to 2 days)</td></tr>
+<tr><td class="n">21</td><td><a href="#i21">Prompt snippets in the agent bar</a></td><td><span class="tag feat">Feature</span></td><td>M (1 to 2 days)</td></tr>
+<tr><td class="n">22</td><td><a href="#i22">Settings: mark changed values, reset one row</a></td><td><span class="tag ui">UI</span></td><td>M (1 to 2 days)</td></tr>
+<tr><td class="n">23</td><td><a href="#i23">Close confirmation that names what is lost</a></td><td><span class="tag ui">UI</span></td><td>S (3 to 4 hours)</td></tr>
+</tbody></table></div>
+
+<!-- ============ 1 ============ -->
+<section class="card" id="i1">
+<header><span class="rank">#1</span><h2>Make "needs you" impossible to miss, and jump to it</h2><span class="tag feat">Feature</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>An agent waiting for approval shows only the words "Needs you" in the second grey line (<code>src/agent/state.zig:307</code>, drawn tertiary at <code>src/ui/sidebar.zig:522</code>). The manager already knows (<code>needs_you</code>, <code>src/agent/manager.zig:278,442</code>), and a sound or Dock bounce fires (<code>:409</code>), but nothing in the sidebar changes colour, and there is no way to go to the waiting tab. With five agent tabs, the waiting one is easy to lose.</div>
+<div><h3>Proposal</h3>Colour the state word and add a filled badge on the row. Add a "Next waiting agent" command (Cmd+Shift+U) that selects the oldest waiting tab. Show a count in the title row when any agent waits.</div>
+<div class="wide meta"><span class="tag">Effort: S to M, 1 to 2 days</span><span class="tag">Risk: low. State is already computed. Only drawing and one command are added.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="scroll"><div class="mt sb">
+<div class="arow"><span class="logo">&#10033;</span><span class="t">api-refactor</span><span class="l1">Claude &middot; Opus 4.5</span><span class="l2">api &middot; Needs you</span></div>
+<div class="arow sel"><span class="logo k">&#9675;</span><span class="t">release-notes</span><span class="l1">Kiro &middot; Auto</span><span class="l2">docs &middot; Idle</span></div>
+</div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt sb">
+<div class="arow" style="background:rgba(229,192,123,.08);box-shadow:inset 2px 0 0 var(--warn)"><span class="logo">&#10033;</span><span class="t">api-refactor</span><span class="pill w" style="position:absolute;right:10px;top:6px">needs you</span><span class="l1">Claude &middot; Opus 4.5</span><span class="l2">api &middot; <span class="hw">Needs you &middot; 2m</span></span></div>
+<div class="arow sel"><span class="logo k">&#9675;</span><span class="t">release-notes</span><span class="l1">Kiro &middot; Auto</span><span class="l2">docs &middot; Idle</span></div>
+</div></div></div>
+</div>
+<ul class="diff"><li><b>Amber edge and tint</b> on the waiting row, using the existing <code>warning</code> colour.</li><li><b>Pill</b> top right, and the state word coloured with the wait time.</li><li><b>Cmd+Shift+U</b> jumps to it from any tab or window.</li></ul>
+</section>
+
+<!-- ============ 2 ============ -->
+<section class="card" id="i2">
+<header><span class="rank">#2</span><h2>Command palette and tab switcher (Cmd+K)</h2><span class="tag feat">Feature</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>Cmd+P opens "Go to File" only (<code>src/ui/keys.zig:180,388</code>). Tabs are reachable by Cmd+1 to 9 (<code>keys.zig:229</code>) or by scrolling the sidebar. Every other action (new agent, open History, split, rename, theme) lives in menus or Settings. With 15 or more tabs, finding one is slow.</div>
+<div><h3>Proposal</h3>One overlay reusing the quick-open field (<code>look.editor.quick_*</code>, 560 wide, 36 field). Fuzzy search across: open tabs (title, folder, agent), actions, and recent History sessions. Enter runs the top result. The action table in <code>keys.zig</code> already names every action, so the list is mostly free.</div>
+<div class="wide meta"><span class="tag">Effort: L, 3 to 5 days</span><span class="tag">Risk: medium. Needs a result ranking model and a keyboard-only path through the existing overlay code.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now: Cmd+P</div><div class="mt"><div class="pop" style="margin:8px auto">
+<div class="field">&#8981;<span>Go to file&hellip;</span></div>
+<div class="hrow"><span class="tt">src/ui/sidebar.zig</span></div><div class="hrow"><span class="tt">src/ui/agentbar.zig</span></div>
+</div></div></div>
+<div class="pane after"><div class="cap">After: Cmd+K</div><div class="mt"><div class="pop pal" style="margin:8px auto">
+<div class="field">&#8981;<span class="typed">rel</span></div>
+<div class="grpt">Tabs</div>
+<div class="hrow sel"><span class="logo k">&#9675;</span><span class="stack"><span class="tt">release-notes</span><span class="sub">Kiro &middot; docs &middot; Idle</span></span><span class="kbd">Enter</span></div>
+<div class="grpt">Actions</div>
+<div class="hrow"><span class="tt">Reload agent</span><span class="kbd">&#8984;R</span></div>
+<div class="grpt">History</div>
+<div class="hrow"><span class="logo">&#10033;</span><span class="stack"><span class="tt">Write <mark>rel</mark>ease checklist</span><span class="sub">Claude &middot; infra &middot; 3d</span></span><span class="age">resume</span></div>
+</div></div></div>
+</div>
+<ul class="diff"><li><b>Three result groups</b>: tabs, actions, History, each with a secondary line.</li><li><b>Matched letters</b> highlighted with the accent at 28 percent.</li><li><b>Shortcuts</b> shown on the right, so the palette teaches the keys.</li></ul>
+</section>
+
+<!-- ============ 3 ============ -->
+<section class="card" id="i3">
+<header><span class="rank">#3</span><h2>History: folder and match context, search inside sessions</h2><span class="tag feat">Feature</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>Panel rows show a logo, a title and an age only (<code>src/ui/historyui.zig:549</code> onward; <code>look.history.folder_col</code> exists only in the large window). Two sessions titled "Fix the bug" in different repos look identical. Search ("Search chats&hellip;", <code>historyui.zig:181</code>) matches titles, not what was said.</div>
+<div><h3>Proposal</h3>Add a second line: folder, branch if recorded, message count. When the search matches inside a session, show the matching snippet. Add a "this folder" filter chip defaulting on in the panel. Resume stays one click.</div>
+<div class="wide meta"><span class="tag">Effort: M, 2 to 3 days</span><span class="tag">Risk: medium. Full-text search needs a bounded index over Claude and Kiro session files (3,592 Kiro sessions today), built off the main thread.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="mt"><div class="pop" style="margin:8px auto">
+<div class="field">&#8981;<span class="typed">parser</span></div>
+<div class="hrow"><span class="logo">&#10033;</span><span class="tt">Fix the parser bug</span><span class="age">2d</span></div>
+<div class="hrow"><span class="logo k">&#9675;</span><span class="tt">Fix the bug</span><span class="age">9d</span></div>
+<div class="hrow"><span class="logo">&#10033;</span><span class="tt">Fix the bug</span><span class="age">Nov 20</span></div>
+</div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="mt"><div class="pop" style="margin:8px auto">
+<div class="field">&#8981;<span class="typed">parser</span></div>
+<div style="display:flex;gap:6px;padding:2px 2px 6px"><span class="pill a">This folder</span><span class="pill">All</span><span class="pill">Claude</span><span class="pill">Kiro</span></div>
+<div class="hrow"><span class="logo">&#10033;</span><span class="stack"><span class="tt">Fix the <mark>parser</mark> bug</span><span class="sub">proj &middot; main &middot; 42 messages</span></span><span class="age">2d</span></div>
+<div class="hrow"><span class="logo k">&#9675;</span><span class="stack"><span class="tt">Fix the bug</span><span class="sub">&hellip;the <mark>parser</mark> rejects a trailing comma&hellip;</span></span><span class="age">9d</span></div>
+<div class="hrow"><span class="logo">&#10033;</span><span class="stack"><span class="tt">Fix the bug</span><span class="sub">billing-api &middot; 11 messages</span></span><span class="age">Nov 20</span></div>
+</div></div></div>
+</div>
+<ul class="diff"><li><b>Second line</b> at 11 px tertiary: folder, branch, count, or the matching snippet.</li><li><b>Filter chips</b> use the existing chip style.</li><li>The three identical titles are now distinguishable without opening them.</li></ul>
+</section>
+
+<!-- ============ 4 ============ -->
+<section class="card" id="i4">
+<header><span class="rank">#4</span><h2>Agent bar: readable context meter, cost and warning colour</h2><span class="tag ui">UI</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>The context bar is 44 by 4 points (<code>look.zig agent_bar.ctx_bar_w/h</code>) with a 11 px label and percent. It turns red only above 85 percent (<code>src/ui/agentbar.zig:246</code>), while the usage meters beside it already use amber at 70 percent (<code>agentbar.zig:563</code>). The two meters disagree on thresholds. No token or cost figure is shown, so compaction arrives as a surprise.</div>
+<div><h3>Proposal</h3>Share one threshold rule (70 amber, 85 red). Make the bar 56 by 6. Add the used and total tokens in the tooltip and, when the CLI reports it, a cost chip. Pulse once when crossing 85 percent (not under Reduce Motion).</div>
+<div class="wide meta"><span class="tag">Effort: S, 3 to 5 hours</span><span class="tag">Risk: low. Cost depends on what each CLI exposes. Hide the chip when absent.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now (context 78 percent)</div><div class="scroll"><div class="mt"><div class="abar">
+<span class="chip med">Auto</span><span class="chip">Opus 4.5</span><span class="chip">High</span><span class="sp"></span>
+<span class="meter">Context <span class="tr"><i style="width:78%"></i></span><b>78%</b></span>
+</div></div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt"><div class="abar">
+<span class="chip med">Auto</span><span class="chip">Opus 4.5</span><span class="chip">High</span><span class="sp"></span>
+<span class="pill">$1.84</span>
+<span class="meter">Context <span class="tr" style="width:56px;height:6px"><i style="width:78%;background:var(--warn)"></i></span><b class="hw">78%</b></span>
+</div></div></div></div>
+</div>
+<ul class="diff"><li><b>Amber at 70 percent</b>, same as the usage meters.</li><li><b>Bar 56 by 6</b> instead of 44 by 4.</li><li><b>Cost pill</b> when known.</li></ul>
+</section>
+
+<!-- ============ 5 ============ -->
+<section class="card" id="i5">
+<header><span class="rank">#5</span><h2>Agent bar launch: folder, resume last, one click</h2><span class="tag feat">Feature</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>The launch strip is two bare chips, "Claude" and "Kiro" (<code>src/ui/agentbar.zig:269-300</code>, 20 pt high). They start a fresh session in the tab's folder. Continuing yesterday's session needs History, three clicks away. The folder the agent will use is not shown before launch.</div>
+<div><h3>Proposal</h3>Show the folder next to the chips. Add a small chevron on each chip with "New session", "Continue last in this folder", and "Pick from History". Option-click means continue.</div>
+<div class="wide meta"><span class="tag">Effort: M, 1 to 2 days</span><span class="tag">Risk: low to medium. "Continue last" needs the newest session for the folder, which History already indexes.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now (no agent running)</div><div class="scroll"><div class="mt"><div class="abar">
+<span class="chip med"><span style="color:var(--claude)">&#10033;</span>Claude</span><span class="chip med"><span>&#9675;</span>Kiro</span>
+</div></div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt"><div class="abar">
+<span class="chip med"><span style="color:var(--claude)">&#10033;</span>Claude <span style="color:var(--tertiary)">&#8964;</span></span><span class="chip med"><span>&#9675;</span>Kiro <span style="color:var(--tertiary)">&#8964;</span></span>
+<span class="sp"></span><span class="pill">in proj &middot; main</span><span class="chip" style="border-color:var(--accent-line);color:var(--accent)">&#8635; Continue: Fix the parser bug</span>
+</div></div></div></div>
+</div>
+<ul class="diff"><li><b>Folder pill</b> shows where the agent will start.</li><li><b>Continue chip</b> resumes the newest session for this folder.</li><li><b>Chevrons</b> hold the less common choices.</li></ul>
+</section>
+
+<!-- ============ 6 ============ -->
+<section class="card" id="i6">
+<header><span class="rank">#6</span><h2>Agent rows: elapsed time and last action, tighter height</h2><span class="tag ui">UI</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>An agent row is 66 pt (<code>look.sidebar.agent_row_h</code>) with three lines, but two of them are provider, model and folder, which rarely change. The line that changes, the state, is the smallest signal. Working is shown only as a 2 pt sliding band (<code>sidebar.zig:524-527</code>). How long it has worked, and what it is doing, are invisible.</div>
+<div><h3>Proposal</h3>Cut to two lines (row 48 pt): name with the model chip on the right, then "state &middot; elapsed &middot; last tool". Folder moves to a tooltip and to the group. Add a "compact" setting for 30 pt rows with the state as a dot only.</div>
+<div class="wide meta"><span class="tag">Effort: S, 4 to 6 hours</span><span class="tag">Risk: low. "Last tool" needs the CLI's screen text, which the poller already reads. Fall back to the state alone.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now (66 pt)</div><div class="scroll"><div class="mt sb">
+<div class="arow sel"><span class="logo">&#10033;</span><span class="t">api-refactor</span><span class="l1">Claude &middot; Opus 4.5</span><span class="l2">api &middot; Working</span><span class="band"><i style="margin-left:35%"></i></span></div>
+<div class="arow"><span class="logo k">&#9675;</span><span class="t">release-notes</span><span class="l1">Kiro &middot; Auto</span><span class="l2">docs &middot; Idle</span></div>
+</div></div></div>
+<div class="pane after"><div class="cap">After (48 pt)</div><div class="scroll"><div class="mt sb">
+<div class="arow sel" style="height:48px"><span class="logo">&#10033;</span><span class="t" style="right:10px">api-refactor</span><span class="l1" style="top:32px;color:var(--claude)">Working &middot; 4m 12s &middot; Edit sidebar.zig</span><span class="band"><i style="margin-left:35%"></i></span></div>
+<div class="arow" style="height:48px"><span class="logo k">&#9675;</span><span class="t" style="right:10px">release-notes</span><span class="l1" style="top:32px">Idle &middot; 18m</span></div>
+</div></div></div>
+</div>
+<ul class="diff"><li><b>Two lines</b>, 18 pt shorter, so about one more row fits for every four.</li><li><b>State line coloured</b> in the provider colour while working.</li><li><b>Elapsed time</b> and the last tool replace the static model line.</li></ul>
+</section>
+
+<!-- ============ 7 ============ -->
+<section class="card" id="i7">
+<header><span class="rank">#7</span><h2>Git branch and dirty state on every tab row</h2><span class="tag feat">Feature</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>A shell tab row is a 30 pt row with a title only (<code>src/ui/sidebar.zig:528</code>, <code>textMid(title, ...)</code> single line). The branch appears only in the user's own prompt inside the terminal (the E2E screenshots show "proj on main [!?]"), so it is invisible while another tab is selected. Three tabs titled "proj" look the same (SID-02).</div>
+<div><h3>Proposal</h3>Show branch and a dirty dot as a right-aligned tertiary suffix on the row, and a PR chip when <code>gh</code> reports one for the branch (optional, cached 60 s). Duplicate titles gain the branch automatically, as file tabs already gain their parent folder (<code>sidebar.zig:508-514</code>).</div>
+<div class="wide meta"><span class="tag">Effort: M, 1 to 2 days</span><span class="tag">Risk: medium. Needs a cheap background <code>git</code> read per distinct cwd, throttled, never on the main thread. Skip folders that are not repositories.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="scroll"><div class="mt sb">
+<div class="row"><span class="mk"></span><span class="nm">proj</span></div>
+<div class="row sel"><span class="mk"></span><span class="nm">proj</span><span class="x">&#10005;</span></div>
+<div class="row"><span class="mk"></span><span class="nm">proj</span></div>
+</div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt sb">
+<div class="row"><span class="mk"></span><span class="nm">proj</span><span style="font-size:11px;color:var(--tertiary)">main</span></div>
+<div class="row sel"><span class="mk"></span><span class="nm">proj</span><span style="font-size:11px;color:var(--accent)">fix/parser <span class="hw">&#9679;</span></span></div>
+<div class="row"><span class="mk"></span><span class="nm">proj</span><span style="font-size:11px;color:var(--tertiary)">#412</span></div>
+</div></div></div>
+</div>
+<ul class="diff"><li><b>Branch suffix</b> at 11 px, hidden when the row is narrow.</li><li><b>Amber dot</b> for uncommitted changes.</li><li><b>PR number</b> when a PR exists. Hover shows its title and CI state.</li></ul>
+</section>
+
+<!-- ============ 8 ============ -->
+<section class="card" id="i8">
+<header><span class="rank">#8</span><h2>Group header summarises its tabs</h2><span class="tag ui">UI</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>A group header shows its name and a tab count; a folded group adds one accent dot if anything works (<code>src/ui/sidebar.zig:442,456</code>). A folded group with one agent waiting for approval looks the same as one that is idle.</div>
+<div><h3>Proposal</h3>When folded, the header shows small state counts: working (accent), needs you (amber), and the tab count. Unfolded groups keep today's header.</div>
+<div class="wide meta"><span class="tag">Effort: S, 3 to 4 hours</span><span class="tag">Risk: low. <code>agents.groupWorking</code> already exists. Add a sibling for waiting.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now (folded)</div><div class="scroll"><div class="mt sb">
+<div class="grp"><span style="color:var(--tertiary)">&#8964;</span><span class="dot"></span>Backend<span class="cnt">3</span><span class="x" style="font-size:9px;color:var(--secondary)">&#10005;</span></div>
+<div class="grp" style="color:var(--text)"><span style="color:var(--tertiary)">&#8964;</span><span class="dot" style="background:var(--ok)"></span>Docs<span class="cnt">2</span></div>
+</div></div></div>
+<div class="pane after"><div class="cap">After (folded)</div><div class="scroll"><div class="mt sb">
+<div class="grp"><span style="color:var(--tertiary)">&#8964;</span><span class="dot"></span>Backend<span class="pill a" style="margin-left:auto">1 working</span><span class="pill w">1 needs you</span></div>
+<div class="grp" style="color:var(--text)"><span style="color:var(--tertiary)">&#8964;</span><span class="dot" style="background:var(--ok)"></span>Docs<span class="cnt">2</span></div>
+</div></div></div>
+</div>
+<ul class="diff"><li><b>Pills</b> replace the bare count only when something is active.</li><li>Clicking the amber pill jumps to the waiting tab (shares item 1's command).</li></ul>
+</section>
+
+<!-- ============ 9 ============ -->
+<section class="card" id="i9">
+<header><span class="rank">#9</span><h2>Notifications centre</h2><span class="tag feat">Feature</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>Finished and needs-approval events play a sound or bounce the Dock (<code>src/app/notify.zig:29-41</code>) and are then gone. If you were away, you cannot see which agent finished at 14:02 or which asked for approval. <code>alert</code> skips entirely when the app is in front.</div>
+<div><h3>Proposal</h3>Keep the last 50 events in memory. A bell in the title row opens a small list, newest first. Click an item to select the tab. A dot on the bell means unseen events. Settings > Notifications gets a "Keep history" switch.</div>
+<div class="wide meta"><span class="tag">Effort: M, 2 days</span><span class="tag">Risk: low. Event source exists. Decide whether the list survives restart (recommend no, to avoid stale tab ids).</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="scroll"><div class="mt"><div class="title"><span style="flex:1"></span><span class="ic">&#9881;</span><span>proj</span><span class="ic">&#9749;</span><span class="ic">&#9719;</span></div></div></div><p class="note" style="margin-top:8px">Events are heard, then lost.</p></div>
+<div class="pane after"><div class="cap">After</div><div class="mt"><div class="title" style="min-width:0;padding-left:10px"><span style="flex:1"></span><span class="ic" style="position:relative">&#9830;<span class="dot" style="position:absolute;right:3px;top:4px;width:7px;height:7px;background:var(--warn)"></span></span></div>
+<div class="pop nc" style="margin:0 8px 8px auto">
+<div class="it"><span class="d" style="background:var(--warn)"></span><span>api-refactor needs approval<small>Claude &middot; api &middot; 2m ago</small></span></div>
+<div class="it"><span class="d" style="background:var(--ok)"></span><span>release-notes finished<small>Kiro &middot; docs &middot; 14m ago</small></span></div>
+</div></div></div>
+</div>
+<ul class="diff"><li><b>Bell with a dot</b> when unseen events exist.</li><li><b>Each item</b> names the tab, the cause and the age; click selects the tab.</li></ul>
+</section>
+
+<!-- ============ 10 ============ -->
+<section class="card" id="i10">
+<header><span class="rank">#10</span><h2>Workspace presets (folders, groups, agents)</h2><span class="tag feat">Feature</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>Session restore brings back the last layout (<code>src/ui/session.zig</code>) but a layout cannot be named, kept or reopened. Starting a known task (for example "api: shell, tests, Claude") means building it by hand. The Welcome screen lists only recent folders (<code>src/ui/welcome.zig:100</code>, five rows).</div>
+<div><h3>Proposal</h3>"Save workspace as preset" captures folder, groups, tab titles and which tabs run an agent. A preset opens in a new window or the current one. Presets appear on Welcome and in the command palette (item 2). Stored as plain text next to the config, so it can be edited and shared.</div>
+<div class="wide meta"><span class="tag">Effort: L, 3 to 4 days</span><span class="tag">Risk: medium. Launching agents at open must respect the restore rules fixed in round S (type only when the shell is ready).</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now: Welcome</div><div class="mt"><div class="empty" style="padding:16px"><div class="big">MeowTerm</div><div style="text-align:left;max-width:240px;margin:0 auto"><div style="font-size:11px;color:var(--tertiary);margin-bottom:4px">Recent</div><div class="hrow" style="padding:4px 8px;min-height:28px"><span class="tt">proj</span></div><div class="hrow" style="padding:4px 8px;min-height:28px"><span class="tt">billing-api</span></div></div></div></div></div>
+<div class="pane after"><div class="cap">After: Welcome</div><div class="mt"><div class="empty" style="padding:16px"><div class="big">MeowTerm</div><div style="font-size:11px;color:var(--tertiary);margin-bottom:6px;text-align:left">Presets</div>
+<div style="display:flex;gap:8px;flex-wrap:wrap"><div class="preset"><b>api</b>shell &middot; tests &middot; Claude<span class="hl">3 tabs</span></div><div class="preset"><b>docs</b>shell &middot; Kiro<span class="hl">2 tabs</span></div></div></div></div></div>
+</div>
+<ul class="diff"><li><b>Cards</b> use radius 14 and the 1 px focus line, like Settings cards.</li><li>One click opens the whole layout.</li></ul>
+</section>
+
+<!-- ============ 11 ============ -->
+<section class="card" id="i11">
+<header><span class="rank">#11</span><h2>Settings: search, quiet selection, no Save bar for simple toggles</h2><span class="tag ui">UI</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>Ten pages in the left list. The selected page uses the macOS system accent in full saturation (<code>src/ui/settings.zig:151-154</code>), while the main window selects with a quiet surface fill. There is no way to find a key without opening pages. The Save bar (<code>settings.zig:192, 980</code>) says "All changes saved" until a change is made, then asks for Save and Revert, which adds a step to every toggle.</div>
+<div><h3>Proposal</h3>Use the app's own selected-row fill (accent at 16 percent, <code>look.alpha.selected_focused</code>). Add a search field above the page list that filters all keys. Apply plain toggles at once with an Undo toast; keep Save for the theme preview and shortcut capture only.</div>
+<div class="wide meta"><span class="tag">Effort: M, 1 to 2 days</span><span class="tag">Risk: medium. "Apply at once" changes the contract of the Save bar. Keep it behind the existing Revert for risky keys.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="scroll"><div class="mt"><div class="set">
+<div class="list"><div class="li sys">Appearance</div><div class="li">Tabs</div><div class="li">Windows</div><div class="li">Agents</div></div>
+<div class="body"><div class="setrow"><span>Vertical tabs<small>Show tabs in the sidebar</small></span><span>On</span></div></div>
+</div><div class="savebar">&#10003; All changes saved<span class="sp"></span><span class="btn">Revert</span><span class="btn">Save</span></div></div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt"><div class="set">
+<div class="list"><div class="field" style="height:26px;margin:0 0 4px;font-size:12px">&#8981; Search settings</div><div class="li soft">Appearance</div><div class="li">Tabs</div><div class="li">Windows</div><div class="li">Agents</div></div>
+<div class="body"><div class="setrow"><span>Vertical tabs<small>Show tabs in the sidebar</small></span><span>On</span></div></div>
+</div><div class="savebar">Saved<span class="sp"></span><span class="pill">Undo</span></div></div></div></div>
+</div>
+<ul class="diff"><li><b>Selected page</b> uses a soft accent wash instead of system blue.</li><li><b>Search field</b> at the top of the list.</li><li><b>Footer</b> shrinks to a status and Undo.</li></ul>
+</section>
+
+<!-- ============ 12 ============ -->
+<section class="card" id="i12">
+<header><span class="rank">#12</span><h2>Empty states that offer the next action</h2><span class="tag ui">UI</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>History with no sessions prints one tertiary line, "No chats yet" (<code>src/ui/historyui.zig:549</code>), at 20 pt below the list top. It does not say where chats come from, or that Claude or Kiro must be installed and enabled (Settings > Agents). A new window with one tab shows a bare sidebar (SID-01).</div>
+<div><h3>Proposal</h3>A short centred message with the cause and one or two buttons: "Start Claude here", "Open Agents settings". Differentiate the three causes: nothing yet, filter hides all, agent CLI not found.</div>
+<div class="wide meta"><span class="tag">Effort: S, 3 to 4 hours</span><span class="tag">Risk: low. Strings and two buttons using existing chip drawing.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="mt"><div class="pop" style="margin:8px auto"><div class="field">&#8981;<span>Search chats&hellip;</span></div><div style="padding:6px 10px;color:var(--tertiary);font-size:12px">No chats yet</div></div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="mt"><div class="pop" style="margin:8px auto"><div class="field">&#8981;<span>Search chats&hellip;</span></div>
+<div class="empty"><div class="big">No chats yet</div>Chats from Claude and Kiro appear here once you start one in this folder.<div class="acts"><span class="chip med">&#10033; Start Claude</span><span class="chip">Agents settings</span></div></div></div></div></div>
+</div>
+<ul class="diff"><li><b>Cause line</b> in secondary text, title in 13 px.</li><li><b>Two actions</b> using the 20 pt chip style from the agent bar.</li></ul>
+</section>
+
+<!-- ============ 13 ============ -->
+<section class="card" id="i13">
+<header><span class="rank">#13</span><h2>Title row: label the right-hand cluster</h2><span class="tag ui">UI</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>The right side of the 40 pt title row is four glyphs: a gear, the folder name, a cup, a clock (<code>src/ui/titlerow.zig:100-117</code>; screenshot SID-02). The cup (Stay Awake) and the clock (History) are not self-explanatory, and the folder name looks like a button without being one clearly.</div>
+<div><h3>Proposal</h3>Show a short text label for the two least obvious controls when the window is wide (over 700 pt), and an "on" state tint for Stay Awake while it holds. Keep icons only below that width. Tooltips remain.</div>
+<div class="wide meta"><span class="tag">Effort: S, 2 to 3 hours</span><span class="tag">Risk: low. Width logic exists (<code>geometry.labelRoom</code>).</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="scroll"><div class="mt"><div class="title" style="padding-left:12px"><span style="flex:1"></span><span class="ic">&#9881;</span><span>proj</span><span class="ic">&#9749;</span><span class="ic">&#9719;</span></div></div></div></div>
+<div class="pane after"><div class="cap">After (wide window)</div><div class="scroll"><div class="mt"><div class="title" style="padding-left:12px"><span style="flex:1"></span><span class="ic">&#9881;</span><span style="color:var(--text)">proj</span><span class="chip" style="border-color:var(--accent-line);color:var(--accent)">&#9749; Awake</span><span class="chip">&#9719; History</span></div></div></div></div>
+</div>
+<ul class="diff"><li><b>Awake</b> shows its state at a glance.</li><li><b>Labels</b> drop out below 700 pt, as the folder name does today.</li></ul>
+</section>
+
+
+<section class="card" id="i14">
+<header><span class="rank">#14</span><h2>Collapsed sidebar: show agent state on the icon rail</h2><span class="tag ui">UI</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>Collapsed to the 52 pt rail (<code>look.sidebar.collapsed_width</code>, <code>src/ui/sidebar.zig:412</code> <code>narrow</code>), an agent tab is just its logo. The rail is the layout used on small screens, yet it hides which agent works, waits or is idle. The detail lines are skipped in this mode (<code>sidebar.zig:472</code>).</div>
+<div><h3>Proposal</h3>Draw the state on the rail: a 6 pt <code>sidebar.badge</code> dot (amber waiting, provider colour working with the existing spinner, none idle) and a count badge on the strip button when any agent waits. Tooltip gives name and state.</div>
+<div class="wide meta"><span class="tag">Effort: S, 3 to 4 hours</span><span class="tag">Risk: low. Reuses <code>badge</code>, <code>badge_dx</code>, <code>badge_dy</code> and the state already computed for the wide row.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="scroll"><div class="mt" style="width:52px;padding:6px;display:flex;flex-direction:column;gap:4px"><div style="height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;position:relative;color:var(--claude);font-size:14px">&#10033;</div><div style="height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;position:relative;color:var(--kiro);font-size:14px">&#9675;</div><div style="height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;position:relative;color:var(--secondary);font-size:14px">&gt;_</div></div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt" style="width:52px;padding:6px;display:flex;flex-direction:column;gap:4px"><div style="height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;position:relative;color:var(--claude);font-size:14px">&#10033;<i style="position:absolute;right:6px;top:4px;width:6px;height:6px;border-radius:50%;background:var(--warn)"></i></div><div style="height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;position:relative;color:var(--kiro);font-size:14px">&#9675;<i style="position:absolute;right:6px;top:4px;width:6px;height:6px;border-radius:50%;background:var(--claude)"></i></div><div style="height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;position:relative;color:var(--secondary);font-size:14px">&gt;_</div></div></div></div>
+</div>
+<ul class="diff"><li><b>Dot</b> uses the 6 pt badge from <code>look.sidebar</code>.</li><li><b>No extra width</b>: the rail stays 52 pt.</li><li><b>Same colours</b> as the wide rows.</li></ul>
+</section>
+
+<section class="card" id="i15">
+<header><span class="rank">#15</span><h2>Pin tabs to the top of the sidebar</h2><span class="tag feat">Feature</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>Every tab sits in one list that scrolls (<code>look.sidebar.row_h</code> 30, <code>row_gap</code> 4). Searching the source found no pinned-tab concept in <code>src/ui/sidebar.zig</code> or <code>src/model/workspace.zig</code>. A long-running agent tab for the main repo drifts down as new tabs arrive, and a stray middle-click on its close mark ends it.</div>
+<div><h3>Proposal</h3>Pin from the tab menu or <code>Cmd+Opt+P</code>. Pinned tabs form a fixed block above the groups, with a small pin glyph in place of the close mark (closing needs the menu). Pins survive restart through the existing session file.</div>
+<div class="wide meta"><span class="tag">Effort: M, 1 to 2 days</span><span class="tag">Risk: medium. Touches row ordering, drag and drop, and the persisted shape (<code>src/model/persist.zig</code>); needs a migration-safe field with a default.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="scroll"><div class="mt sb"><div class="row"><span class="mk"></span><span class="nm">notes</span></div><div class="row"><span class="mk"></span><span class="nm">api-refactor</span></div><div class="row"><span class="mk"></span><span class="nm">scratch</span></div><div class="row"><span class="mk"></span><span class="nm">logs</span></div><div class="row sel"><span class="mk"></span><span class="nm"><b>main-repo agent</b></span></div></div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt sb"><div class="grp" style="color:var(--tertiary)">PINNED</div><div class="row sel"><span class="mk"></span><span class="nm"><b>main-repo agent</b></span><span style="font-size:10px;color:var(--tertiary)">&#9906;</span></div><div style="height:1px;background:var(--border);margin:2px 8px"></div><div class="row"><span class="mk"></span><span class="nm">notes</span></div><div class="row"><span class="mk"></span><span class="nm">api-refactor</span></div><div class="row"><span class="mk"></span><span class="nm">scratch</span></div></div></div></div>
+</div>
+<ul class="diff"><li><b>Pinned block</b> never scrolls away, never reorders by accident.</li><li><b>Close mark replaced</b> by a pin glyph.</li><li><b>Hairline</b> (<code>stroke.hairline</code>) separates pins.</li></ul>
+</section>
+
+<section class="card" id="i16">
+<header><span class="rank">#16</span><h2>Sidebar keyboard control: type to find, F2 to rename, Cmd+Up and Down to move</h2><span class="tag feat">Feature</span></header>
+<div class="facts">
+<div><h3>Problem today</h3><code>keyDown</code> in <code>src/ui/sidebar.zig:303-310</code> handles only Up, Down, Return, Keypad Enter and Escape. A user with 20 tabs cannot jump by typing, rename without the mouse, or reorder with the keyboard. The focused row has no visible focus ring beyond the selected fill.</div>
+<div><h3>Proposal</h3>Typing while the sidebar has the keyboard filters rows by title and folder (a 28 pt field slides in at the top, <code>picker.search_h</code>). F2 starts the inline rename. Cmd+Up and Cmd+Down move the tab. Space folds a group. Selected row draws a 1.5 pt focus outline in the accent.</div>
+<div class="wide meta"><span class="tag">Effort: M, 1 to 2 days</span><span class="tag">Risk: low to medium. Inline rename must not collide with the existing <code>editing</code> state; the field has to release the keyboard on Escape.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="scroll"><div class="mt sb"><div class="row"><span class="mk"></span><span class="nm">notes</span></div><div class="row sel"><span class="mk"></span><span class="nm">api-refactor</span></div><div class="row"><span class="mk"></span><span class="nm">scratch</span></div><div class="row"><span class="mk"></span><span class="nm">logs</span></div></div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt sb"><div class="field" style="height:28px;margin:0 0 4px"><span class="typed">ap</span></div><div class="row sel"><span class="mk"></span><span class="nm"><mark>ap</mark>i-refactor</span><span class="kbd">F2</span></div><div class="row"><span class="mk"></span><span class="nm"><mark>ap</mark>p-logs</span></div></div></div></div>
+</div>
+<ul class="diff"><li><b>Type to filter</b> without opening the palette.</li><li><b>F2</b> renames in place.</li><li><b>Cmd+Up and Cmd+Down</b> move the tab one place.</li></ul>
+</section>
+
+<section class="card" id="i17">
+<header><span class="rank">#17</span><h2>Rich tab tooltip: path, branch, session id, running time</h2><span class="tag ui">UI</span></header>
+<div class="facts">
+<div><h3>Problem today</h3><code>tooltipFor</code> (<code>src/ui/sidebar.zig:656</code>) returns one plain <code>[]const u8</code>, drawn by the overlay tooltip (<code>look.tooltip</code>: 320 max width, 8 by 5 padding). A tab shows its title again and nothing more. The folder and the session id are only in the agent bar after selecting the tab.</div>
+<div><h3>Proposal</h3>Return a small record instead of a string: title, full folder (home as <code>~</code>), git branch, agent and model, session id (copy on click in the bar), time since start. Show after the usual dwell; keep a one-line fallback for the collapsed rail.</div>
+<div class="wide meta"><span class="tag">Effort: S to M, 5 to 8 hours</span><span class="tag">Risk: low. The overlay kit draws text only today, so the tooltip needs two or three lines of its own layout.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="scroll"><div class="mt" style="padding:10px"><div style="display:inline-block;max-width:320px;background:var(--surface);border:1px solid var(--border-focus);border-radius:7px;padding:5px 8px;font-size:12px;color:var(--text);box-shadow:0 8px 18px rgba(0,0,0,.35)">api-refactor</div></div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt" style="padding:10px"><div style="display:inline-block;max-width:320px;background:var(--surface);border:1px solid var(--border-focus);border-radius:7px;padding:5px 8px;font-size:12px;color:var(--text);box-shadow:0 8px 18px rgba(0,0,0,.35)"><b>api-refactor</b><br><span style="color:var(--secondary)">~/work/api &middot; main*</span><br><span style="color:var(--tertiary)">Claude &middot; Opus 4.5 &middot; 1h 12m</span></div></div></div></div>
+</div>
+<ul class="diff"><li><b>Title bold</b>, rest secondary and tertiary.</li><li><b>Branch</b> with a star when dirty (see item 7).</li><li><b>Up to 3 lines</b>, still 320 wide at most.</li></ul>
+</section>
+
+<section class="card" id="i18">
+<header><span class="rank">#18</span><h2>Label split panes (folder, agent, running command)</h2><span class="tag ui">UI</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>A split is only the 1 pt line (<code>look.split.gap</code>) with a 3 pt grab area. No label is drawn per pane. With two shells in different folders, or an agent beside a shell, the only way to tell them apart is reading the terminal output. <code>setPaneTitle</code> (<code>src/ui/window.zig:758</code>) already stores a title per pane.</div>
+<div><h3>Proposal</h3>Draw an 18 pt caption strip at the top of each pane when the tab has two or more panes: folder name, agent logo, or the running command. The active pane gets an accent underline (<code>stroke.emphasis</code> 1.5). Setting: Off, Splits only, Always.</div>
+<div class="wide meta"><span class="tag">Effort: S to M, 6 to 8 hours</span><span class="tag">Risk: low. Costs 18 pt of terminal height in split tabs only; hide under 320 pt tall.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="scroll"><div class="mt" style="display:flex;min-width:300px;height:92px"><div style="flex:1;display:flex;flex-direction:column"><div style="height:18px;padding:0 8px;display:flex;align-items:center;font-size:11px;color:var(--tertiary)"></div><div class="term" style="padding:4px 8px;font-size:11px">$ <span class="g">npm test</span></div></div><div style="flex:1;border-left:1px solid var(--border);display:flex;flex-direction:column"><div style="height:18px;padding:0 8px;display:flex;align-items:center;font-size:11px;color:var(--tertiary)"></div><div class="term" style="padding:4px 8px;font-size:11px">$ <span class="g">npm test</span></div></div></div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt" style="display:flex;min-width:300px;height:92px"><div style="flex:1;display:flex;flex-direction:column"><div style="height:18px;padding:0 8px;display:flex;align-items:center;font-size:11px;color:var(--tertiary)"><span style="color:var(--claude)">&#10033;</span>&nbsp;api</div><div class="term" style="padding:4px 8px;font-size:11px">$ <span class="g">npm test</span></div></div><div style="flex:1;border-left:1px solid var(--border);display:flex;flex-direction:column"><div style="height:18px;padding:0 8px;display:flex;align-items:center;font-size:11px;color:var(--tertiary)">&gt;_ web &middot; npm test</div><div class="term" style="padding:4px 8px;font-size:11px">$ <span class="g">npm test</span></div></div></div></div></div>
+</div>
+<ul class="diff"><li><b>Pane caption</b> in tertiary 11 pt.</li><li><b>Active pane</b> underlined in the accent.</li><li><b>Off by default</b> for single panes.</li></ul>
+</section>
+
+<section class="card" id="i19">
+<header><span class="rank">#19</span><h2>Show how long an agent has been idle, and clean up stale ones</h2><span class="tag feat">Feature</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>An agent reads "Idle" whether it finished a second or nine hours ago (<code>src/agent/state.zig:307</code>). State carries <code>turn_since</code> for work in progress (<code>state.zig:111</code>) but nothing for idle time. Overnight, ten agent tabs look identical and hold processes and memory.</div>
+<div><h3>Proposal</h3>Track <code>idle_since</code> and print "Idle &middot; 3h" in the state line. After a configurable time (default 2 h) dim the row to <code>alpha.dimmed</code> 0.7. A command "Close idle agents&hellip;" lists them in the existing confirm overlay with a Keep checkbox each.</div>
+<div class="wide meta"><span class="tag">Effort: S to M, 1 day</span><span class="tag">Risk: low. Closing only ever follows an explicit confirm; never auto-close.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="scroll"><div class="mt sb"><div class="arow" style=""><span class="logo">&#10033;</span><span class="t">api-refactor</span><span class="l1">Claude &middot; Opus 4.5</span><span class="l2">api &middot; Idle</span></div><div class="arow" style=""><span class="logo k">&#9675;</span><span class="t">release-notes</span><span class="l1">Kiro &middot; Auto</span><span class="l2">docs &middot; Idle</span></div></div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt sb"><div class="arow" style=""><span class="logo">&#10033;</span><span class="t">api-refactor</span><span class="l1">Claude &middot; Opus 4.5</span><span class="l2">api &middot; Idle &middot; 14m</span></div><div class="arow" style="opacity:.7"><span class="logo k">&#9675;</span><span class="t">release-notes</span><span class="l1">Kiro &middot; Auto</span><span class="l2">docs &middot; <span style="color:var(--tertiary)">Idle &middot; 9h</span></span></div></div></div></div>
+</div>
+<ul class="diff"><li><b>Idle time</b> in the state line.</li><li><b>Dimmed</b> rows are the ones to close.</li><li><b>Bulk close</b> through a checklist, never automatic.</li></ul>
+</section>
+
+<section class="card" id="i20">
+<header><span class="rank">#20</span><h2>Send a selection or a path to another agent tab</h2><span class="tag feat">Feature</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>Moving a stack trace or a file path from a shell tab into an agent tab means copy, switch tab, paste. <code>src/agent/control.zig</code> can already type into a CLI prompt (<code>:276</code>), but only for its own commands (<code>/model</code>, <code>/effort</code>), and it refuses a multi-line prompt (<code>:428</code>).</div>
+<div><h3>Proposal</h3>Terminal context menu and <code>Cmd+Shift+Return</code>: "Send selection to&hellip;" lists agent tabs by name and state. The text is pasted as bracketed paste into the prompt without sending; the agent tab flashes its row and is selected only if the user held Option. Refused when the target is Working.</div>
+<div class="wide meta"><span class="tag">Effort: M, 1 to 2 days</span><span class="tag">Risk: medium. Pasting into a prompt that holds text or a mode menu is the failure to design for; reuse the plan logic at <code>control.zig:416</code> and refuse rather than guess.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now: copy, switch, paste</div><div class="scroll"><div class="mt"><div class="term">$ pytest<br><span style="color:var(--danger)">E  KeyError: &#39;tenant_id&#39;</span><br>$ <span style="background:rgba(126,163,230,.3)">KeyError: &#39;tenant_id&#39;</span></div></div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt"><div class="pop" style="margin:8px;width:min(260px,100%)"><div class="grpt" style="font-size:11px;color:var(--tertiary);padding:4px 10px">SEND SELECTION TO</div><div class="hrow sel"><span class="logo">&#10033;</span><span class="tt">api-refactor</span><span class="age ho">Idle</span></div><div class="hrow" style="opacity:.5"><span class="logo k">&#9675;</span><span class="tt">release-notes</span><span class="age">Working</span></div></div></div></div></div>
+</div>
+<ul class="diff"><li><b>Targets</b> are agent tabs only, with their state.</li><li><b>Paste, do not send</b>: the user presses Return.</li><li><b>Disabled</b> while the agent works.</li></ul>
+</section>
+
+<section class="card" id="i21">
+<header><span class="rank">#21</span><h2>Prompt snippets in the agent bar</h2><span class="tag feat">Feature</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>Prompts used daily ("review the staged diff", "write the PR title") are retyped or pasted from elsewhere. The agent bar (<code>src/ui/agentbar.zig</code>, 28 pt high, 20 pt chips) holds launch chips and model, effort and meter controls, but no place for stored text.</div>
+<div><h3>Proposal</h3>A "Snippets" chip opens a menu built from a plain file <code>~/.config/meowterm/snippets.toml</code> (name, text, optional agent filter). Choosing one pastes into the prompt using the same safe plan as item 20. Settings gets a read-only list with an "Open file" button, so no editor UI is needed.</div>
+<div class="wide meta"><span class="tag">Effort: M, 1 to 2 days</span><span class="tag">Risk: low. File-based, no sync. Same prompt-state risk as item 20.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="scroll"><div class="mt"><div class="abar"><span class="chip med">Auto</span><span class="chip">Opus 4.5</span><span class="chip">High</span><span class="sp"></span><span class="meter">Context <span class="tr"><i style="width:34%"></i></span><b>34%</b></span></div></div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt"><div class="abar"><span class="chip med">Auto</span><span class="chip">Opus 4.5</span><span class="chip">High</span><span class="chip" style="border-color:var(--accent-line);color:var(--accent)">&#10070; Snippets &#8964;</span><span class="sp"></span><span class="meter">Context <span class="tr"><i style="width:34%"></i></span><b>34%</b></span></div><div class="pop" style="margin:0 0 8px 12px;width:240px"><div class="hrow sel"><span class="tt">Review staged diff</span></div><div class="hrow"><span class="tt">Write PR title</span></div><div class="hrow"><span class="tt">Explain this error</span></div></div></div></div></div>
+</div>
+<ul class="diff"><li><b>One chip</b>, 20 pt like the others.</li><li><b>Plain file</b> as the source of truth.</li><li><b>Per-agent filter</b> so Kiro and Claude get their own.</li></ul>
+</section>
+
+<section class="card" id="i22">
+<header><span class="rank">#22</span><h2>Settings: mark changed values and reset one row</h2><span class="tag ui">UI</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>Settings cards (<code>look.settings.row_h</code> 44, <code>src/ui/settings.zig:455</code>) show a value but not whether it differs from the default. After changing launch defaults, fonts and keys, there is no way to see what was touched or to undo a single key; the only path is editing the config file. Item 11 covers search and the Save bar, not this.</div>
+<div><h3>Proposal</h3>A 6 pt accent dot before a label when the value differs from the default, and a "Reset" text button on hover at the row end. A page footer shows "3 changed" and offers "Reset page". Reset stages the change like any other edit, so Save still applies it.</div>
+<div class="wide meta"><span class="tag">Effort: M, 1 to 2 days</span><span class="tag">Risk: low. Needs a defaults table next to <code>src/model/settings.zig</code>; keys without a clear default get no marker.</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="scroll"><div class="mt" style="padding:10px"><div class="setrow"><span>Model<small>Default for new Claude tabs</small></span><span class="chip">Opus 4.5 &#8964;</span></div></div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt" style="padding:10px"><div class="setrow"><span><i style="display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);margin-right:6px"></i>Model<small>Default for new Claude tabs &middot; default is Auto</small></span><span style="display:flex;gap:8px;align-items:center"><span style="color:var(--accent);font-size:12px">Reset</span><span class="chip">Opus 4.5 &#8964;</span></span></div></div></div></div>
+</div>
+<ul class="diff"><li><b>Dot</b> marks only the changed rows.</li><li><b>Reset</b> appears on hover and for keyboard focus.</li><li><b>Hint text</b> names the default.</li></ul>
+</section>
+
+<section class="card" id="i23">
+<header><span class="rank">#23</span><h2>Close confirmation that names what is lost</h2><span class="tag ui">UI</span></header>
+<div class="facts">
+<div><h3>Problem today</h3>Closing a busy tab asks one question drawn by the overlay kit (<code>src/ui/confirm.zig</code>, dialog 380 wide, 20 pad, 28 pt buttons). The wording is generic, so with several tabs open it is unclear which one dies and whether an agent is mid-turn. Reopen exists (<code>Cmd+Shift+T</code>, <code>keys.zig:151</code>) but is not mentioned.</div>
+<div><h3>Proposal</h3>Name the tab, the agent and its state, how long it has run, and the unsaved count. Make Keep the default button for a Working agent. Add a line "Reopen with Cmd+Shift+T" when the agent can resume. Skip the dialog for idle agents with no running command.</div>
+<div class="wide meta"><span class="tag">Effort: S, 3 to 4 hours</span><span class="tag">Risk: low. Text and one default-button rule; skipping the dialog for idle tabs needs a clear definition of "busy".</span></div>
+</div>
+<div class="compare">
+<div class="pane"><div class="cap">Now</div><div class="scroll"><div class="mt" style="padding:10px"><div class="pop" style="width:min(380px,100%);padding:20px"><div style="font-size:13px;font-weight:600;margin-bottom:6px">Close this tab?</div><div style="font-size:12px;color:var(--secondary);line-height:1.35;margin-bottom:12px">A process is still running.</div><div style="display:flex;gap:8px;justify-content:flex-end"><span class="btn">Cancel</span><span class="btn on">Close</span></div></div></div></div></div>
+<div class="pane after"><div class="cap">After</div><div class="scroll"><div class="mt" style="padding:10px"><div class="pop" style="width:min(380px,100%);padding:20px"><div style="font-size:13px;font-weight:600;margin-bottom:6px">Close "api-refactor"?</div><div style="font-size:12px;color:var(--secondary);line-height:1.35;margin-bottom:12px">Claude is working on a turn that began 4m ago. Closing stops it. You can reopen the tab with &#8984;&#8679;T and resume the session.</div><div style="display:flex;gap:8px;justify-content:flex-end"><span class="btn on">Keep working</span><span class="btn" style="background:rgba(208,108,108,.18);color:var(--danger)">Close tab</span></div></div></div></div></div>
+</div>
+<ul class="diff"><li><b>Which tab</b> and <b>what state</b> are in the title and body.</li><li><b>Safe default</b> is Keep for a working agent.</li><li><b>Reopen hint</b> shown only when it works.</li></ul>
+</section>
+
+<div class="foot">
+<p><b>Out of scope on purpose:</b> a chat view, a file explorer, boards beyond today's, a horizontal tab strip, and anything that sends data off the machine.</p>
+<p><b>Sources read:</b> <code>src/ui/look.zig</code>, <code>sidebar.zig</code>, <code>agentbar.zig</code>, <code>historyui.zig</code>, <code>settings.zig</code>, <code>titlerow.zig</code>, <code>keys.zig</code>, <code>src/agent/state.zig</code>, <code>manager.zig</code>, <code>src/app/notify.zig</code>, fix round S report, and E2E screenshots SID-02, AGB-01, HIS-01b, SET-02. The app was not launched. Line numbers refer to the working tree at the time of writing and will drift.</p>
+<p><b>Items 14 to 23:</b> sources read were <code>sidebar.zig</code>, <code>agentbar.zig</code>, <code>settings.zig</code>, <code>window.zig</code>, <code>confirm.zig</code>, <code>keys.zig</code>, <code>agent/state.zig</code> and <code>agent/control.zig</code>. Search for a pinned-tab concept (item 15) and a per-pane label (item 18) was by grep only.</p>
+<p><b>Not checked:</b> boards UI and the file viewers (not proposed against), and whether the CLIs expose cost and last-tool text in the same screen reads the poller uses (items 4 and 6 fall back gracefully if not).</p>
+</div>
+</div>
+</body>
+</html>

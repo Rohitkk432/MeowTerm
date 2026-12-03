@@ -1,4 +1,4 @@
-//! Kore's Markdown metrics (`Theme/Markdown.swift`, `MarkdownView.swift` `MarkdownBlocks.gap`, `ChatColumn.fitting`):
+//! The reference design's Markdown metrics (`Theme/Markdown.swift`, `MarkdownView.swift` `MarkdownBlocks.gap`, `ChatColumn.fitting`):
 //! heading sizes, the collapsed gap between two blocks, and the page's side margin. Pure, so the layout math is tested.
 const std = @import("std");
 const look = @import("../ui/look.zig");
@@ -66,7 +66,7 @@ pub fn sidePad(width: f64) f64 {
     return @round(std.math.clamp(raw, md.side_min, md.side_max)) + md.side_extra;
 }
 
-test "heading ladder is Kore's 26 20 15 13 11 11, body 13, code 12" {
+test "heading ladder is the reference design's 26 20 15 13 11 11, body 13, code 12" {
     try std.testing.expectEqual(@as(f64, 26), size(.h1));
     try std.testing.expectEqual(@as(f64, 20), size(.h2));
     try std.testing.expectEqual(@as(f64, 15), size(.h3));

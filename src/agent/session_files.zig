@@ -1,5 +1,5 @@
 //! Reads the state of a running Claude or Kiro CLI from what it leaves behind: the footer on the
-//! terminal screen and the session files. Ported from Kore's CLISessionReader.swift. Every function
+//! terminal screen and the session files. Ported from the reference design's CLISessionReader.swift. Every function
 //! takes the text it parses, so each one is tested with fixture strings and no CLI runs.
 //! Nothing here writes to a CLI's files.
 const std = @import("std");
@@ -395,7 +395,7 @@ pub fn claudeProjectKey(folder: []const u8, buf: []u8) ?[]const u8 {
 }
 
 /// The CLI a foreground process belongs to, from its executable name and (for `node`, `bun`, `deno`,
-/// `env`) its script path. Kore's rule (`ShellTab.swift:121-148`).
+/// `env`) its script path. The reference design's rule (`ShellTab.swift:121-148`).
 pub const Provider = enum { claude, kiro };
 
 pub fn providerOfProcess(exe: []const u8, script: ?[]const u8) ?Provider {
@@ -533,7 +533,7 @@ test "project key and process names" {
     try std.testing.expectEqual(@as(?Provider, null), providerOfProcess("/usr/bin/node", "/x/server.js"));
 }
 
-// The files a Claude turn changed (Kore `TranscriptStore.touchedFiles`), read from the session transcript the CLI keeps.
+// The files a Claude turn changed, read from the session transcript the CLI keeps.
 // Only reads text it is given; nothing here opens or writes a CLI file.
 
 pub const FileTouch = struct { path: []const u8, added: usize, removed: usize, writing: bool = false };

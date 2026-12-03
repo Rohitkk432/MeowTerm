@@ -2,16 +2,16 @@
 
 Status: feasibility spike and design. No app code exists yet.
 Date: 2026-12-01.
-Evidence: Ghostty `main` at commit `7c727a2` (shallow clone at `<scratch>/ghostty-ref`), Kore source at `<kore>`, one throwaway probe at `<scratch>/meowterm-probe`.
+Evidence: Ghostty `main` at commit `7c727a2` (shallow clone at `<scratch>/ghostty-ref`), the reference app's source, one throwaway probe at `<scratch>/meowterm-probe`.
 
 ## 1. Goal
 
-A lightweight macOS terminal workspace written in Zig. It replaces Kore, whose vertical tabs are buggy.
+A lightweight macOS terminal workspace written in Zig. It replaces an existing Swift terminal workspace (the reference app), whose vertical tabs are buggy.
 
 - Ghostty is the terminal. MeowTerm embeds libghostty and reads the same config file, themes, shell integration and OSC notifications.
 - A vertical tab sidebar on the left: reorder, rename, close, grouping, activity badge, and focus that is never lost.
 - No chat view. No Electron, no webview.
-- Kore's level of customization.
+- The reference app's level of customization.
 
 ## 2. Verdict
 
@@ -20,7 +20,7 @@ Feasible. Two conditions apply.
 1. Zig is the host language, but Ghostty is consumed as a C library (`ghostty.h` plus a static library), not as a Zig package. Section 3 explains why.
 2. The embedding API is Ghostty's internal API and is unversioned. MeowTerm must pin one Ghostty commit and upgrade on purpose.
 
-Neither condition blocks the project. Kore already does the same thing from Swift (Section 3.6), so the pattern is proven by a shipping app on this machine.
+Neither condition blocks the project. The reference app already does the same thing from Swift (Section 3.6), so the pattern is proven by a shipping app on this machine.
 
 What was verified and what was not:
 
@@ -51,7 +51,7 @@ No, for the full embedding API.
 
 - `include/ghostty.h:1-10` says: "Ghostty's internal embedder API ... The only consumer of this API is the macOS app ... tailored to the needs of the macOS app and not designed for external use ... most functions are undocumented and some are macOS-specific". It tells external embedders to use libghostty-vt instead.
 - The header has no version constant for this API. `ghostty_info()` (line 1167) returns the Ghostty build version string only.
-- Consequence: pin an exact commit, vendor the built `libghostty-internal.a` and `ghostty.h` together (Kore does this in `Vendor/GhosttyKit.xcframework`), and treat each upgrade as a task with a diff of `ghostty.h` and `macos/Sources/Ghostty/`.
+- Consequence: pin an exact commit, vendor the built `libghostty-internal.a` and `ghostty.h` together (the reference app does this in `Vendor/GhosttyKit.xcframework`), and treat each upgrade as a task with a diff of `ghostty.h` and `macos/Sources/Ghostty/`.
 
 ### 3.3 What about libghostty-vt?
 
@@ -87,7 +87,7 @@ Resize and scale:
 
 Focus:
 
-- `ghostty_surface_set_focus(surface, bool)` (`SurfaceView_AppKit.swift:458`) per surface, and `ghostty_app_set_focus` for app activation (Kore's `GhosttyRuntime.swift` does both).
+- `ghostty_surface_set_focus(surface, bool)` (`SurfaceView_AppKit.swift:458`) per surface, and `ghostty_app_set_focus` for app activation (the reference app's `GhosttyRuntime.swift` does both).
 
 Keyboard and IME:
 
@@ -101,11 +101,11 @@ Mouse:
 
 Clipboard:
 
-- The host supplies four callbacks in `ghostty_runtime_config_s` (`ghostty.h:1118-1128`): `read_clipboard_cb`, `confirm_read_clipboard_cb`, `write_clipboard_cb`, and `close_surface_cb`. Ghostty asks, the host answers later with the pasteboard text. Kore's implementation (`GhosttyRuntime.swift`) is a 40-line reference.
+- The host supplies four callbacks in `ghostty_runtime_config_s` (`ghostty.h:1118-1128`): `read_clipboard_cb`, `confirm_read_clipboard_cb`, `write_clipboard_cb`, and `close_surface_cb`. Ghostty asks, the host answers later with the pasteboard text. The reference app's implementation (`GhosttyRuntime.swift`) is a 40-line reference.
 
 Event loop:
 
-- Ghostty runs its own IO threads. It calls `wakeup_cb` from any thread. The host must schedule `ghostty_app_tick(app)` on the main thread (`embedded.zig:1730-1733`). Kore does this with `DispatchQueue.main.async`. In Zig, call `dispatch_async_f` from libSystem.
+- Ghostty runs its own IO threads. It calls `wakeup_cb` from any thread. The host must schedule `ghostty_app_tick(app)` on the main thread (`embedded.zig:1730-1733`). The reference app does this with `DispatchQueue.main.async`. In Zig, call `dispatch_async_f` from libSystem.
 
 Actions (how Ghostty tells the host what happened):
 
@@ -119,13 +119,13 @@ Config:
 
 Resources (themes, shell integration, terminfo):
 
-- Release builds read `GHOSTTY_RESOURCES_DIR` (`src/os/resourcesdir.zig:42`). Kore sets it to `/Applications/Ghostty.app/Contents/Resources/ghostty` when unset (`GhosttyRuntime.swift`, init). MeowTerm does the same by default, with a `meowterm-resources-dir` override, and bundles its own copy when it ships.
+- Release builds read `GHOSTTY_RESOURCES_DIR` (`src/os/resourcesdir.zig:42`). The reference app sets it to `/Applications/Ghostty.app/Contents/Resources/ghostty` when unset (`GhosttyRuntime.swift`, init). MeowTerm does the same by default, with a `meowterm-resources-dir` override, and bundles its own copy when it ships.
 
 ### 3.6 Existing proof on this machine
 
-Kore (Swift, `/Applications/Kore.app`, version 0.1.1) embeds libghostty already: `Vendor/GhosttyKit.xcframework/macos-arm64/{Headers/ghostty.h, libghostty-internal.a}`, with a 149-line `Sources/KoreUI/Terminal/GhosttyRuntime.swift` and a 494-line `GhosttySurfaceView.swift`. Kore is MIT and Ghostty is MIT, so those files are a usable porting guide.
+the reference app (Swift, `an installed copy`, version 0.1.1) embeds libghostty already: `Vendor/GhosttyKit.xcframework/macos-arm64/{Headers/ghostty.h, libghostty-internal.a}`, with a 149-line `GhosttyRuntime.swift` and a 494-line `GhosttySurfaceView.swift`. The reference app is MIT and Ghostty is MIT, so those files are a usable porting guide.
 
-One difference: Kore deliberately does not read the user's Ghostty config (its comment says the config is "a Kore-owned file in the temp folder"). MeowTerm will read it.
+One difference: the reference app deliberately does not read the user's Ghostty config (its comment says the config is "a file it owns in the temp folder"). MeowTerm will read it.
 
 ## 4. UI in Zig on macOS
 
@@ -194,13 +194,13 @@ meowterm/
   tests/
 ```
 
-The `model/` directory has no AppKit or Ghostty imports. It can be unit-tested with `zig test`. This is where tab order, groups and the active tab live, and is the main defence against the sidebar bugs Kore has.
+The `model/` directory has no AppKit or Ghostty imports. It can be unit-tested with `zig test`. This is where tab order, groups and the active tab live, and is the main defence against the sidebar bugs the reference app has.
 
 ### 5.3 Tabs and panes map to surfaces
 
 - Window: one `NSWindow` holds one `NSSplitView`: sidebar on the left, content on the right. A window has an ordered list of items. An item is either a tab or a group of tabs.
 - Tab: a pane tree. A leaf holds one `ghostty_surface_t` and its `NSView`. An inner node is a split (direction, ratio).
-- Each surface has a stable id (our own `u64`), passed as `userdata` so callbacks find the tab and pane. Callbacks run on a Ghostty thread or the main thread, so they copy what they need and hop to the main thread, as Kore does.
+- Each surface has a stable id (our own `u64`), passed as `userdata` so callbacks find the tab and pane. Callbacks run on a Ghostty thread or the main thread, so they copy what they need and hop to the main thread, as the reference app does.
 - Only the active tab's pane tree is attached to the window. Other tabs' views are detached but their surfaces stay alive, so shells keep running. Whether Ghostty keeps rendering a detached surface is unknown. Call `ghostty_surface_set_occlusion` (`ghostty.h:1217`) when hiding a tab. Open question Q3.
 - Activity badge: set a tab's "unread activity" flag when a surface in a non-active tab gets `RING_BELL`, `DESKTOP_NOTIFICATION`, `COMMAND_FINISHED` or `PROGRESS_REPORT`. Clear it when the tab becomes active. The model owns the flag. Notification delivery uses `UNUserNotificationCenter` when the app is in the background, with the tab id in `userInfo` so a click selects the tab.
 - Focus rule: the model has one `active_tab` and one `active_pane` per tab. `ui/focus.zig` is the only code allowed to call `makeFirstResponder`. Every selection change, rename end, drag end, window activation and tab close goes through `focus.restore()`, which makes the active pane's surface view first responder. This is the design answer to "focus never lost". The Phase 1 and 2 checks test it.
@@ -274,25 +274,25 @@ Purpose: scripts and agents can list, create, focus and label tabs, and send tex
 - `meow events` is for agents that want to react to a finished command. It uses the `COMMAND_FINISHED` action.
 - No remote access. Local socket only.
 
-## 8. Customization parity with Kore
+## 8. Customization parity with the reference app
 
-Read from Kore's `Sources/KoreUI/Settings/SettingsView.swift` (sections list at lines 9-35), `TabLooks.swift`, `TabGroups.swift`, `TabKeys.swift`, and `Appearance.swift`.
+Read from the reference app's `SettingsView.swift` (sections list at lines 9-35), `TabLooks.swift`, `TabGroups.swift`, `TabKeys.swift`, and `Appearance.swift`.
 
-| Kore setting | In Kore | MeowTerm |
+| Reference setting | In the reference app | MeowTerm |
 | --- | --- | --- |
 | Appearance: UI colors from any Ghostty theme | `Appearance.swift`, `GhosttyTheme` parser | Same, and the terminal uses the user's own Ghostty theme setting directly. Sidebar colors derived from the active theme (`sidebar-theme`) |
 | Tabs: vertical on or off, width 160 to 360 step 10 | `VerticalTabs.key`, `widthKey` | `sidebar-visible`, `sidebar-width`. No horizontal tab strip planned. Open question Q4 |
 | Tab groups: name, one of 8 colors, icon, folded flag; make by right-click or drag | `TabGroups.swift` | Same 8 colors, name, icon, fold. Drag onto a group row |
 | Tab looks: emoji and color per tab, default icon per provider | `TabLooks.swift` | Per-tab emoji and color. Default icon per command name (for example `ssh`, `nvim`) as an addition, keyed by foreground process if reliably known. Otherwise dropped |
 | Shortcuts: every menu shortcut remappable; close, reopen, next, previous, 1 to 9 | `TabKeys.swift`, Shortcuts section | `keybind` lines, same action set plus pane actions |
-| Notifications: 10 sounds, Dock bounce | `KoreSettings.sounds` | `notify-sound`, `notify-dock-bounce` |
-| Text: code font, zoom | `KoreSettings.codeFontKey`, `Zoom` | Not MeowTerm settings. Ghostty's `font-family`, `font-size` apply. Zoom via Ghostty's `increase_font_size` actions |
+| Notifications: 10 sounds, Dock bounce | The reference app's sound settings | `notify-sound`, `notify-dock-bounce` |
+| Text: code font, zoom | The reference app's code font and zoom settings | Not MeowTerm settings. Ghostty's `font-family`, `font-size` apply. Zoom via Ghostty's `increase_font_size` actions |
 | Restore Defaults | Settings footer | `meow reset` and a menu item |
 | Settings window | SwiftUI | Phase 5: a plain AppKit settings window that edits `~/.config/meowterm/config`. Until then, edit the file |
-| Chat style, agent tabs, new chat defaults, accounts, ports, usage, auto-compact | Kore agent features | Out of scope. No chat view |
-| Stay Awake, plan-limit and account items | Kore | Out of scope |
+| Chat style, agent tabs, new chat defaults, accounts, ports, usage, auto-compact | Reference-app agent features | Out of scope. No chat view |
+| Stay Awake, plan-limit and account items | Reference app | Out of scope |
 
-Kore stores settings in `UserDefaults`. MeowTerm uses text files so they can be versioned.
+The reference app stores settings in `UserDefaults`. MeowTerm uses text files so they can be versioned.
 
 ## 9. Risks and unknowns
 
@@ -301,17 +301,17 @@ Kore stores settings in `UserDefaults`. MeowTerm uses text files so they can be 
 | R1 | The embedding API is internal and changes without notice (`ghostty.h:1-10`) | An upgrade breaks the build or behaviour | Pin one commit, vendor the artifacts, script the build, diff `ghostty.h` and `macos/Sources/Ghostty` on each upgrade |
 | R2 | Defining `NSTextInputClient` in Zig: protocol conformance, by-value `NSRange` and `NSRect` encodings | No IME, or crashes on CJK input | Phase 1 spike inside the real surface view. Fallback: a small Objective-C shim file compiled by the Zig build. That breaks the "Zig only" goal for that file, so ask first |
 | R3 | The Ghostty xcframework build needs Xcode and the Metal toolchain; it was not run here | Phase 0 may take longer, or need extra tools | Phase 0 runs it once, alone |
-| R4 | Linking `libghostty-internal.a` from a Zig build (C++ dependencies, frameworks such as Metal, CoreText, IOSurface, Carbon) | Link errors | Read `macos/Ghostty.xcodeproj` link list and Kore's `Package.swift` for the framework list |
+| R4 | Linking `libghostty-internal.a` from a Zig build (C++ dependencies, frameworks such as Metal, CoreText, IOSurface, Carbon) | Link errors | Read `macos/Ghostty.xcodeproj` link list and the reference app's `Package.swift` for the framework list |
 | R5 | Ghostty's `keybind` semantic: the core handles bindings inside `ghostty_surface_key` and may swallow keys we want | Wrong key precedence | Section 6 order. Test in Phase 3 |
 | R6 | Detached surfaces: render cost and correctness when a tab is hidden | CPU use with many tabs | Use occlusion API. Measure in Phase 2 (only a check, not a tuning pass) |
 | R7 | Mid-sized app in a language without an AppKit binding library: more manual code than Swift | Slower build, more crash risk from wrong message signatures | Keep `objc_util.zig` small, test every selector in the probe style before using it, wrap by-value structs in one place |
 | R8 | Crash safety: a Zig panic inside an Objective-C callback aborts the app | Lost sessions | Persist the session every change (`persist.zig`), keep callbacks thin, never return errors across the C boundary |
-| R9 | macOS minimum version and Apple silicon only | Scope | Same as Kore: macOS 15 and arm64. Decide in Q1 |
+| R9 | macOS minimum version and Apple silicon only | Scope | Same as the reference app: macOS 15 and arm64. Decide in Q1 |
 | R10 | Signing and notarization needed for distribution and for `UNUserNotificationCenter` | Notifications do not show when unsigned | Use ad-hoc signing for local use. Revisit in Phase 5 |
 
 Open questions for Rohit:
 
-- Q1: Target macOS 15+ and Apple silicon only, like Kore?
+- Q1: Target macOS 15+ and Apple silicon only, like the reference app?
 - Q2: Should MeowTerm's `keybind` table override Ghostty's `keybind` lines, or merge with Ghostty winning? Recommendation: MeowTerm wins for MeowTerm actions only.
 - Q3: Is a detached tab allowed to stop rendering? Recommendation: yes, via occlusion.
 - Q4: Is a horizontal tab strip ever wanted? Recommendation: no.
@@ -374,6 +374,6 @@ Order matters. Each phase ends with a check that proves it. Build one thing at a
 
 - No Ghostty or MeowTerm build was run. Only the probe was built and run.
 - IME, drag-and-drop in an outline view and `NSOutlineView` from Zig were not tried.
-- Kore's keyboard shortcut list was read only for the tab actions (`TabKeys.swift`), not for the full menu.
-- Kore is a signed app in `/Applications`. Only its source tree in `<kore>` was read, not the binary.
+- The reference app's keyboard shortcut list was read only for the tab actions (`TabKeys.swift`), not for the full menu.
+- The reference app is a signed app in `/Applications`. Only its source tree was read, not the binary.
 - Config key names in Section 6 are proposals, not checked against any user data.

@@ -1,6 +1,6 @@
 //! The tab model of one window. Pure Zig, no AppKit or Ghostty. A window holds one ordered list of
 //! items, and each item is either a tab or a group that owns its tabs. A tab therefore has exactly
-//! one place, a group is always contiguous, and no repair pass exists (Kore bug B5).
+//! one place, a group is always contiguous, and no repair pass exists.
 const std = @import("std");
 const panes = @import("panes.zig");
 const boardhist = @import("boardhist.zig");
@@ -291,7 +291,7 @@ pub const Window = struct {
         return null;
     }
 
-    /// Path of the file a tab shows, or null for a terminal or board (Kore `ChatTab.file?.path`).
+    /// Path of the file a tab shows, or null for a terminal or board.
     pub fn filePathOf(self: *const Window, id: Id) ?[]const u8 {
         const t = self.tab(id) orelse return null;
         if (t.isBoard()) return null;
@@ -299,7 +299,7 @@ pub const Window = struct {
         return if (p.kind == .file) p.path else null;
     }
 
-    /// Kore `TabItem.duplicateParent`: when file tabs share a name, the nearest folder that tells this one
+    /// the reference design `TabItem.duplicateParent`: when file tabs share a name, the nearest folder that tells this one
     /// apart from the others, "phase-08" or ".../phase-08" when the folders between are shared.
     pub fn duplicateParent(self: *const Window, id: Id, buf: []u8) ?[]const u8 {
         const mine = self.filePathOf(id) orelse return null;
@@ -435,7 +435,7 @@ pub const Window = struct {
         return null;
     }
 
-    /// A preview file tab that a single click may replace (Kore: italic title, a double click keeps it).
+    /// A preview file tab that a single click may replace.
     fn previewTab(self: *const Window) ?struct { tab: Id, pane: Id } {
         for (self.items.items) |it| switch (it) {
             .tab => |t| if (previewPaneIn(&t)) |p| return .{ .tab = t.id, .pane = p },
@@ -503,7 +503,7 @@ pub const Window = struct {
         };
     }
 
-    /// Kore `Workspace.hasUnsavedFiles`: the Explorer button shows a point while this holds.
+    /// the reference design `Workspace.hasUnsavedFiles`: the Explorer button shows a point while this holds.
     pub fn hasUnsaved(self: *const Window) bool {
         for (self.items.items) |it| switch (it) {
             .tab => |t| if (tabDirty(&t)) return true,
@@ -680,7 +680,7 @@ pub const Window = struct {
         return moved;
     }
 
-    /// A grip pulled apart on a divider opened room: a slot there (Kore `openSlot`). One undo step. The new slot is returned.
+    /// A grip pulled apart on a divider opened room: a slot there. One undo step. The new slot is returned.
     pub fn openRoom(self: *Window, tab_id: Id, node: *panes.Node, forward: bool, ratio: f64) !Id {
         const t = try self.boardOf(tab_id);
         const pid = self.newId();
@@ -694,7 +694,7 @@ pub const Window = struct {
         return pid;
     }
 
-    /// A strip tab dropped on a board where `drop` says (Kore `Workspace.attach` with a drop): its panes join the
+    /// A strip tab dropped on a board where `drop` says: its panes join the
     /// section, then its active pane goes where the drop names. One undo step.
     pub fn attachTabAt(self: *Window, src_id: Id, board_id: Id, drop: panes.Drop) !void {
         const board = try self.boardOf(board_id);

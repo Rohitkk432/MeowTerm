@@ -1,4 +1,4 @@
-//! The bottom terminal panel (R3, after Kore's Terminal/TerminalPanel*.swift): a window-level strip
+//! The bottom terminal panel (R3, after the reference design's Terminal/TerminalPanel*.swift): a window-level strip
 //! under the tab content with its own shells. The model is `ws.Window.panel`; each shell is a pane
 //! whose surface lives in `Win.column`, above this view. The view draws the header (title and the
 //! buttons), the shell list at the right (from two shells on), and the sash on top.
@@ -95,7 +95,7 @@ pub fn layoutColumn(w: *Win) void {
     w.panel_view.msgSend(void, "setHidden:", .{ph == 0});
     if (ph > 0) w.panel_view.msgSend(void, "setFrame:", .{u.Rect{ .x = x0, .y = 0, .w = cw, .h = ph }});
     window.layout(w);
-    // Kore insets the terminal 16 from the sides, 6 under the header and 4 above the bottom, and gives the list
+    // the reference design insets the terminal 16 from the sides, 6 under the header and 4 above the bottom, and gives the list
     // (from two shells on) its own column. `t` is top-down in the panel; the column is bottom-up.
     const t = geometry.panelTerm(cw, ph, w.model.panel.shells.items.len);
     const term = u.Rect{ .x = x0 + t.x, .y = ph - t.y - t.h, .w = t.w, .h = t.h };
@@ -193,7 +193,7 @@ fn isRenaming(w: *const Win) bool {
     return e.uid == w.uid;
 }
 
-/// A shell whose process ended but whose panel entry is still there (Kore `shell.ended`, "Exited").
+/// A shell whose process ended but whose panel entry is still there.
 fn hasExited(w: *Win, id: ws.Id) bool {
     const s = w.surfaces.get(id) orelse return false;
     return s.handle != null and s.processExited();
@@ -206,7 +206,7 @@ fn headerOf(w: *Win, width: f64) geometry.PanelHeader {
     return geometry.panelHeader(width, draw.textWidth("Terminal", fs, .regular), draw.textWidth(w.model.shellTitle(p.active), fs, .regular), ew, isRenaming(w));
 }
 
-/// An inline rename of the active shell, in the header where the title is (Kore `TerminalNameField`); the dialog is
+/// An inline rename of the active shell, in the header where the title is; the dialog is
 /// the fallback when the header has no room for a field.
 pub fn renameActive(w: *Win) void {
     const id = w.model.panel.active;
@@ -281,7 +281,7 @@ fn renameDone(ctx: ?*anyopaque, text: ?[]const u8) void {
     window.changed(w);
 }
 
-// Context menu (Kore `terminalOptions`): Rename…, and Use Default Name while a custom name is set
+// Context menu: Rename…, and Use Default Name while a custom name is set
 
 const T_RENAME: i64 = 1;
 const T_DEFAULT: i64 = 2;
@@ -343,7 +343,7 @@ fn hitAt(w: *Win, width: f64, p: u.Point) Hot {
 
 // Drawing
 
-/// Kore `IconButton`: 28 square, `toolHover` fill under the pointer, the glyph secondary (or `tint` when hot).
+/// the reference design `IconButton`: 28 square, `toolHover` fill under the pointer, the glyph secondary (or `tint` when hot).
 fn iconButton(name: [:0]const u8, x: f64, y: f64, h: f64, is_hot: bool, hover_tint: ?theme.Color) void {
     const pal = window.palette;
     const side = z(look.panel.button);
@@ -360,7 +360,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const cur = hotOf(w);
     const hdr = z(look.panel.header_h);
     draw.fillRect(b, pal.background, 1);
-    // The sash: a hairline in the middle of its 6 point strip, the accent line under the pointer (Kore `TerminalSash`).
+    // The sash: a hairline in the middle of its 6 point strip, the accent line under the pointer.
     const sy = @floor(z(look.panel.sash_grab) / 2);
     if (cur == .sash) draw.fillRect(.{ .x = 0, .y = sy, .w = b.w, .h = 1 }, pal.accent, look.alpha.line) else draw.fillRect(.{ .x = 0, .y = sy, .w = b.w, .h = 1 }, pal.text, look.alpha.border);
     // Header: "Terminal", the title with its pencil, "Exited"; at the right plus, maximise, hide, a rule and the trash.
@@ -413,7 +413,7 @@ fn localPoint(self: u.Id, ev: u.Id) u.Point {
     return u.obj(self).msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
 }
 
-/// The wheel over the shell list scrolls it (Kore: a `ScrollView` of the rows).
+/// The wheel over the shell list scrolls it.
 fn scrollWheel(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const w = winOf(self) orelse return;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
@@ -448,7 +448,7 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const width = u.obj(self).getProperty(u.Rect, "bounds").w;
     switch (hitAt(w, width, p)) {
         .sash => {
-            // Kore: a double click on the sash gives back the automatic height.
+            // the reference design: a double click on the sash gives back the automatic height.
             if (u.obj(ev).getProperty(i64, "clickCount") >= 2) {
                 w.model.panel.height = 0;
                 w.model.panel.maximized = false;

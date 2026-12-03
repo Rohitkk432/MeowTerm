@@ -401,7 +401,7 @@ fn divDragTo(st: *DivState, ev: u.Id) void {
         return;
     }
     if (activeIsBoard(w)) {
-        // A board's divider pulls to snap points; ⌘ held drags free (Kore `GutterDrag`).
+        // A board's divider pulls to snap points; ⌘ held drags free.
         const d = st.div;
         const pair = (if (d.dir == .vertical) d.area.h else d.area.w) - look.split.gap;
         var buf: [32]f64 = undefined;
@@ -469,7 +469,7 @@ fn divMouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
 
 var grip_cursors: [2]?objc.Object = .{ null, null };
 
-/// Kore `BoardCursor`: arrows apart from a line (`arrow.left.and.line.vertical.and.arrow.right` across a vertical
+/// the reference design `BoardCursor`: arrows apart from a line (`arrow.left.and.line.vertical.and.arrow.right` across a vertical
 /// divider, its up and down twin across a horizontal one), white with a one point dark edge as the system's cursors
 /// are. The system resize cursor when the symbol is missing.
 fn gripCursor(across_columns: bool) objc.Object {
@@ -584,7 +584,7 @@ fn divDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         .vertical => .{ .x = 0, .y = (b.h - line) / 2, .w = b.w, .h = line },
     };
     const board = activeIsBoard(st.win);
-    // On a board a divider under the pointer or being dragged is accent (Kore `gutterHot`).
+    // On a board a divider under the pointer or being dragged is accent.
     const hot = st.snapped or (board and (st.dragging or st.over != 0));
     if (hot) draw.fillRect(r, palette.accent, 1) else draw.fillRect(r, palette.text, look.alpha.border_focused);
     // The grip of a tile divider: secondary on the line, accent under the pointer or while pulled.
@@ -899,7 +899,7 @@ pub fn focusFor(ns: u.Id) void {
     if (fromNs(ns)) |w| focusActive(w);
 }
 
-// Full screen (M3, after Kore's `TitleBar` hook, WorkspaceView.swift:1995-2085).
+// Full screen (M3, after the reference design's `TitleBar` hook, WorkspaceView.swift:1995-2085).
 
 extern fn NSIntersectionRect(a: u.Rect, b: u.Rect) u.Rect;
 

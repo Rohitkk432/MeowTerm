@@ -1,4 +1,4 @@
-//! The editor's find and replace (R5, after Kore's `Files/EditorFind.swift` `FindModel`): every match found
+//! The editor's find and replace (R5, after the reference design's `Files/EditorFind.swift` `FindModel`): every match found
 //! at once, the current one chosen from the caret, case, whole word and regex toggles, and the text a
 //! replacement writes. The view (`ui/fileview.zig`) draws the bar and the fills; this decides. Pure Zig over
 //! UTF-8 byte offsets; the view turns them into UTF-16 for the text view.

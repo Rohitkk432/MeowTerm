@@ -1,5 +1,5 @@
-//! Plan usage for the bar's meters (KORE-AGENT B2, B3). Claude answers a `get_usage` control request
-//! (Kore: Core/ClaudeSession.swift, Core/PlanUsage.swift) from a short-lived `claude -p` that is sent no
+//! Plan usage for the bar's meters. Claude answers a `get_usage` control request
+//! from a short-lived `claude -p` that is sent no
 //! message. This file builds the two request lines and reads the answer; the process runs in the manager.
 //! The request is experimental in the CLI: when the answer does not parse the meters show a dash.
 const std = @import("std");

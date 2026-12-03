@@ -59,14 +59,14 @@ pub const Config = struct {
     sidebar_width: f64 = 220,
     sidebar_theme: SidebarTheme = .terminal,
     tab_title: TabTitle = .terminal,
-    /// Kore marks a tab with the `terminal` symbol; numbers are an option (KORE-LOOK 3.4 row 13).
+    /// the reference design marks a tab with the `terminal` symbol; numbers are an option.
     tab_numbering: bool = false,
-    /// The icons-only sidebar (Kore keeps it in `kore.verticalTabsCollapsed`).
+    /// The icons-only sidebar.
     sidebar_collapsed: bool = false,
     new_tab_position: NewTabPosition = .after_current,
     new_tab_cwd: NewTabCwd = .inherit,
     close_confirm: CloseConfirm = .ghostty,
-    /// A name from /System/Library/Sounds, or null for `none`. Kore keeps one pair per event:
+    /// A name from /System/Library/Sounds, or null for `none`. The reference design keeps one pair per event:
     /// "A command finishes" and "A terminal sends a notification" (the bell included).
     notify_finished_sound: ?[]const u8 = null,
     notify_finished_bounce: bool = false,
@@ -90,12 +90,12 @@ pub const Config = struct {
     panel_height: f64 = 0,
     /// R3: a new window without saved state opens with its bottom panel shown.
     panel_visible: bool = false,
-    /// R7: tabs in the sidebar (true) or in a row across the top (false, Kore's own default).
+    /// R7: tabs in the sidebar (true) or in a row across the top (false, the reference design's own default).
     vertical_tabs: bool = true,
-    /// R5: files save by themselves 750 ms after the last edit (Kore `FileAutoSave`, on by default).
+    /// R5: files save by themselves 750 ms after the last edit.
     auto_save: bool = true,
     resources_dir: ?[]const u8 = null,
-    // Agents (KORE-AGENT 5.2). Strings are borrowed from the config arena.
+    // Agents. Strings are borrowed from the config arena.
     agent_launch: AgentLaunch = .buttons,
     agent_enabled_claude: bool = true,
     agent_enabled_kiro: bool = true,
@@ -115,7 +115,7 @@ pub const Config = struct {
     agent_kiro_trust_all: bool = false,
     agent_kiro_trust_workspace: bool = false,
     agent_kiro_args: []const u8 = "",
-    /// An emoji in place of the provider's logo on its agent tabs; empty keeps the logo (Kore `providerIcons`).
+    /// An emoji in place of the provider's logo on its agent tabs; empty keeps the logo.
     agent_icon_claude: []const u8 = "",
     agent_icon_kiro: []const u8 = "",
     agent_path: []const u8 = "",

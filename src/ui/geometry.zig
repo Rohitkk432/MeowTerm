@@ -1,6 +1,6 @@
 //! Sidebar arithmetic: which row a pointer is over and which part of it. All in the view's own
-//! top-down coordinates, with no stored frames (Kore bug B4). A group header is 24 high and a tab 30,
-//! with 4 between rows (KORE-LOOK 3.4 rows 3a and 4), all at the current zoom (`look.z`).
+//! top-down coordinates, with no stored frames. A group header is 24 high and a tab 30,
+//! with 4 between rows, all at the current zoom (`look.z`).
 const std = @import("std");
 
 const look = @import("look.zig");
@@ -175,7 +175,7 @@ pub fn setTitleLayout(span: f64, label: f64) void {
     label_w = label;
 }
 
-/// The row as Kore's `TabBar` lays it out (WorkspaceView.swift:384-440), left to right, 4 apart: the
+/// The row as the reference design's `TabBar` lays it out (WorkspaceView.swift:384-440), left to right, 4 apart: the
 /// strip, `+`, a spacer, Settings, the folder name, Stay Awake, History. Left edge of a title-row button in a
 /// row `width` wide.
 pub fn titleButtonX(width: f64, b: TitleButton) f64 {
@@ -327,7 +327,7 @@ test "panel height: automatic, configured, maximised, short window" {
 
 pub const PanelButton = enum { rename, new, maximize, close, delete };
 
-/// The header of the bottom panel (Kore `TerminalPanelView.header`, TerminalPanelView.swift:89-132): an HStack of
+/// The header of the bottom panel: an HStack of
 /// spacing `md` and horizontal padding `md`: the "Terminal" label, the title and the pencil (or the name field while
 /// renaming), "Exited"; then, at the right, plus, maximise, hide, a rule and the trash. Icon buttons are `button` wide.
 pub const PanelHeader = struct {
@@ -345,7 +345,7 @@ pub const PanelHeader = struct {
 };
 
 /// `label_tw`, `title_tw` (natural) and `exited_w` (0 when the shell is alive) are text widths. While `renaming` the
-/// title is the field, at most `list_w * 2` wide (Kore `TerminalNameField.frame(maxWidth: listWidth * 2)`).
+/// title is the field, at most `list_w * 2` wide.
 pub fn panelHeader(width: f64, label_tw: f64, title_tw: f64, exited_w: f64, renaming: bool) PanelHeader {
     const md = look.z(look.space.md);
     const btn = look.z(look.panel.button);
@@ -386,13 +386,13 @@ pub fn panelButtonAt(h: PanelHeader, renaming: bool, x: f64, y: f64) ?PanelButto
     return null;
 }
 
-/// The list at the right is shown from two shells on (Kore `panel.entries.count > 1`).
+/// The list at the right is shown from two shells on.
 pub fn panelListWidth(count: usize) f64 {
     return if (count > 1) look.z(look.panel.list_w) else 0;
 }
 
 /// Where the shell surface sits inside the panel view (top-down, like the view): the text is inset from the sides
-/// by `side`, from the header by `top` and from the bottom by `xs` (Kore `Layout.Terminal.side`, `top`).
+/// by `side`, from the header by `top` and from the bottom by `xs`.
 pub fn panelTerm(width: f64, height: f64, count: usize) struct { x: f64, y: f64, w: f64, h: f64 } {
     const list = panelListWidth(count);
     // The rule beside the list is one more point.
@@ -428,7 +428,7 @@ pub fn panelRowClose(row_x: f64, row_w: f64) f64 {
 /// The shell row under a point in the list at the right of the panel, or null (`count` shells; none under two).
 pub fn panelRowAt(width: f64, x: f64, y: f64, count: usize, scroll: f64) ?usize {
     if (count < 2 or x < width - look.z(look.panel.list_w)) return null;
-    // The list scrolls under the header (Kore: a `ScrollView`), so the pad above the first row scrolls away too.
+    // The list scrolls under the header, so the pad above the first row scrolls away too.
     if (y < look.z(look.panel.header_h)) return null;
     const rel = y - look.z(look.panel.header_h) - look.z(look.space.xs) + scroll;
     if (rel < 0) return null;
@@ -503,7 +503,7 @@ test "title row buttons are in order: strip, plus, cog, name, cup, clock" {
     defer setTitleLayout(0, 0);
     setTitleLayout(0, 0);
     try std.testing.expectEqual(@as(f64, 40), titleRowH());
-    // 900 wide: buttons are Kore's tab height (30), the row pads 8 at the end: the clock spans 862 to 892, the
+    // 900 wide: buttons are the reference design's tab height (30), the row pads 8 at the end: the clock spans 862 to 892, the
     // cup 828 to 858 (4 apart), the cog 794 to 824 while there is no folder name.
     try std.testing.expectEqual(@as(f64, 862), titleButtonX(900, .history));
     try std.testing.expectEqual(@as(f64, 828), titleButtonX(900, .awake));
@@ -528,7 +528,7 @@ test "title row buttons are in order: strip, plus, cog, name, cup, clock" {
     try std.testing.expectEqual(@as(f64, 824), room.right);
     // The strip may run to the plus, a spacer of 12 and the cog without a name.
     try std.testing.expectEqual(@as(f64, 794 - 12 - 30 - 4), stripRoomEnd(900));
-    // Full screen hides the traffic lights: the row starts 10 in (Kore `trafficLightsFullScreen`).
+    // Full screen hides the traffic lights: the row starts 10 in.
     setTitleLayout(0, 0);
     setFullScreen(true);
     try std.testing.expectEqual(@as(f64, 10), stripX0());

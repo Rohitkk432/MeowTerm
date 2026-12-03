@@ -1,5 +1,5 @@
 //! The overlay kit: MeowTerm's own tooltip, context menu, confirm and alert dialog, popover, modal and
-//! popup button. Everything is drawn inside the window, with the look.zig tokens and Kore's styling
+//! popup button. Everything is drawn inside the window, with the look.zig tokens and the reference design's styling
 //! (OptionsMenu.swift, Panel.swift, HistoryModal.swift): the panel fill with a hairline border, radius 12,
 //! the one floating shadow (black 35 percent, blur 18, down 8), a 0.15 s fade in, menus 280 wide with 28
 //! point rows, the dim at black 35 percent. No NSAlert, NSMenu, NSPopover or system tooltip is used.
@@ -216,7 +216,7 @@ fn fadeIn(v: objc.Object) void {
     ctx.msgSend(void, "endGrouping", .{});
 }
 
-/// Kore fades overlays out as well as in (`Motion.fade`, 0.15 s). The view is kept for the fade and
+/// the reference design fades overlays out as well as in (`Motion.fade`, 0.15 s). The view is kept for the fade and
 /// removed afterwards; its owner has already cleared `mt_ptr`, so nothing draws or reacts meanwhile.
 /// Under Reduce Motion the view goes at once.
 pub fn fadeOutRemove(v: objc.Object) void {
@@ -241,7 +241,7 @@ pub fn reduceMotion() bool {
     return u.cls("NSWorkspace").msgSend(objc.Object, "sharedWorkspace", .{}).msgSend(bool, "accessibilityDisplayShouldReduceMotion", .{});
 }
 
-/// Kore's one shadow (`Elevation.floating`): black 35 percent, blur 18, 8 down.
+/// The reference design's one shadow (`Elevation.floating`): black 35 percent, blur 18, 8 down.
 fn floatShadow(v: objc.Object) void {
     v.msgSend(void, "setWantsLayer:", .{true});
     const layer = v.getProperty(objc.Object, "layer");
@@ -311,7 +311,7 @@ fn freeInfo(c: ?*anyopaque) callconv(.c) void {
 }
 
 /// Set by the history panel: a click here must not reach the control under it after the click closed
-/// the panel, or the control would open it again (Kore leaves its clock's frame out, KORE-AGENT 3.5).
+/// the panel, or the control would open it again.
 pub var keep_closed: ?*const fn (win: u.Id, p: u.Point) bool = null;
 
 fn scrimDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
@@ -321,7 +321,7 @@ fn scrimDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
 }
 
 /// A click outside a menu or a panel without a dim closes it and goes on to what is under it, as in
-/// Kore (`OptionsMenu.handle` returns the event). A dialog or a dimmed panel swallows it.
+/// the reference design (`OptionsMenu.handle` returns the event). A dialog or a dimmed panel swallows it.
 fn scrimDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const i = scrimInfo(self) orelse return;
     if (i.dead) return;
@@ -458,9 +458,9 @@ pub const Item = struct {
     key: []const u8 = "",
     tag: i64 = 0,
     children: []const Item = &.{},
-    /// Kore `OptionItem.tint`: the title in this colour (a group's colour in "Add Tab to Group").
+    /// the reference design `OptionItem.tint`: the title in this colour (a group's colour in "Add Tab to Group").
     tint: ?@import("theme.zig").Color = null,
-    /// Kore `OptionItem.glyph`: an SF Symbol name before the title ("plus" on New Group). A string literal.
+    /// the reference design `OptionItem.glyph`: an SF Symbol name before the title ("plus" on New Group). A string literal.
     glyph: [:0]const u8 = "",
 };
 
@@ -638,7 +638,7 @@ fn menuBody(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             tx += 20;
         }
         if (it.glyph.len > 0) {
-            // Kore `OptionsMenu.swift:350`: the glyph is secondary; a danger or tinted row keeps its colour.
+            // the reference design `OptionsMenu.swift:350`: the glyph is secondary; a danger or tinted row keeps its colour.
             draw.symbolAt(it.glyph, tx + 7, cy, look.z(look.font.caption), look.weight.medium, if (!it.enabled or it.destructive or it.tint != null) color else p.secondary, 1);
             tx += 20;
         }
@@ -774,7 +774,7 @@ pub const DialogOpts = struct {
     placeholder: []const u8 = "",
     /// 0 picks 400, or 520 with a list.
     width: f64 = 0,
-    /// A check box under the body (Kore's "Apply to all"); the callback's text is "apply" when it is ticked.
+    /// A check box under the body; the callback's text is "apply" when it is ticked.
     checkbox: []const u8 = "",
 };
 
@@ -1006,7 +1006,7 @@ fn dialogDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         draw.textMid(d.check_label, lay.confirm_pad + checkBox() + look.space.md, d.check_y + checkH() / 2, inner - checkBox() - look.space.md, look.z(look.font.label), p.secondary, .regular);
     }
     if (d.field != null) {
-        // Kore `FieldWell`: the background colour, the chip radius, the accent's line while it has focus.
+        // the reference design `FieldWell`: the background colour, the chip radius, the accent's line while it has focus.
         const f = u.Rect{ .x = lay.confirm_pad, .y = d.input_y, .w = inner, .h = look.dialog.field_h };
         draw.fillRound(f, look.radius.chip, p.background, 1);
         draw.strokeRound(f, look.radius.chip, p.accent, look.alpha.line, look.stroke.hairline);
@@ -1015,7 +1015,7 @@ fn dialogDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const role = d.buttons[i].role;
         const hot = d.hover == i;
         const rect = u.Rect{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
-        // One look for every full-size button (Kore `SubtleButtonStyle`): the default is solid, the rest quiet.
+        // One look for every full-size button: the default is solid, the rest quiet.
         const kind: draw.ButtonKind = switch (role) {
             .default => .primary,
             .danger => .danger,
@@ -1103,7 +1103,7 @@ pub fn prompt(ns: objc.Object, title: []const u8, body: []const u8, initial: []c
     dialog(ns, .{ .title = title, .body = body, .input = initial, .buttons = &.{ .{ .label = "Cancel" }, .{ .label = "OK", .role = .default } } }, p, promptAdapter);
 }
 
-// Popover and modal: Kore's panel chrome around a view the caller draws
+// Popover and modal: The reference design's panel chrome around a view the caller draws
 
 pub const CloseFn = *const fn (ctx: ?*anyopaque) void;
 

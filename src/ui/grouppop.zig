@@ -1,4 +1,4 @@
-//! The group editing popover (M6, after Kore's TabGroupViews.swift `TabGroupPopup`): 250 points wide, a name
+//! The group editing popover (M6, after the reference design's TabGroupViews.swift `TabGroupPopup`): 250 points wide, a name
 //! field ("Name this group"), the eight colour dots (each with its colour's name as a tooltip), the icon row
 //! (an emoji field, 😀, Image…, None), an image link with Fetch, then New tab in group, Ungroup and Close
 //! group with its tab count. Every well, chip and row is drawn here in MeowTerm's look; only the text fields
@@ -294,7 +294,7 @@ fn fieldCommand(_: u.Id, _: u.Sel, control: u.Id, _: u.Id, sel: u.Sel) callconv(
         return true;
     }
     if (!enter) return false;
-    // Return in the link field fetches; in the others it closes (Kore `onSubmit(close)`).
+    // Return in the link field fetches; in the others it closes.
     if (control == link_field.value) onFetch() else close();
     return true;
 }
@@ -309,7 +309,7 @@ fn fieldEnded(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     redraw();
 }
 
-/// The last character typed or picked is the icon (Kore `GroupIconPicker`).
+/// The last character typed or picked is the icon.
 fn lastCharacter(s: objc.Object) objc.Object {
     const n = s.getProperty(u64, "length");
     const r = s.msgSend(u.Range, "rangeOfComposedCharacterSequenceAtIndex:", .{n - 1});
@@ -345,7 +345,7 @@ fn makeField(text: []const u8, prompt: [:0]const u8, well_rect: u.Rect) objc.Obj
     f.msgSend(void, "setFont:", .{u.cls("NSFont").msgSend(objc.Object, "systemFontOfSize:", .{look.z(look.font.body)}).value});
     f.msgSend(void, "setTextColor:", .{draw.col(p.text, 1).value});
     f.msgSend(void, "setDelegate:", .{delegate.?.value});
-    // The prompt in the tertiary colour, as Kore's (`prompt: Text(...).foregroundStyle(Theme.tertiary)`).
+    // The prompt in the tertiary colour, as the reference design's (`prompt: Text(...).foregroundStyle(Theme.tertiary)`).
     const attrs = u.cls("NSDictionary").msgSend(objc.Object, "dictionaryWithObject:forKey:", .{ draw.col(p.tertiary, 1).value, u.str("NSColor").value });
     const ph = u.cls("NSAttributedString").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithString:attributes:", .{ u.str(prompt).value, attrs.value });
     f.getProperty(objc.Object, "cell").msgSend(void, "setPlaceholderAttributedString:", .{ph.value});
@@ -392,7 +392,7 @@ pub fn show(w: *Win, gid: ws.Id, rect: u.Rect) void {
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), content.value, @as(?*anyopaque, null) });
     content.msgSend(void, "addTrackingArea:", .{area.value});
     overlay.registerTooltip(content, viewTip);
-    // The kit draws the panel (Kore's group popover is a panel under the header, TabGroupViews.swift).
+    // The kit draws the panel.
     const hh = overlay.hostFor(w.ns) orelse return;
     const anchor = overlay.rectToHost(hh, w.side, rect);
     const r = lay.popoverRect(.{ .x = anchor.x, .y = anchor.y, .w = anchor.w, .h = anchor.h }, G.w, l.h, overlay.hostBounds(hh), false);
