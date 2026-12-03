@@ -1,0 +1,32 @@
+# Build output
+.zig-cache/
+zig-cache/
+zig-out/
+zig-out-e2e/
+zig-pkg/
+*.app/
+*.dmg
+
+# Vendored Ghostty build product (about 150 MB). Rebuilt by scripts/build-ghostty.sh.
+vendor/ghostty/*.a
+.ghostty-src/
+
+# Test and E2E output, local scratch
+docs/e2e/
+docs/evidence/
+work/
+*.log
+tmp/
+
+# Machine and editor files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+.env
+.env.*
+
+# Rejected icon rounds (kept locally, not published)
+assets/icon/options/
+assets/icon/options-2/
+assets/icon/variants/

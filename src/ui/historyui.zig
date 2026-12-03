@@ -1,0 +1,1186 @@
+//! The history panel and the larger modal (KORE-AGENT 3), built on the overlay kit. The panel hangs under
+//! the title row's clock button; the modal fills the window less 12 points. Both show one list: search,
+//! agent, starred, archived (and in the modal date, sort and folder), rename in place, star, archive, open,
+//! keyboard. The modal adds checkboxes, bulk star, rename, archive and delete (two confirmations, files go to
+//! the Trash) and a detail strip. Stars, names and flags live in MeowTerm's own store (model/history.zig);
+//! the CLIs' session files are only read.
+const std = @import("std");
+const u = @import("../app/objc_util.zig");
+const objc = u.objc;
+const look = @import("look.zig");
+const draw = @import("draw.zig");
+const window = @import("window.zig");
+const overlay = @import("overlay.zig");
+const ov = @import("overlay_layout.zig");
+const hl = @import("history_layout.zig");
+const history = @import("../model/history.zig");
+const manager = @import("../agent/manager.zig");
+const control = @import("../agent/control.zig");
+const fsutil = @import("../agent/fsutil.zig");
+const geometry = @import("geometry.zig");
+const runtime = @import("../ghostty/runtime.zig");
+const theme = @import("theme.zig");
+const a11y = @import("a11y.zig");
+const Win = window.Win;
+const gpa = std.heap.c_allocator;
+
+fn z(v: f64) f64 {
+    return look.z(v);
+}
+
+var view_class: ?objc.Class = null;
+var delegate: ?objc.Object = null;
+
+const Ui = struct {
+    uid: u64,
+    modal: bool,
+    content: objc.Object,
+    search: objc.Object,
+    rename: ?objc.Object = null,
+    rename_row: ?usize = null,
+    rename_cancel: bool = false,
+    query: [200]u8 = undefined,
+    qlen: usize = 0,
+    provider: ?history.Provider = null,
+    starred_only: bool = false,
+    view: history.View = .live,
+    date: history.DateRange = .any,
+    sort: history.Sort = .updated,
+    scope_all: bool = false,
+    /// Set once the panel has switched itself to all folders because this folder had no chats.
+    widened: bool = false,
+    visible: []usize = &.{},
+    sel: history.Selection,
+    lit: ?usize = null,
+    hover: ?usize = null,
+    scroll: f64 = 0,
+    anchor: ?usize = null,
+    size: u.Size = .{ .w = 0, .h = 0 },
+    note: [160]u8 = undefined,
+    note_len: usize = 0,
+};
+
+var ui: ?*Ui = null;
+
+fn pal() theme.Palette {
+    return window.palette;
+}
+
+fn curWin() ?*Win {
+    const s = ui orelse return null;
+    return window.byUid(s.uid);
+}
+
+// Opening and closing
+
+/// The history panel is open in `w` (the title-row clock keeps its hover look then).
+pub fn isOpen(w: *Win) bool {
+    const s = ui orelse return false;
+    return s.uid == w.uid and overlay.popoverOpen(w.ns);
+}
+
+pub fn toggle(w: *Win) void {
+    if (overlay.popoverOpen(w.ns)) {
+        overlay.closePopover(w.ns);
+        return;
+    }
+    open(w, false);
+}
+
+pub fn openModal(w: *Win) void {
+    open(w, true);
+}
+
+fn ensureClasses() void {
+    if (view_class != null) return;
+    view_class = u.defineClass("NSView", "MTHistoryView", "mt_ptr", .{
+        .{ "isFlipped", flipped },
+        .{ "drawRect:", drawRect },
+        .{ "mouseDown:", mouseDown },
+        .{ "rightMouseDown:", rightMouseDown },
+        .{ "mouseMoved:", mouseMoved },
+        .{ "mouseExited:", mouseExited },
+        .{ "scrollWheel:", scrollWheel },
+        .{ "keyDown:", keyDown },
+        .{ "acceptsFirstResponder", yes },
+        .{ "acceptsFirstMouse:", yesArg },
+        .{ "isAccessibilityElement", a11y.yes },
+        .{ "accessibilityRole", a11y.roleGroup },
+        .{ "accessibilityChildren", axChildren },
+    }, null);
+    a11y.registerPress("hist:", axPress);
+    delegate = u.defineClass("NSObject", "MTHistoryDelegate", null, .{
+        .{ "controlTextDidChange:", textChanged },
+        .{ "controlTextDidEndEditing:", textEnded },
+        .{ "control:textView:doCommandBySelector:", doCommand },
+    }, null).msgSend(objc.Object, "new", .{});
+}
+
+fn flipped(_: u.Id, _: u.Sel) callconv(.c) bool {
+    return true;
+}
+
+fn yes(_: u.Id, _: u.Sel) callconv(.c) bool {
+    return true;
+}
+
+fn yesArg(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) bool {
+    return true;
+}
+
+fn makeField(frame: u.Rect, placeholder: []const u8, text: []const u8) objc.Object {
+    const f = u.cls("NSTextField").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{frame});
+    f.msgSend(void, "setStringValue:", .{u.strn(text).value});
+    f.msgSend(void, "setPlaceholderString:", .{u.strn(placeholder).value});
+    f.msgSend(void, "setFont:", .{u.cls("NSFont").msgSend(objc.Object, "systemFontOfSize:", .{z(look.font.body)}).value});
+    f.msgSend(void, "setTextColor:", .{draw.col(pal().text, 1).value});
+    f.msgSend(void, "setDrawsBackground:", .{false});
+    f.msgSend(void, "setBezeled:", .{false});
+    f.msgSend(void, "setFocusRingType:", .{@as(u64, 1)});
+    f.msgSend(void, "setDelegate:", .{delegate.?.value});
+    return f;
+}
+
+/// A click on the history button while the panel is open closes it; it must not reach the button.
+fn keepClosed(win: u.Id, loc: u.Point) bool {
+    const b = u.obj(win).getProperty(objc.Object, "contentView").getProperty(u.Rect, "bounds");
+    return geometry.titleButtonAt(b.w, loc.x, b.h - loc.y) == .history;
+}
+
+fn open(w: *Win, modal: bool) void {
+    ensureClasses();
+    overlay.keep_closed = keepClosed;
+    const h = overlay.hostFor(w.ns) orelse return;
+    // An open panel closes first: its close callback frees the state it owned.
+    overlay.closePopover(w.ns);
+    if (ui) |old| freeUi(old);
+    const s = gpa.create(Ui) catch return;
+    s.* = .{ .uid = w.uid, .modal = modal, .content = undefined, .search = undefined, .sel = history.Selection.init(gpa) };
+    const c = &runtime.settings;
+    s.sort = switch (c.history_sort) {
+        .updated => .updated,
+        .created => .created,
+        .title => .title,
+        .starred => .starred,
+    };
+    s.scope_all = c.history_scope == .all or w.model.folder == null;
+    const hb = overlay.hostBounds(h);
+    var r: ov.Rect = undefined;
+    if (modal) {
+        r = ov.modalRect(hb);
+    } else {
+        const pw = ov.historyPanelWidth(hb.w);
+        const top = geometry.titleRowH() + 4;
+        r = .{ .x = hb.w - pw - 10, .y = top, .w = pw, .h = 200 };
+    }
+    s.content = view_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = r.w, .h = r.h }});
+    s.content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(s))));
+    const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
+        .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), s.content.value, @as(?*anyopaque, null) });
+    s.content.msgSend(void, "addTrackingArea:", .{area.value});
+    s.search = makeField(.{ .x = 0, .y = 0, .w = 100, .h = 20 }, "Search chats…", "");
+    s.content.msgSend(void, "addSubview:", .{s.search.value});
+    s.size = .{ .w = r.w, .h = r.h };
+    ui = s;
+    manager.on_history = onHistory;
+    manager.refreshListing();
+    recompute(s);
+    widenIfEmpty(s);
+    r = placeRect(w, s, hb);
+    s.size = .{ .w = r.w, .h = r.h };
+    placeSearch(s);
+    if (!overlay.showPopover(w.ns, s.content, r, modal, null, closed)) return freeUi(s);
+    if (!modal) _ = w.ns.msgSend(bool, "makeFirstResponder:", .{s.search.value});
+}
+
+fn placeRect(w: *Win, s: *Ui, hb: ov.Rect) ov.Rect {
+    _ = w;
+    if (s.modal) return ov.modalRect(hb);
+    const pw = ov.historyPanelWidth(hb.w);
+    const top = geometry.titleRowH() + 4;
+    const maxh = hb.h - top - hl.panel_bottom_margin;
+    const h = hl.panelHeight(s.visible.len, maxh);
+    return .{ .x = hb.w - pw - 10, .y = top, .w = pw, .h = h };
+}
+
+fn closed(_: ?*anyopaque) void {
+    if (ui) |s| {
+        ui = null;
+        freeUi(s);
+    }
+}
+
+fn freeUi(s: *Ui) void {
+    if (ui == s) ui = null;
+    s.search.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
+    if (s.rename) |r| r.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
+    s.content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
+    gpa.free(s.visible);
+    s.sel.deinit();
+    gpa.destroy(s);
+}
+
+fn uiOf(self: u.Id) ?*Ui {
+    const p = u.obj(self).getInstanceVariable("mt_ptr").value;
+    if (p == null) return null;
+    return @ptrCast(@alignCast(p));
+}
+
+/// A folder with no chats of its own would look like lost history: show every folder once instead.
+fn widenIfEmpty(s: *Ui) void {
+    if (s.scope_all or s.widened or s.view != .live or s.qlen != 0) return;
+    if (s.visible.len != 0 or manager.sessions().len == 0) return;
+    s.widened = true;
+    s.scope_all = true;
+    recompute(s);
+}
+
+fn onHistory() void {
+    const s = ui orelse return;
+    recompute(s);
+    widenIfEmpty(s);
+    s.content.msgSend(void, "setNeedsDisplay:", .{true});
+    resizePanel(s);
+    placeSearch(s);
+}
+
+// The list
+
+fn query(s: *const Ui, w: *Win) history.Query {
+    return .{
+        .text = s.query[0..s.qlen],
+        .provider = s.provider,
+        .starred_only = s.starred_only,
+        .view = s.view,
+        .scope_folder = if (s.scope_all) null else w.model.folder,
+        .date = s.date,
+        .sort = s.sort,
+        .extra_search = runtime.settings.history_search_extra,
+        .now = fsutil.now(),
+    };
+}
+
+fn recompute(s: *Ui) void {
+    const w = window.byUid(s.uid) orelse return;
+    const sums = manager.sessions();
+    const next = history.filter(gpa, manager.storePtr(), sums, query(s, w)) catch return;
+    gpa.free(s.visible);
+    s.visible = next;
+    s.sel.prune(sums, s.visible);
+    if (s.lit) |l| if (l >= s.visible.len) {
+        s.lit = null;
+    };
+    s.scroll = std.math.clamp(s.scroll, 0, hl.maxScroll(s.visible.len, listGeom(s), hl.rowH(s.modal)));
+}
+
+fn resizePanel(s: *Ui) void {
+    if (s.modal) return;
+    const w = window.byUid(s.uid) orelse return;
+    const h = overlay.hostFor(w.ns) orelse return;
+    const r = placeRect(w, s, overlay.hostBounds(h));
+    if (r.h == s.size.h) return;
+    s.size.h = r.h;
+    const chrome = s.content.getProperty(objc.Object, "superview");
+    chrome.msgSend(void, "setFrame:", .{u.Rect{ .x = r.x, .y = r.y, .w = r.w, .h = r.h }});
+    s.content.msgSend(void, "setFrame:", .{u.Rect{ .x = 0, .y = 0, .w = r.w, .h = r.h }});
+}
+
+fn listGeom(s: *const Ui) hl.ListGeom {
+    return if (s.modal) hl.modalList(s.size.h, manager.reset_notice) else hl.panelList(s.size.h);
+}
+
+fn rowFill(list_w: f64, y: f64) u.Rect {
+    const r = hl.rowFillRect(list_w, y);
+    return .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
+}
+
+fn listW(s: *const Ui) f64 {
+    return if (s.modal) hl.modalListW(s.size.w) else s.size.w;
+}
+
+/// Kore `filters` / `searchBar`: one well, the full width of the list; the field sits between the magnifier and the buttons.
+fn wellRect(s: *const Ui) hl.Rect {
+    const y: f64 = if (s.modal) hl.modalHeaderH() + hl.gap() else hl.pad();
+    const w: f64 = if (s.modal) hl.modalWellW(s.size.w) else s.size.w - 2 * hl.pad();
+    return .{ .x = hl.pad(), .y = y, .w = w, .h = hl.searchH() };
+}
+
+fn placeSearch(s: *Ui) void {
+    // The field ends where the icon buttons begin.
+    var cs: [max_chips]Chip = undefined;
+    const n = wellChips(s, &cs);
+    const well = wellRect(s);
+    const right = if (n > 0) cs[0].r.x - look.space.md else well.x + well.w - look.space.lg;
+    const fh = z(20);
+    s.search.msgSend(void, "setFrame:", .{u.Rect{ .x = well.x + 26, .y = well.y + (well.h - fh) / 2, .w = @max(40, right - well.x - 26), .h = fh }});
+}
+
+fn selectedSummary(s: *Ui) ?history.Summary {
+    const sums = manager.sessions();
+    const i = s.lit orelse return null;
+    if (i >= s.visible.len) return null;
+    return sums[s.visible[i]];
+}
+
+// Chips: the agent filter, starred, archived, and in the modal date, sort, folder
+
+const ChipKind = enum { agent, starred, archived, deleted, scope, date, sort, expand };
+const Chip = struct { kind: ChipKind, r: u.Rect, label: [48]u8, len: usize, on: bool };
+const max_chips = 10;
+
+fn chipLabel(c: *Chip, txt: []const u8) void {
+    c.len = @min(txt.len, c.label.len);
+    @memcpy(c.label[0..c.len], txt[0..c.len]);
+}
+
+/// The icon buttons inside the search well (Kore `searchBar` and `filters`): harness filter, important, archived,
+/// and in the panel this folder and the button that opens the modal. The modal's archived button is a labelled chip.
+fn wellChips(s: *Ui, out: *[max_chips]Chip) usize {
+    const w = window.byUid(s.uid) orelse return 0;
+    const arch = history.archivedCount(manager.storePtr(), manager.sessions(), query(s, w));
+    const panel_kinds = [_]ChipKind{ .agent, .starred, .archived, .scope, .expand };
+    const modal_kinds = [_]ChipKind{ .agent, .starred, .archived };
+    const kinds: []const ChipKind = if (s.modal) &modal_kinds else &panel_kinds;
+    var widths: [5]f64 = undefined;
+    for (kinds, 0..) |k, i| {
+        var c = Chip{ .kind = k, .r = undefined, .label = undefined, .len = 0, .on = false };
+        switch (k) {
+            .agent => if (s.provider) |p| chipLabel(&c, control.providerName(p)),
+            .archived => if (s.modal) chipLabel(&c, "Archived") else if (arch > 0) {
+                const t = std.fmt.bufPrint(&c.label, "{d}", .{arch}) catch c.label[0..0];
+                c.len = t.len;
+            },
+            else => {},
+        }
+        c.on = switch (k) {
+            .starred => s.starred_only,
+            .archived => s.view == .archived,
+            .agent => s.provider != null,
+            .scope => s.scope_all != scopeDefaultAll(s, w),
+            else => false,
+        };
+        widths[i] = hl.iconBtnW(if (c.len > 0) draw.textWidth(c.label[0..c.len], z(look.font.label), .regular) else 0);
+        out[i] = c;
+    }
+    var rects: [5]hl.Rect = undefined;
+    const well = wellRect(s);
+    _ = hl.iconStrip(rects[0..kinds.len], widths[0..kinds.len], well.x + well.w - look.space.lg, well.y + well.h / 2, look.space.md);
+    for (0..kinds.len) |i| out[i].r = .{ .x = rects[i].x, .y = rects[i].y, .w = rects[i].w, .h = rects[i].h };
+    return kinds.len;
+}
+
+/// The well's icon buttons for VoiceOver and the E2E suite, named as Kore's `.help` texts (HistoryPanel.swift
+/// 172-226); the folder scope is MeowTerm's. Press runs the same action as a click.
+fn chipName(s: *const Ui, c: *const Chip) []const u8 {
+    return switch (c.kind) {
+        .agent => "Filter by harness",
+        .starred => if (s.starred_only) "Show all chats" else "Show important chats only",
+        .archived => if (s.view == .archived) "Show chats" else "Show archived chats",
+        .scope => if (s.scope_all) "Show this folder only" else "Show all folders",
+        .expand => "View details: select, archive or delete many chats",
+        else => c.label[0..c.len],
+    };
+}
+
+fn axChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    const s = uiOf(self) orelse return null;
+    var cs: [max_chips]Chip = undefined;
+    const n = wellChips(s, &cs);
+    // The chips, then the rows on screen (titles only; Press on a row is not wired).
+    var specs: [max_chips + 40]a11y.Spec = undefined;
+    var ids: [max_chips][16]u8 = undefined;
+    for (cs[0..n], 0..) |*c, i| {
+        const id = std.fmt.bufPrint(&ids[i], "hist:{d}", .{i}) catch "";
+        specs[i] = .{ .role = a11y.roles.button, .label = chipName(s, c), .rect = c.r, .selected = c.on, .ident = id };
+    }
+    var k = n;
+    const g = listGeom(s);
+    const sums = manager.sessions();
+    const store = manager.storePtr();
+    for (s.visible, 0..) |idx, i| {
+        if (k >= specs.len) break;
+        const y = hl.rowTop(i, g, s.scroll, hl.rowH(s.modal));
+        if (y + hl.rowFillH() < g.top or y > g.top + g.h) continue;
+        specs[k] = .{ .role = a11y.roles.text, .label = history.displayTitle(store, sums[idx]), .rect = rowFill(listW(s), y) };
+        k += 1;
+    }
+    return a11y.elements(u.obj(self), specs[0..k]);
+}
+
+fn axPress(rest: []const u8) void {
+    const s = ui orelse return;
+    const w = window.byUid(s.uid) orelse return;
+    const i = std.fmt.parseInt(usize, rest, 10) catch return;
+    var cs: [max_chips]Chip = undefined;
+    const n = wellChips(s, &cs);
+    if (i < n) chipClick(s, w, cs[i]);
+}
+
+/// K1: the folder scope is "on" only away from its starting value (the setting), so the panel opens with nothing filled.
+fn scopeDefaultAll(_: *const Ui, w: *Win) bool {
+    return runtime.settings.history_scope == .all or w.model.folder == null;
+}
+
+/// MeowTerm's own filters, a row of quiet text chips under the well: deleted, folder, date, sort.
+fn extraChips(s: *Ui, out: []Chip) usize {
+    var n: usize = 0;
+    var x: f64 = hl.pad();
+    const y: f64 = hl.modalHeaderH() + hl.gap() + hl.searchH() + hl.gap();
+    const kinds = [_]ChipKind{ .deleted, .scope, .date, .sort };
+    for (kinds) |k| {
+        var c = Chip{ .kind = k, .r = undefined, .label = undefined, .len = 0, .on = k == .deleted and s.view == .deleted };
+        chipLabel(&c, switch (k) {
+            .deleted => "Deleted",
+            .scope => if (s.scope_all) "All folders" else "This folder",
+            .date => switch (s.date) {
+                .any => "Any date",
+                .today => "Today",
+                .week => "7 days",
+                .month => "30 days",
+            },
+            else => switch (s.sort) {
+                .updated => "Updated",
+                .created => "Created",
+                .title => "Title",
+                .starred => "Starred first",
+            },
+        });
+        const wd = textChipW(c.label[0..c.len], null);
+        c.r = .{ .x = x, .y = y, .w = wd, .h = hl.filterH() };
+        x += wd + look.space.md;
+        out[n] = c;
+        n += 1;
+    }
+    return n;
+}
+
+/// Every chip a click can hit: the well's buttons, then (modal) the extra filters.
+fn chips(s: *Ui, out: *[max_chips]Chip) usize {
+    const n = wellChips(s, out);
+    if (!s.modal) return n;
+    return n + extraChips(s, out[n..]);
+}
+
+/// Width of Kore's `chip`: an optional symbol, `Space.xs`, the title, `Space.sm` left and right.
+fn textChipW(title: []const u8, symbol: ?[]const u8) f64 {
+    const tw = draw.textWidth(title, z(look.font.label), .regular);
+    return 2 * look.space.sm + tw + (if (symbol != null) z(look.font.label) + look.space.xs else 0);
+}
+
+// Drawing
+
+/// The widest age text ("May 30"), measured at the current zoom, so the age column never cuts.
+fn ageBoxW() f64 {
+    return draw.textWidth("May 30", z(look.font.label), .regular) + 2;
+}
+
+/// What a row keeps for its right side: the age (and in the wide modal the folder column) and the gaps.
+fn rightCols(s: *const Ui, w: f64, age_w: f64) f64 {
+    var c = age_w + hl.rowInset() + look.history.trailing;
+    if (s.modal and hl.wide(w)) c += z(look.history.folder_col) + look.space.md;
+    if (!s.modal) c = @max(c, 3 * hl.iconW() + hl.rowInset() + look.history.trailing_actions);
+    return c;
+}
+
+/// Kore `chip`: 12 pt, fill only while on, secondary text (the text colour while on, red for danger), no border.
+fn drawTextChip(r: u.Rect, title: []const u8, symbol: ?[:0]const u8, on: bool, disabled: bool, danger: bool, p: theme.Palette) void {
+    if (on) draw.fillRound(r, look.radius.chip, p.surface_hover, 1);
+    const ink = if (disabled) p.tertiary else if (danger) p.danger else if (on) p.text else p.secondary;
+    const cy = r.y + r.h / 2;
+    var x = r.x + look.space.sm;
+    if (symbol) |sym| {
+        draw.symbolAt(sym, x + z(look.font.label) / 2, cy, z(look.font.label), look.weight.regular, ink, 1);
+        x += z(look.font.label) + look.space.xs;
+    }
+    draw.textMid(title, x, cy, r.w, z(look.font.label), ink, .regular);
+}
+
+/// A panel icon button (Kore `hoverFill(on)`: a fill only while its filter is on).
+fn drawIconChip(s: *const Ui, c: Chip, p: theme.Palette) void {
+    if (c.on) draw.fillRound(c.r, look.radius.chip, p.surface_hover, 1);
+    const sym: [:0]const u8 = switch (c.kind) {
+        .agent => "line.3.horizontal.decrease",
+        .starred => if (s.starred_only) "star.fill" else "star",
+        .archived => "archivebox",
+        .scope => "folder",
+        else => "arrow.up.left.and.arrow.down.right",
+    };
+    const ink = if (c.on) p.text else p.tertiary;
+    const cy = c.r.y + c.r.h / 2;
+    draw.symbolAt(sym, c.r.x + hl.icon_btn_pad + z(hl.icon_glyph) / 2, cy, z(look.font.label), look.weight.regular, ink, 1);
+    if (c.len > 0) draw.textMid(c.label[0..c.len], c.r.x + hl.icon_btn_pad + z(hl.icon_glyph) + look.space.xs, cy, c.r.w, z(look.font.label), ink, .regular);
+}
+
+fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
+    const s = uiOf(self) orelse return;
+    const b = u.obj(self).getProperty(u.Rect, "bounds");
+    s.size = .{ .w = b.w, .h = b.h };
+    const p = pal();
+    const sums = manager.sessions();
+    const store = manager.storePtr();
+    // Header
+    if (s.modal) {
+        draw.textMid("History", hl.pad(), hl.modalHeaderCy(), z(200), z(look.font.body), p.text, .medium);
+        // Kore `header`: `xmark` in `Chrome.label`, regular, centred in the small icon-button box.
+        draw.symbolAt("xmark", b.w - hl.pad() - hl.closeBox() / 2, hl.modalHeaderCy(), z(look.font.label), look.weight.regular, p.secondary, 1);
+    }
+    // Search: the well, the magnifier, and the icon buttons (Kore `searchBar` and `filters`)
+    const well = wellRect(s);
+    draw.fillRound(.{ .x = well.x, .y = well.y, .w = well.w, .h = well.h }, look.radius.control, p.background, 1);
+    draw.symbolAt("magnifyingglass", well.x + 14, well.y + well.h / 2, z(look.font.label), look.weight.regular, p.tertiary, 1);
+    var cs: [max_chips]Chip = undefined;
+    const nw = wellChips(s, &cs);
+    for (cs[0..nw]) |c| drawIconChip(s, c, p);
+    if (s.modal) {
+        var ex: [4]Chip = undefined;
+        const ne = extraChips(s, &ex);
+        for (ex[0..ne]) |c| drawTextChip(c.r, c.label[0..c.len], null, c.on, false, false, p);
+    }
+    // Selection bar
+    const g = listGeom(s);
+    if (s.modal) drawSelectBar(s, b, sums, p);
+    if (s.modal and manager.reset_notice) draw.textMid("History data was reset", hl.pad(), g.top - 11, z(300), z(look.font.caption), p.accent, .regular);
+    // Rows
+    draw.saveState();
+    draw.clipRound(.{ .x = 0, .y = g.top, .w = listW(s), .h = g.h }, 0);
+    const rh = hl.rowFillH();
+    const pitch = hl.rowH(s.modal);
+    if (s.visible.len == 0) {
+        const msg: []const u8 = if (manager.listingBusy()) "Loading…" else if (s.view == .archived) "No archived chats" else if (s.view == .deleted) "No deleted chats" else "No chats yet";
+        draw.textMid(msg, hl.pad(), g.top + 20, listW(s), z(look.font.label), p.tertiary, .regular);
+    }
+    var wb: [16]u8 = undefined;
+    const age_w = ageBoxW();
+    for (s.visible, 0..) |idx, i| {
+        const y = hl.rowTop(i, g, s.scroll, pitch);
+        if (y + rh < g.top or y > g.top + g.h) continue;
+        const sm = sums[idx];
+        const lit = s.lit != null and s.lit.? == i or s.hover != null and s.hover.? == i;
+        const selected = s.modal and s.sel.has(sm);
+        if (lit or selected) draw.fillRound(rowFill(listW(s), y), look.radius.control, p.surface_hover, if (selected) 1 else 0.6);
+        const cy = y + rh / 2;
+        var x: f64 = hl.rowContentX();
+        if (s.modal) {
+            // Kore `row`: `checkmark.square.fill` or `square` in `Chrome.body`, the text colour on, tertiary off.
+            draw.symbolAt(if (selected) "checkmark.square.fill" else "square", x + hl.checkbox() / 2, cy, z(look.font.body), look.weight.regular, if (selected) p.text else p.tertiary, 1);
+            x += hl.checkbox() + look.space.md;
+        }
+        const logo = z(look.history.logo);
+        draw.providerMark(sm.provider == .claude, x + logo / 2, cy, logo, p.text, if (sm.provider == .claude) @import("agentbar.zig").claude_color else @import("agentbar.zig").kiro_color);
+        x += logo + look.history.logo_gap;
+        const starred = store.isStarred(sm.provider, sm.id);
+        const title_color = if (s.view != .live) p.secondary else p.text;
+        const cols = rightCols(s, b.w, age_w);
+        if (s.rename_row != null and s.rename_row.? == i) {
+            // The field sits over the title (placeRename).
+        } else draw.textMid(history.displayTitle(store, sm), x, cy, @max(0, listW(s) - x - cols - look.space.md), z(look.font.body), title_color, .regular);
+        var rx = listW(s) - hl.rowInset() - look.history.trailing;
+        const age = history.ageText(&wb, fsutil.now(), sm.updated);
+        const age_x = rx - draw.textWidth(age, z(look.font.label), .regular);
+        if (s.modal) {
+            draw.textMid(age, age_x, cy, age_w, z(look.font.label), p.secondary, .regular);
+            rx = age_x - look.space.md;
+            if (hl.wide(b.w)) {
+                const fw = z(look.history.folder_col);
+                rx -= fw;
+                draw.textMid(std.fs.path.basename(sm.folder), rx, cy, fw, z(look.font.label), p.tertiary, .regular);
+                rx -= look.space.md;
+            }
+            if (starred) draw.symbolAt("star.fill", rx - z(6), cy, z(look.font.label), look.weight.regular, p.secondary, 1);
+            if (sm.running) draw.fillDot(rx - z(22), cy, z(6), p.accent);
+        } else if (lit) {
+            const left = listW(s) - hl.rowInset() - look.history.trailing_actions - 3 * hl.iconW();
+            draw.symbolAt("pencil", left + hl.iconW() / 2, cy, z(look.font.caption), look.weight.regular, p.secondary, 1);
+            draw.symbolAt(if (starred) "star.fill" else "star", left + hl.iconW() * 1.5, cy, z(look.font.caption), look.weight.regular, if (starred) p.accent else p.secondary, 1);
+            draw.symbolAt(if (s.view == .archived) "tray.and.arrow.up" else "archivebox", left + hl.iconW() * 2.5, cy, z(look.font.caption), look.weight.regular, p.secondary, 1);
+        } else {
+            draw.textMid(age, age_x, cy, age_w, z(look.font.label), p.secondary, .regular);
+            if (starred) draw.symbolAt("star.fill", age_x - look.space.md - z(6), cy, z(look.font.caption), look.weight.regular, p.accent, 1);
+        }
+    }
+    draw.restoreState();
+    if (s.modal and hl.wide(b.w)) drawDetail(s, b, sums, p);
+}
+
+/// Kore `selectionBar`: "Select all" at the left, the count after it, the actions at the right edge (Archive or
+/// Restore, Delete; Star, Unstar and Rename are MeowTerm's). `kind` carries the button's index: 0 select all,
+/// 1 star, 2 unstar, 3 rename, 4 archive or restore, 5 delete.
+fn selectButtons(s: *Ui, out: *[6]Chip) usize {
+    const y = hl.modalHeaderH() + hl.gap() + hl.searchH() + hl.gap() + hl.filterH() + hl.gap();
+    const labels = [_][]const u8{ if (s.sel.allSelected(manager.sessions(), s.visible)) "Deselect all" else "Select all", "Star", "Unstar", "Rename…", switch (s.view) {
+        .live => "Archive",
+        .archived => "Restore",
+        .deleted => "Restore",
+    }, if (s.view == .deleted) "" else "Delete" };
+    var right = listW(s) - hl.pad();
+    var n: usize = 0;
+    var i: usize = labels.len;
+    while (i > 0) {
+        i -= 1;
+        const l = labels[i];
+        if (l.len == 0) continue;
+        var c = Chip{ .kind = @enumFromInt(i), .r = undefined, .label = undefined, .len = 0, .on = if (i == 0) s.visible.len == 0 else s.sel.count() == 0 };
+        c.len = @min(l.len, c.label.len);
+        @memcpy(c.label[0..c.len], l[0..c.len]);
+        const wd = textChipW(l, "x");
+        const x = if (i == 0) hl.pad() else right - wd;
+        c.r = .{ .x = x, .y = y, .w = wd, .h = hl.filterH() };
+        if (i != 0) right = x - look.space.md;
+        out[n] = c;
+        n += 1;
+    }
+    return n;
+}
+
+fn selectSymbol(s: *const Ui, idx: usize) [:0]const u8 {
+    return switch (idx) {
+        0 => if (s.sel.allSelected(manager.sessions(), s.visible)) "square" else "checkmark.square",
+        1 => "star",
+        2 => "star.slash",
+        3 => "pencil",
+        4 => if (s.view == .live) "archivebox" else "tray.and.arrow.up",
+        else => "trash",
+    };
+}
+
+fn drawSelectBar(s: *Ui, b: u.Rect, sums: []const history.Summary, p: theme.Palette) void {
+    _ = b;
+    var bs: [6]Chip = undefined;
+    const n = selectButtons(s, &bs);
+    var left_end: f64 = hl.pad();
+    var right_start: f64 = listW(s) - hl.pad();
+    for (bs[0..n]) |c| {
+        const idx: usize = @intFromEnum(c.kind);
+        drawTextChip(c.r, c.label[0..c.len], selectSymbol(s, idx), false, c.on, idx == 5, p);
+        if (idx == 0) left_end = c.r.x + c.r.w else right_start = @min(right_start, c.r.x);
+    }
+    var tb: [96]u8 = undefined;
+    const run = s.sel.runningCount(sums);
+    const txt = if (s.sel.count() == 0) std.fmt.bufPrint(&tb, "{d} chats", .{s.visible.len}) catch "" else if (run > 0) std.fmt.bufPrint(&tb, "{d} of {d} selected, {d} running (skipped by Archive and Delete)", .{ s.sel.count(), s.visible.len, run }) catch "" else std.fmt.bufPrint(&tb, "{d} of {d} selected", .{ s.sel.count(), s.visible.len }) catch "";
+    const x = left_end + look.space.md;
+    draw.textMid(txt, x, hl.modalHeaderH() + hl.gap() + hl.searchH() + hl.gap() + hl.filterH() + hl.gap() + hl.filterH() / 2, @max(0, right_start - look.space.md - x), z(look.font.label), p.secondary, .regular);
+}
+
+fn drawDetail(s: *Ui, b: u.Rect, sums: []const history.Summary, p: theme.Palette) void {
+    const x = b.w - hl.detail_w - hl.pad() / 2;
+    const top = hl.modalHeaderH() + hl.gap();
+    draw.fillRect(.{ .x = x - 8, .y = top, .w = look.stroke.hairline, .h = b.h - top - hl.pad() }, p.text, look.alpha.border);
+    const sm = selectedSummary(s) orelse {
+        draw.textMid("Select a chat to see its details.", x, top + 14, hl.detail_w, z(look.font.caption), p.tertiary, .regular);
+        return;
+    };
+    const store = manager.storePtr();
+    var y = top + 8;
+    draw.textWrapped(history.displayTitle(store, sm), .{ .x = x, .y = y, .w = hl.detail_w - 8, .h = 48 }, z(look.font.body), p.text, .medium);
+    y += 54;
+    var tb: [96]u8 = undefined;
+    const rows = [_][2][]const u8{
+        .{ "Agent", control.providerName(sm.provider) },
+        .{ "Folder", sm.folder },
+        .{ "Session", sm.id },
+        .{ "Created", hl.dateText(&tb, sm.created) },
+    };
+    for (rows) |r| {
+        draw.textMid(r[0], x, y + 8, 60, z(look.font.caption), p.tertiary, .regular);
+        draw.textMid(r[1], x + 64, y + 8, hl.detail_w - 72, z(look.font.caption), p.secondary, .regular);
+        y += 20;
+    }
+    var ub: [24]u8 = undefined;
+    draw.textMid("Updated", x, y + 8, 60, z(look.font.caption), p.tertiary, .regular);
+    draw.textMid(hl.dateText(&ub, sm.updated), x + 64, y + 8, hl.detail_w - 72, z(look.font.caption), p.secondary, .regular);
+    y += 30;
+    for ([_][]const u8{ "Copy resume command", "Open" }, 0..) |label, i| {
+        const r = u.Rect{ .x = x + @as(f64, @floatFromInt(i)) * 150, .y = y, .w = if (i == 0) 144 else 60, .h = 24 };
+        draw.fillRound(r, look.radius.chip, p.surface_hover, 0.6);
+        draw.strokeRound(r, look.radius.chip, p.text, look.alpha.border, look.stroke.hairline);
+        draw.textMid(label, r.x + look.history.chip_pad, r.y + r.h / 2, r.w, z(look.font.caption), p.text, .regular);
+    }
+    _ = sums;
+}
+
+// Mouse
+
+fn pointOf(self: u.Id, ev: u.Id) u.Point {
+    return u.obj(self).msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
+}
+
+fn rowAtPoint(s: *Ui, p: u.Point) ?usize {
+    if (p.x >= listW(s)) return null;
+    return hl.rowAt(p.y, listGeom(s), s.scroll, hl.rowH(s.modal), look.space.xxs, s.visible.len);
+}
+
+fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const s = uiOf(self) orelse return;
+    const r = rowAtPoint(s, pointOf(self, ev));
+    if (r != s.hover) {
+        s.hover = r;
+        u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+    }
+}
+
+fn mouseExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    const s = uiOf(self) orelse return;
+    s.hover = null;
+    u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+}
+
+fn scrollWheel(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const s = uiOf(self) orelse return;
+    s.scroll = std.math.clamp(s.scroll - u.obj(ev).getProperty(f64, "scrollingDeltaY"), 0, hl.maxScroll(s.visible.len, listGeom(s), hl.rowH(s.modal)));
+    u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+}
+
+fn inRect(r: u.Rect, p: u.Point) bool {
+    return p.x >= r.x and p.x < r.x + r.w and p.y >= r.y and p.y < r.y + r.h;
+}
+
+fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const s = uiOf(self) orelse return;
+    const w = window.byUid(s.uid) orelse return;
+    const p = pointOf(self, ev);
+    const clicks = u.obj(ev).getProperty(i64, "clickCount");
+    if (s.rename != null) endRename(s, true);
+    // Modal header
+    if (s.modal and p.y < hl.modalHeaderH()) {
+        if (p.x > s.size.w - hl.pad() - hl.closeBox()) overlay.closePopover(w.ns);
+        return;
+    }
+    var cs: [max_chips]Chip = undefined;
+    const nc = chips(s, &cs);
+    for (cs[0..nc]) |c| if (inRect(c.r, p)) return chipClick(s, w, c);
+    if (s.modal) {
+        var bs: [6]Chip = undefined;
+        const nb = selectButtons(s, &bs);
+        for (bs[0..nb]) |c| if (inRect(c.r, p)) return selectClick(s, w, @intFromEnum(c.kind));
+        if (hl.wide(s.size.w)) if (detailClick(s, w, p)) return;
+    }
+    const row = rowAtPoint(s, p) orelse return;
+    const sums = manager.sessions();
+    const sm = sums[s.visible[row]];
+    if (s.modal) {
+        const shift = u.obj(ev).getProperty(u64, "modifierFlags") & (1 << 17) != 0;
+        s.lit = row;
+        if (shift and s.anchor != null) {
+            s.sel.range(sums, s.visible, s.anchor.?, row) catch {};
+        } else {
+            s.sel.toggle(sm) catch {};
+            s.anchor = row;
+        }
+        if (clicks >= 2) {
+            overlay.closePopover(w.ns);
+            return openRow(w, sm);
+        }
+        return u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+    }
+    switch (hl.actionAt(p.x, s.size.w)) {
+        .rename => if (s.hover != null) return beginRename(s, row),
+        .star => {
+            if (s.hover != null) {
+                manager.toggleStar(sm);
+                return refresh(s);
+            }
+        },
+        .archive => if (s.hover != null) {
+            _ = manager.setArchived(sm, s.view != .archived);
+            return refresh(s);
+        },
+        .none => {},
+    }
+    overlay.closePopover(w.ns);
+    openRow(w, sm);
+}
+
+fn openRow(w: *Win, sm: history.Summary) void {
+    if (manager.storePtr().get(sm.provider, sm.id)) |m| if (m.archived) {
+        _ = manager.setArchived(sm, false);
+    };
+    manager.openSession(w, sm);
+}
+
+fn refresh(s: *Ui) void {
+    // Kore: "Search archived…" while the archive is shown (`HistoryModal.swift:102`).
+    s.search.msgSend(void, "setPlaceholderString:", .{u.strn(if (s.view == .archived) "Search archived…" else "Search chats…").value});
+    recompute(s);
+    resizePanel(s);
+    placeSearch(s);
+    s.content.msgSend(void, "setNeedsDisplay:", .{true});
+}
+
+const T_AGENT: i64 = 100;
+const T_DATE: i64 = 200;
+const T_SORT: i64 = 300;
+const T_ROW: i64 = 400;
+
+fn chipClick(s: *Ui, w: *Win, c: Chip) void {
+    switch (c.kind) {
+        .starred => {
+            s.starred_only = !s.starred_only;
+            refresh(s);
+        },
+        .archived => {
+            s.view = if (s.view == .archived) .live else .archived;
+            refresh(s);
+        },
+        .deleted => {
+            s.view = if (s.view == .deleted) .live else .deleted;
+            refresh(s);
+        },
+        .scope => {
+            s.scope_all = !s.scope_all;
+            if (w.model.folder == null) s.scope_all = true;
+            refresh(s);
+        },
+        .expand => {
+            overlay.closePopover(w.ns);
+            openModal(w);
+        },
+        .agent => {
+            const items = [_]overlay.Item{
+                .{ .title = "All agents", .tag = T_AGENT, .checked = s.provider == null },
+                .{ .title = "Claude", .tag = T_AGENT + 1, .checked = s.provider == .claude },
+                .{ .title = "Kiro", .tag = T_AGENT + 2, .checked = s.provider == .kiro },
+            };
+            overlay.showMenu(w.ns, s.content, .{ .x = c.r.x, .y = c.r.y + c.r.h + 2 }, &items, null, menuPicked);
+        },
+        .date => {
+            const items = [_]overlay.Item{
+                .{ .title = "Any date", .tag = T_DATE, .checked = s.date == .any },
+                .{ .title = "Today", .tag = T_DATE + 1, .checked = s.date == .today },
+                .{ .title = "7 days", .tag = T_DATE + 2, .checked = s.date == .week },
+                .{ .title = "30 days", .tag = T_DATE + 3, .checked = s.date == .month },
+            };
+            overlay.showMenu(w.ns, s.content, .{ .x = c.r.x, .y = c.r.y + c.r.h + 2 }, &items, null, menuPicked);
+        },
+        .sort => {
+            const items = [_]overlay.Item{
+                .{ .title = "Last updated", .tag = T_SORT, .checked = s.sort == .updated },
+                .{ .title = "Created", .tag = T_SORT + 1, .checked = s.sort == .created },
+                .{ .title = "Title", .tag = T_SORT + 2, .checked = s.sort == .title },
+                .{ .title = "Starred first", .tag = T_SORT + 3, .checked = s.sort == .starred },
+            };
+            overlay.showMenu(w.ns, s.content, .{ .x = c.r.x, .y = c.r.y + c.r.h + 2 }, &items, null, menuPicked);
+        },
+    }
+}
+
+fn menuPicked(_: ?*anyopaque, tag: i64) void {
+    const s = ui orelse return;
+    const w = window.byUid(s.uid) orelse return;
+    if (tag >= T_ROW) return rowMenuPicked(s, w, tag - T_ROW);
+    if (tag >= T_SORT) {
+        s.sort = @enumFromInt(@as(u2, @intCast(tag - T_SORT)));
+    } else if (tag >= T_DATE) {
+        s.date = @enumFromInt(@as(u2, @intCast(tag - T_DATE)));
+    } else s.provider = if (tag == T_AGENT) null else if (tag == T_AGENT + 1) .claude else .kiro;
+    refresh(s);
+    // The menu took the keyboard; give it back to the panel.
+    _ = w.ns.msgSend(bool, "makeFirstResponder:", .{(if (s.modal) s.content else s.search).value});
+}
+
+fn rightMouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const s = uiOf(self) orelse return;
+    const w = window.byUid(s.uid) orelse return;
+    const p = pointOf(self, ev);
+    const row = rowAtPoint(s, p) orelse return;
+    s.lit = row;
+    const sm = manager.sessions()[s.visible[row]];
+    const starred = manager.storePtr().isStarred(sm.provider, sm.id);
+    const items = [_]overlay.Item{
+        .{ .title = "Open", .tag = T_ROW },
+        .{ .title = "Rename…", .tag = T_ROW + 1 },
+        .{ .title = if (starred) "Unmark important" else "Mark important", .tag = T_ROW + 2 },
+        .{ .title = if (s.view == .archived) "Unarchive" else "Archive", .tag = T_ROW + 3 },
+    };
+    overlay.showMenu(w.ns, s.content, p, &items, null, menuPicked);
+}
+
+fn rowMenuPicked(s: *Ui, w: *Win, k: i64) void {
+    const row = s.lit orelse return;
+    if (row >= s.visible.len) return;
+    const sm = manager.sessions()[s.visible[row]];
+    switch (k) {
+        0 => {
+            overlay.closePopover(w.ns);
+            openRow(w, sm);
+        },
+        1 => beginRename(s, row),
+        2 => {
+            manager.toggleStar(sm);
+            refresh(s);
+        },
+        3 => {
+            _ = manager.setArchived(sm, s.view != .archived);
+            refresh(s);
+        },
+        else => {},
+    }
+}
+
+// Rename in place
+
+fn beginRename(s: *Ui, row: usize) void {
+    const w = window.byUid(s.uid) orelse return;
+    if (row >= s.visible.len) return;
+    const sm = manager.sessions()[s.visible[row]];
+    if (s.rename) |old| old.msgSend(void, "removeFromSuperview", .{});
+    const g = listGeom(s);
+    const y = hl.rowTop(row, g, s.scroll, hl.rowH(s.modal));
+    const x: f64 = hl.titleX(s.modal) - 3;
+    const f = makeField(.{ .x = x, .y = y + 4, .w = listW(s) - x - 90, .h = hl.rowFillH() - 8 }, "Name", history.displayTitle(manager.storePtr(), sm));
+    f.msgSend(void, "setDrawsBackground:", .{true});
+    f.msgSend(void, "setBackgroundColor:", .{draw.col(pal().background, 1).value});
+    s.content.msgSend(void, "addSubview:", .{f.value});
+    s.rename = f;
+    s.rename_row = row;
+    s.rename_cancel = false;
+    _ = w.ns.msgSend(bool, "makeFirstResponder:", .{f.value});
+    w.ns.getProperty(objc.Object, "firstResponder").msgSend(void, "selectAll:", .{@as(?*anyopaque, null)});
+    s.content.msgSend(void, "setNeedsDisplay:", .{true});
+}
+
+/// Return saves, Escape cancels, losing focus saves; only the first of these counts.
+fn endRename(s: *Ui, commit: bool) void {
+    const f = s.rename orelse return;
+    const row = s.rename_row orelse return;
+    s.rename = null;
+    s.rename_row = null;
+    const text = u.utf8(f.msgSend(objc.Object, "stringValue", .{}));
+    var buf: [history.max_title + 1]u8 = undefined;
+    const n = @min(text.len, buf.len);
+    @memcpy(buf[0..n], text[0..n]);
+    f.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
+    f.msgSend(void, "removeFromSuperview", .{});
+    if (commit and row < s.visible.len) manager.rename(manager.sessions()[s.visible[row]], buf[0..n]);
+    if (window.byUid(s.uid)) |w| _ = w.ns.msgSend(bool, "makeFirstResponder:", .{(if (s.modal) s.content else s.search).value});
+    refresh(s);
+}
+
+// Text field events: the search field and the rename field
+
+fn textChanged(_: u.Id, _: u.Sel, note: u.Id) callconv(.c) void {
+    const s = ui orelse return;
+    const obj = u.obj(note).getProperty(u.Id, "object");
+    if (obj != s.search.value) return;
+    const t = u.utf8(s.search.msgSend(objc.Object, "stringValue", .{}));
+    const n = @min(t.len, s.query.len);
+    @memcpy(s.query[0..n], t[0..n]);
+    s.qlen = n;
+    s.lit = null;
+    s.scroll = 0;
+    refresh(s);
+}
+
+fn textEnded(_: u.Id, _: u.Sel, note: u.Id) callconv(.c) void {
+    const s = ui orelse return;
+    const obj = u.obj(note).getProperty(u.Id, "object");
+    if (s.rename != null and obj == s.rename.?.value) endRename(s, !s.rename_cancel);
+}
+
+fn doCommand(_: u.Id, _: u.Sel, control_: u.Id, _: u.Id, sel: u.Sel) callconv(.c) bool {
+    const s = ui orelse return false;
+    const w = window.byUid(s.uid) orelse return false;
+    const name = std.mem.span(u.objc.c.sel_getName(sel));
+    const is_rename = s.rename != null and control_ == s.rename.?.value;
+    if (std.mem.eql(u8, name, "cancelOperation:")) {
+        if (is_rename) {
+            s.rename_cancel = true;
+            endRename(s, false);
+        } else overlay.closePopover(w.ns);
+        return true;
+    }
+    if (is_rename) {
+        if (std.mem.eql(u8, name, "insertNewline:")) {
+            endRename(s, true);
+            return true;
+        }
+        return false;
+    }
+    if (std.mem.eql(u8, name, "moveDown:")) return moveLit(s, 1);
+    if (std.mem.eql(u8, name, "moveUp:")) return moveLit(s, -1);
+    if (std.mem.eql(u8, name, "insertNewline:")) {
+        openLit(s, w);
+        return true;
+    }
+    return false;
+}
+
+/// Down and Up move the lit row and stop at the ends; the first row is already lit until either moves.
+fn moveLit(s: *Ui, d: i32) bool {
+    if (s.visible.len == 0) return true;
+    const cur: i64 = if (s.lit) |l| @intCast(l) else if (d > 0) -1 else @as(i64, @intCast(s.visible.len));
+    const next = std.math.clamp(cur + d, 0, @as(i64, @intCast(s.visible.len)) - 1);
+    s.lit = @intCast(next);
+    s.scroll = hl.scrollTo(s.lit.?, listGeom(s), s.scroll, hl.rowH(s.modal));
+    s.content.msgSend(void, "setNeedsDisplay:", .{true});
+    return true;
+}
+
+fn openLit(s: *Ui, w: *Win) void {
+    const i = s.lit orelse (if (s.visible.len > 0) @as(usize, 0) else return);
+    const sm = manager.sessions()[s.visible[i]];
+    overlay.closePopover(w.ns);
+    openRow(w, sm);
+}
+
+fn keyDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const s = uiOf(self) orelse return;
+    const w = window.byUid(s.uid) orelse return;
+    const code = u.obj(ev).getProperty(u16, "keyCode");
+    const flags = u.obj(ev).getProperty(u64, "modifierFlags");
+    const cmd = flags & (1 << 20) != 0;
+    switch (code) {
+        53 => overlay.closePopover(w.ns),
+        125 => _ = moveLit(s, 1),
+        126 => _ = moveLit(s, -1),
+        36, 76 => openLit(s, w),
+        49 => if (s.modal) if (s.lit) |l| {
+            s.sel.toggle(manager.sessions()[s.visible[l]]) catch {};
+            s.anchor = l;
+            s.content.msgSend(void, "setNeedsDisplay:", .{true});
+        },
+        51, 117 => if (s.modal and s.sel.count() > 0) askDelete(s, w),
+        0 => if (cmd and s.modal) {
+            s.sel.selectAll(manager.sessions(), s.visible) catch {};
+            s.content.msgSend(void, "setNeedsDisplay:", .{true});
+        } else typeToSearch(s, w, ev),
+        3 => if (cmd) {
+            _ = w.ns.msgSend(bool, "makeFirstResponder:", .{s.search.value});
+        } else typeToSearch(s, w, ev),
+        else => typeToSearch(s, w, ev),
+    }
+}
+
+/// A letter typed while the list has the keyboard goes to the search field.
+fn typeToSearch(s: *Ui, w: *Win, ev: u.Id) void {
+    const chars = u.obj(ev).msgSend(u.Id, "characters", .{});
+    if (chars == null) return;
+    _ = w.ns.msgSend(bool, "makeFirstResponder:", .{s.search.value});
+    const cur = u.utf8(s.search.msgSend(objc.Object, "stringValue", .{}));
+    var buf: [256]u8 = undefined;
+    const add = u.utf8(u.obj(chars));
+    if (add.len == 0 or add[0] < 0x20) return;
+    const text = std.fmt.bufPrint(&buf, "{s}{s}", .{ cur, add }) catch return;
+    s.search.msgSend(void, "setStringValue:", .{u.strn(text).value});
+    const n = @min(text.len, s.query.len);
+    @memcpy(s.query[0..n], text[0..n]);
+    s.qlen = n;
+    refresh(s);
+}
+
+// The modal's selection bar and delete flow
+
+fn selectClick(s: *Ui, w: *Win, which: usize) void {
+    const sums = manager.sessions();
+    const need = which != 0;
+    if (need and s.sel.count() == 0) return;
+    switch (which) {
+        0 => {
+            if (s.sel.allSelected(sums, s.visible)) s.sel.deselectVisible(sums, s.visible) else s.sel.selectAll(sums, s.visible) catch {};
+        },
+        1 => _ = manager.bulk(&s.sel, .star),
+        2 => _ = manager.bulk(&s.sel, .unstar),
+        3 => {
+            var title: [48]u8 = undefined;
+            const t = std.fmt.bufPrint(&title, "Rename {d} chats", .{s.sel.count()}) catch "Rename chats";
+            return overlay.prompt(w.ns, t, "Use {title} for the old name and {n} for the number, or type a prefix.", "{title}", null, renameDone);
+        },
+        4 => {
+            const r = manager.bulk(&s.sel, if (s.view == .live) .archive else if (s.view == .archived) .restore else .undelete);
+            setNote(s, r);
+            s.sel.clear();
+        },
+        5 => return askDelete(s, w),
+        else => {},
+    }
+    refresh(s);
+}
+
+fn setNote(s: *Ui, r: history.BulkResult) void {
+    s.note_len = 0;
+    if (r.skipped_running > 0) {
+        const t = std.fmt.bufPrint(&s.note, "{d} running chats were skipped.", .{r.skipped_running}) catch "";
+        s.note_len = t.len;
+    }
+}
+
+fn renameDone(_: ?*anyopaque, text: ?[]const u8) void {
+    const s = ui orelse return;
+    const pattern = text orelse return;
+    if (std.mem.trim(u8, pattern, " ").len == 0) return;
+    _ = manager.bulkRename(&s.sel, s.visible, pattern);
+    s.sel.clear();
+    refresh(s);
+}
+
+fn askDelete(s: *Ui, w: *Win) void {
+    if (s.sel.count() == 0) return;
+    var tb: [64]u8 = undefined;
+    const n = s.sel.count();
+    const title = std.fmt.bufPrint(&tb, "Delete {d} {s} from History?", .{ n, if (n == 1) "chat" else "chats" }) catch "Delete from History?";
+    overlay.dialog(w.ns, .{
+        .title = title,
+        .body = "Only MeowTerm's entries are removed. The agents' own session files are not touched, so the chats can still be resumed from the CLI. A deleted chat can be restored from the Deleted filter.",
+        .buttons = &.{ .{ .label = "Cancel" }, .{ .label = "Also delete agent files…" }, .{ .label = "Delete entries", .role = .danger } },
+    }, null, deleteStep1);
+}
+
+fn deleteStep1(_: ?*anyopaque, button: usize, _: []const u8) void {
+    const s = ui orelse return;
+    const w = window.byUid(s.uid) orelse return;
+    if (button == 2) return finishDelete(s, false);
+    if (button != 1) return;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const found = manager.agentFilesOf(a, &s.sel);
+    const home = fsutil.home();
+    var shown: std.ArrayList([]const u8) = .empty;
+    for (found) |p| shown.append(a, if (std.mem.startsWith(u8, p, home)) (std.fmt.allocPrint(a, "~{s}", .{p[home.len..]}) catch p) else p) catch {};
+    var bb: [160]u8 = undefined;
+    const body = if (found.len == 0) "No session files were found on disk for the selected chats." else std.fmt.bufPrint(&bb, "These {d} {s} to the Trash. The chats can no longer be resumed from the CLI.", .{ found.len, if (found.len == 1) "item moves" else "items move" }) catch "";
+    var buttons: [3]overlay.Button = .{ .{ .label = "Cancel" }, .{ .label = "Delete entries only" }, .{ .label = "Move files to Trash and delete", .role = .danger } };
+    overlay.dialog(w.ns, .{
+        .title = "Delete the agents' own files too?",
+        .body = body,
+        .list = shown.items,
+        .buttons = if (found.len == 0) buttons[0..2] else buttons[0..3],
+    }, null, deleteStep2);
+}
+
+fn deleteStep2(_: ?*anyopaque, button: usize, _: []const u8) void {
+    const s = ui orelse return;
+    if (button == 1) return finishDelete(s, false);
+    if (button == 2) finishDelete(s, true);
+}
+
+fn finishDelete(s: *Ui, with_files: bool) void {
+    if (with_files) {
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        _ = manager.trashFiles(manager.agentFilesOf(arena.allocator(), &s.sel));
+    }
+    const r = manager.bulk(&s.sel, .delete);
+    setNote(s, r);
+    s.sel.clear();
+    refresh(s);
+}
+
+/// Copy resume command / Open in the detail strip.
+fn detailClick(s: *Ui, w: *Win, p: u.Point) bool {
+    const sm = selectedSummary(s) orelse return false;
+    const x = s.size.w - hl.detail_w - hl.pad() / 2;
+    const y = hl.modalHeaderH() + hl.gap() + 8 + 54 + 5 * 20 + 30;
+    if (p.y < y or p.y > y + 24) return false;
+    if (p.x >= x and p.x < x + 144) {
+        const text = control.copyResume(gpa, sm.provider, sm.folder, sm.id) catch return true;
+        defer gpa.free(text);
+        manager.copyText(text);
+        return true;
+    }
+    if (p.x >= x + 150 and p.x < x + 210) {
+        overlay.closePopover(w.ns);
+        openRow(w, sm);
+        return true;
+    }
+    return false;
+}

@@ -1,0 +1,733 @@
+//! Every UI constant in one place: sizes, paddings, radii, font sizes, stroke widths, alphas and
+//! durations. A look spec (docs/reference/KORE-LOOK.md) is applied by editing this file. The values follow Kore's
+//! Metrics.swift (Radius, Space, Stroke), Typography.swift (Chrome) and Settings.swift (Size.Settings).
+//! Colours are not here: they come from the terminal theme (ui/theme.zig).
+//! Sizes that scale with the whole-UI zoom (R4) are read through `z()`; the stored values are the
+//! 100 percent values of Kore's Metrics.swift.
+
+/// Whole-UI zoom of the display the key window is on (R4). 1 is 100 percent. Set by `ui/zoom.zig`.
+pub var scale: f64 = 1;
+
+/// A size at the current zoom.
+pub fn z(v: f64) f64 {
+    return v * scale;
+}
+
+/// Kore `Radius`.
+pub const radius = struct {
+    pub const chip: f64 = 7;
+    pub const control: f64 = 8;
+    pub const panel: f64 = 12;
+    pub const card: f64 = 14;
+    /// Kore `Radius.glyph`: a check box.
+    pub const glyph: f64 = 3;
+};
+
+/// Kore `Size.Segment`: the Preview / Source switch of the path row.
+pub const segment = struct {
+    pub const height: f64 = 22;
+    pub const padding: f64 = 8;
+};
+
+/// Kore `Space`.
+pub const space = struct {
+    pub const xxs: f64 = 2;
+    pub const xs: f64 = 4;
+    pub const sm: f64 = 6;
+    pub const md: f64 = 8;
+    pub const lg: f64 = 10;
+    pub const xl: f64 = 12;
+    /// Kore `Space.xxl`.
+    pub const xxl: f64 = 14;
+    pub const xxxl: f64 = 16;
+};
+
+/// Kore `Stroke`.
+pub const stroke = struct {
+    pub const hairline: f64 = 1;
+    pub const emphasis: f64 = 1.5;
+    /// Kore `Stroke.quote`.
+    pub const quote: f64 = 2;
+    /// Kore `Stroke.cornerMark`.
+    pub const corner_mark: f64 = 1.5;
+    /// The sidebar's drop outline (Kore draws it 1.5 wide, dashed).
+    pub const outline: f64 = 1.5;
+    /// Dash pattern of the group drop outline (Shared/Theme/Board.swift:33 `slotDash`).
+    pub const dash_on: f64 = 4;
+    pub const dash_off: f64 = 3;
+};
+
+/// Kore `Chrome` font sizes, in points.
+pub const font = struct {
+    /// Kore `Chrome.display`, the Welcome title.
+    pub const display: f64 = 30;
+    pub const body: f64 = 13;
+    pub const label: f64 = 12;
+    pub const caption: f64 = 11;
+    /// SwiftUI `title2` on macOS, the settings page title.
+    pub const title2: f64 = 17;
+    /// Kore `Chrome.glyphClose`: the `xmark` symbol, 9 bold.
+    pub const glyph_close: f64 = 9;
+    /// The emoji mark of a tab and of a group (`Settings.swift:31`, `WorkspaceView.swift:1807`).
+    pub const tab_emoji: f64 = 14;
+    pub const group_emoji: f64 = 12;
+};
+
+/// NSFontWeight values used by symbols and text.
+pub const weight = struct {
+    pub const regular: f64 = 0;
+    pub const medium: f64 = 0.23;
+    pub const semibold: f64 = 0.3;
+    pub const bold: f64 = 0.4;
+};
+
+/// Fractions of the text colour or opacity that Kore uses.
+pub const alpha = struct {
+    /// Kore `Theme.border`: the line colour at 9 percent.
+    pub const border: f64 = 0.09;
+    /// Kore draws the dragged row itself at 85 percent and does not dim its place (3.4 row 28).
+    pub const dragged_row: f64 = 1;
+    pub const drag_ghost: f64 = 0.85;
+    /// `Theme.tabHover`: the `surface` colour at 50 percent.
+    pub const tab_hover: f64 = 0.5;
+    /// `Theme.toolHover`: the `surfaceHover` colour at 60 percent.
+    pub const tool_hover: f64 = 0.6;
+    /// `Row.hover(.window)`: the `surface` colour at 60 percent (status items, crumbs).
+    pub const row_hover_window: f64 = 0.6;
+    /// `Theme.accentLine` and `dangerLine`.
+    pub const line: f64 = 0.6;
+    /// The line along a group's tabs.
+    pub const group_line: f64 = 0.85;
+    /// Fill of the tab a held tab would group with.
+    pub const group_target: f64 = 0.10;
+    pub const group_wash: f64 = 0.15;
+    /// `Theme.borderFocused`; also the visible line of a pane split.
+    pub const border_focused: f64 = 0.22;
+    pub const disabled: f64 = 0.4;
+    /// Kore `Theme.Row.selectedFocused`: the accent at 16 percent on the selected row of a list that has the keyboard.
+    pub const selected_focused: f64 = 0.16;
+    /// Kore `Theme.dimmed` and `Theme.unread`.
+    pub const dimmed: f64 = 0.7;
+    pub const unread: f64 = 0.5;
+    /// Kore `Theme.timelineLine`: the text colour at 16 percent (the grid's header rule).
+    pub const timeline_line: f64 = 0.16;
+    /// `Theme.Grid.selection`: the accent at 12 percent.
+    pub const grid_selection: f64 = 0.12;
+};
+
+/// Kore `Size.Grid` (the CSV grid) and `Size.JSONTree`; all but the counts are x zoom.
+pub const grid = struct {
+    pub const row: f64 = 24;
+    pub const cell_padding: f64 = 8;
+    pub const min_column: f64 = 60;
+    pub const max_column: f64 = 280;
+    pub const measured_rows: usize = 200;
+    pub const edge_hit: f64 = 6;
+    pub const sort_glyph: f64 = 8;
+    pub const sort_gap: f64 = 4;
+    pub const font: f64 = 12;
+    pub const json_row: f64 = 22;
+    pub const json_open_depth: usize = 2;
+};
+
+/// Kore `Inset.codeBlock` (8 on every side) and `Layout.Markdown.blockGap` (8 above and below a code block).
+pub const code_block = struct {
+    pub const inset: f64 = 8;
+    pub const gap: f64 = 8;
+};
+
+/// Kore `Layout.Viewer` (`Metrics.swift:71-74`, `ImageRenderer.swift:21-25`): the image canvas's margins and the
+/// zoom label's fixed box (`Metrics.swift:147`, 44 wide).
+pub const viewer = struct {
+    pub const canvas_side: f64 = 24;
+    pub const canvas_top: f64 = 24;
+    pub const canvas_bottom: f64 = 68;
+    pub const zoom_label_w: f64 = 44;
+};
+
+/// Kore's Markdown file view at its default chat style (CLI, so Classic metrics, `ChatStyle.textScale` 1, leading 3):
+/// `Theme/Markdown.swift:32-57`, `Typography.swift:10,22`, `Metrics.swift:210-216`, `Renderers.swift:42-43`.
+pub const markdown = struct {
+    pub const body: f64 = 13;
+    pub const code: f64 = 12;
+    /// h1 to h6.
+    pub const heading = [6]f64{ 26, 20, 15, 13, 11, 11 };
+    pub const line_spacing: f64 = 3;
+    pub const heading_gap: f64 = 16;
+    pub const paragraph_gap: f64 = 2;
+    pub const list_gap: f64 = 12;
+    pub const block_gap: f64 = 8;
+    pub const rule_gap: f64 = 6;
+    /// The Copy row kept under a code block (`Size.MessageActions.row` and `.button`, `Work.swift:289-292`).
+    pub const copy_row: f64 = 22;
+    pub const copy_button: f64 = 22;
+    /// `ChatColumn.window`: Kore's file views read the column at `Layout.Window.defaultWidth`, not at the live width.
+    pub const window_w: f64 = 880;
+    pub const column_top: f64 = 16;
+    pub const column_bottom: f64 = 40;
+    /// `ChatColumn.fitting`: 24 + (W - 800) x 0.04 clamped to 24...48, whole points, plus 12.
+    pub const side_min: f64 = 24;
+    pub const side_max: f64 = 48;
+    pub const side_slope: f64 = 0.04;
+    pub const side_base_w: f64 = 800;
+    pub const side_extra: f64 = 12;
+    /// `Inset.quote` (4, 8, 4, 8) and `Markdown.quoteIndent` (16): a quote's box is indented 16 from what holds it and
+    /// pads its content 4 above and below, 8 at the sides (`Theme/Markdown.swift:66-71`, `MarkdownView.swift:117-120`).
+    pub const quote_pad_v: f64 = 4;
+    pub const quote_pad_h: f64 = 8;
+    pub const quote_indent: f64 = 16;
+    /// `Inset.tableCell` (2 on every side) and the 1 pt rule (`Stroke.hairline`) around every cell
+    /// (`MarkdownView.swift:262-303`).
+    pub const table_cell_pad: f64 = 2;
+    pub const table_rule: f64 = 1;
+    /// `Motion.copied`: how long the Copy check mark stays (`MarkdownView.swift:176-179`), in milliseconds.
+    pub const copied_ms: u64 = 1200;
+};
+
+/// Kore `Size.Media`: an audio file's glyph, the gap between its parts, and the controls' size.
+pub const media = struct {
+    pub const glyph: f64 = 28;
+    pub const gap: f64 = 12;
+    pub const controls_w: f64 = 420;
+    pub const controls_h: f64 = 40;
+};
+
+/// Kore `Size.Hex.leading`: the hex view's left margin.
+pub const hex = struct {
+    pub const leading: f64 = 16;
+};
+
+pub const sidebar = struct {
+    pub const default_width: f64 = 220;
+    pub const min_width: f64 = 160;
+    pub const max_width: f64 = 360;
+    /// Kore: icon button 28 + 2 x 6 + 2 x 6.
+    pub const collapsed_width: f64 = 52;
+    pub const row_h: f64 = 30;
+    /// A detail row (Kore `VerticalTabs.detailRowHeight`, WorkspaceView.swift:1158): lines of 16, 15 and 15 points
+    /// plus 4 above, 8 below and 4 between name and detail, plus 4 more, rounded up: 66.
+    pub const agent_row_h: f64 = 66;
+    /// Space between two rows.
+    pub const row_gap: f64 = 4;
+    /// Space left and right of a row.
+    pub const list_pad: f64 = 6;
+    pub const header_h: f64 = 24;
+    /// Top bar: 4 above a 28 button.
+    pub const strip_h: f64 = 32;
+    pub const strip_top: f64 = 1;
+    /// Same 30 square as the title row's buttons (`title_row.button`), so the two rows match.
+    pub const strip_button: f64 = 30;
+    pub const drag_threshold: f64 = 4;
+    /// Mark box of a tab and where it starts in the row.
+    pub const mark_x: f64 = 12;
+    /// Kore `Size.logoTab` (14): the `terminal` symbol, set in `Chrome.body` (13), sits in this box.
+    pub const mark_box: f64 = 14;
+    pub const mark_symbol: f64 = 13;
+    /// An emoji mark is drawn in a box 2 larger (`Size.logoTab + 2`, WorkspaceView.swift:1810).
+    pub const mark_emoji_box: f64 = 16;
+    pub const mark_gap: f64 = space.md;
+    /// A group member's row is indented by this much.
+    pub const member_indent: f64 = 10;
+    /// Close mark: the drawn frame, the hit width and where its centre sits from the row's right edge.
+    pub const close_box: f64 = 18;
+    pub const close_hit: f64 = 24;
+    pub const close_from_right: f64 = 15;
+    pub const header_pad: f64 = 8;
+    pub const header_gap: f64 = 6;
+    pub const chevron_box: f64 = 10;
+    pub const chevron_symbol: f64 = 12;
+    pub const group_mark_box: f64 = 14;
+    pub const group_dot: f64 = 8;
+    /// Kore `TabGroupTheme.point`: the working dot of a folded group.
+    pub const point: f64 = 6;
+    /// Kore `Size.Editor.tabDirty`: the unsaved dot where the close mark is.
+    pub const tab_dirty: f64 = 8;
+    /// An agent row's lines: the name's and the two detail lines' centres from the row top, whole points.
+    pub const agent_name_y: f64 = 14;
+    pub const agent_line1_y: f64 = 34;
+    pub const agent_line2_y: f64 = 49;
+    /// The line along a group's tabs: width, x from the row's left edge and the inset above and below.
+    pub const group_line_w: f64 = 2;
+    pub const group_line_x: f64 = 6;
+    pub const group_line_inset: f64 = 4;
+    pub const badge: f64 = 6;
+    pub const badge_dx: f64 = 5;
+    pub const badge_dy: f64 = -5;
+    /// Same glyph size as the title row (`title_row.symbol`).
+    pub const strip_symbol: f64 = 13;
+    /// The line between the sidebar and the content: one hairline.
+    pub const divider: f64 = stroke.hairline;
+};
+
+/// The 40 point title row across the window (M1), after Metrics.swift:90-93.
+pub const title_row = struct {
+    pub const h: f64 = 40;
+    pub const min_h: f64 = 28;
+    /// The traffic lights take this much at the left; 10 in full screen.
+    pub const lights_inset: f64 = 82;
+    pub const lights_inset_full: f64 = 10;
+    /// Kore `tabHeight` = `min(Size.tab, max(height, 30))` = 30: the title-row buttons are 30 square.
+    pub const button: f64 = 30;
+    /// `Chrome.bodyMedium`: 13, medium.
+    pub const symbol: f64 = 13;
+    /// `.padding(.trailing, Space.md)` (WorkspaceView.swift:442).
+    pub const pad: f64 = 8;
+};
+
+/// Haptic patterns (NSHapticFeedbackManager): alignment, level change, generic.
+pub const haptic = struct {
+    pub const alignment: i64 = 1;
+    pub const level_change: i64 = 2;
+    pub const generic: i64 = 0;
+};
+
+/// Whole-UI zoom, after Shared/Theme/Zoom.swift.
+pub const zoom = struct {
+    pub const min: f64 = 0.6;
+    pub const max: f64 = 2.5;
+    pub const step: f64 = 0.1;
+};
+
+pub const timing = struct {
+    /// Hold a dragged tab over another this long to group them.
+    pub const dwell_ms: u64 = 300;
+};
+
+pub const split = struct {
+    /// The visible line between two panes: one hairline (Kore `Stroke.hairline`).
+    pub const gap: f64 = stroke.hairline;
+    /// Extra pointer area on each side of the line.
+    pub const grab: f64 = 3;
+    /// Neither side of a split gets less than this share.
+    pub const min_ratio: f64 = 0.1;
+};
+
+pub const window = struct {
+    pub const min_w: f64 = 360;
+    pub const min_h: f64 = 300;
+    pub const default_w: f64 = 880;
+    pub const default_h: f64 = 760;
+};
+
+/// The theme picker, now the Appearance page of the settings window (SettingsView.swift ThemeSettings).
+pub const picker = struct {
+    pub const pad: f64 = space.xxxl;
+    /// Kore `Size.Settings.card`: the minimum card width of the adaptive grid.
+    pub const card_min: f64 = 176;
+    /// Kore `Size.Settings.cardPreview`.
+    pub const card_preview: f64 = 64;
+    pub const card_footer: f64 = 32;
+    pub const grid_gap: f64 = space.lg;
+    /// Kore `Size.Settings.swatch` and `.dot`.
+    pub const swatch: f64 = 22;
+    pub const dot: f64 = 8;
+    pub const current_h: f64 = 56;
+    /// The app icon row: a square tile per icon with its name under it.
+    pub const icon_tile: f64 = 72;
+    pub const icon_label_h: f64 = 20;
+    pub const search_h: f64 = 28;
+    pub const section_gap: f64 = space.xl;
+    pub const symbol: f64 = 11;
+};
+
+/// The settings window, after Settings/SettingsView.swift and Shared/Theme/Settings.swift.
+pub const settings = struct {
+    pub const w: f64 = 900;
+    pub const h: f64 = 620;
+    pub const list_w: f64 = 200;
+    pub const list_row_h: f64 = 30;
+    pub const list_symbol: f64 = 14;
+    pub const detail_pad: f64 = space.xxxl;
+    pub const detail_gap: f64 = space.xl;
+    pub const card_radius: f64 = radius.panel;
+    pub const row_pad_x: f64 = space.xl;
+    pub const row_pad_y: f64 = space.lg;
+    pub const row_gap: f64 = space.xl;
+    pub const control_w: f64 = 220;
+    /// The Choose button of a folder row (its width; the Clear button beside it is `button_h` square).
+    pub const choose_w: f64 = 68;
+    pub const toggle_w: f64 = 38;
+    pub const action_w: f64 = 110;
+    /// The folder row's path field reaches this far left of the control column.
+    pub const folder_extra: f64 = 40;
+    pub const shortcut_row_h: f64 = 40;
+    pub const shortcut_key_w: f64 = 160;
+    pub const row_h: f64 = 44;
+    pub const note_row_h: f64 = 52;
+    pub const card_title_h: f64 = 22;
+    pub const header_h: f64 = 56;
+    /// Save bar: 10 above and below a 22 control, 16 at the sides.
+    pub const bar_h: f64 = 42;
+    pub const bar_pad_x: f64 = space.xxxl;
+    pub const button_w: f64 = 80;
+    pub const button_h: f64 = 24;
+    pub const restore_h: f64 = 32;
+    pub const logo: f64 = 56;
+};
+
+/// The agent bar's launch buttons, chips and icon buttons: one height (Kore `Size.smallButton`, 20) for every
+/// control in the row, in both states, centred in the bar. Chips and launch buttons share `radius.control`.
+pub const agent_bar = struct {
+    pub const height: f64 = 28;
+    pub const control_h: f64 = 20;
+    pub const gap: f64 = space.sm;
+    pub const pad: f64 = space.xl;
+    pub const launch_menu_w: f64 = 110;
+    pub const mark: f64 = 13;
+    pub const mark_x: f64 = 14;
+    pub const label_x: f64 = 28;
+    /// A chip: padding, symbol, gap, chevron.
+    pub const chip_pad: f64 = space.md;
+    pub const chip_gap: f64 = space.sm;
+    pub const chip_icon: f64 = 12;
+    pub const chip_chev: f64 = 10;
+    /// Launch button: mark, label and the room around them.
+    pub const launch_extra: f64 = 46;
+    /// The context meter: label box, bar, bar thickness, percent box.
+    pub const ctx_label_w: f64 = 52;
+    pub const ctx_bar_x: f64 = 54;
+    pub const ctx_bar_w: f64 = 44;
+    pub const ctx_bar_h: f64 = 4;
+    pub const ctx_pct_w: f64 = 30;
+    pub const ctx_pct_gap: f64 = space.sm;
+    /// The "Queued" tag.
+    pub const queue_h: f64 = 16;
+    pub const queue_pad: f64 = space.md;
+    /// The session id's copy glyph box, and the meters' left inset.
+    pub const session_copy_w: f64 = 30;
+    pub const meters_inset: f64 = space.lg;
+};
+
+/// Alerts, confirms and prompts (Kore shows these as macOS alerts: a bold 13 pt title, 12 pt secondary
+/// text, buttons at the trailing edge with the default one solid as `ui/draw.zig` `button`).
+pub const dialog = struct {
+    pub const pad: f64 = 20;
+    pub const width: f64 = 380;
+    pub const title_h: f64 = 18;
+    /// Title to body.
+    pub const title_gap: f64 = 6;
+    /// Between the body, a list, a field and a check box.
+    pub const gap: f64 = 12;
+    /// Last content to the button row.
+    pub const buttons_gap: f64 = 18;
+    pub const field_h: f64 = 24;
+    pub const field_pad: f64 = space.md;
+    /// Body line, list line, check box row and box, and the list's cap.
+    pub const line_h: f64 = 16;
+    pub const list_line: f64 = 14;
+    pub const list_max_h: f64 = 220;
+    pub const check_h: f64 = 18;
+    pub const check_box: f64 = 14;
+    pub const check_glyph: f64 = 9;
+    pub const button_h: f64 = 28;
+    pub const button_gap: f64 = space.md;
+    pub const button_pad: f64 = space.xxxl;
+    pub const button_min_w: f64 = 72;
+};
+
+/// The history panel and modal rows and chips (Kore HistoryPanel.swift:330-352 for the rows).
+pub const history = struct {
+    /// Text padding of the detail strip's buttons.
+    pub const chip_pad: f64 = space.lg;
+    pub const logo: f64 = 13;
+    /// Logo to title: `Space.md`.
+    pub const logo_gap: f64 = space.md;
+    /// Kore `Inset.search`: 8 above and below the search well's content.
+    pub const search_v: f64 = 8;
+    /// The checkbox symbol (`checkmark.square.fill`, `Chrome.body`) takes about this much.
+    pub const checkbox: f64 = 14;
+    /// Kore `Size.iconButtonSmall`: the modal's close button.
+    pub const close_box: f64 = 26;
+    /// The modal's folder column.
+    pub const folder_col: f64 = 104;
+    /// Trailing edge of a panel row: 10, or 4 while the row's actions show.
+    pub const trailing: f64 = space.lg;
+    pub const trailing_actions: f64 = space.xs;
+};
+
+/// The Welcome window (R2), after Metrics.swift:46-62.
+pub const tooltip = struct {
+    /// Not a Kore value (Kore uses the system tooltip): the pointer gap, padding and widest line.
+    pub const gap: f64 = space.xxl;
+    pub const pad_x: f64 = space.md;
+    pub const pad_y: f64 = space.xs + 1;
+    pub const max_w: f64 = 320;
+    /// Line box around the caption text.
+    pub const line_extra: f64 = space.xs;
+};
+
+pub const welcome = struct {
+    pub const w: f64 = 480;
+    pub const content_w: f64 = 380;
+    pub const pad_v: f64 = 48;
+    pub const gap: f64 = 28;
+    pub const min_h: f64 = 360;
+    pub const mark: f64 = 56;
+    pub const recent_pitch: f64 = 32;
+    pub const recent_rows: usize = 5;
+    /// Kore `SubtleButtonStyle` full size: 13 medium with `Inset.control` (6 and 12) hugs its label, 28 tall.
+    pub const button_h: f64 = 28;
+    pub const button_pad_x: f64 = space.xl;
+    pub const button_icon: f64 = 13;
+    /// The `folder` symbol's advance at 13 pt and SwiftUI `Label`'s gap, read off Kore's 136 pt button
+    /// (WelcomeView.swift:35-40 in the E2E capture: icon 13 in from the edge, text 11 after the icon).
+    pub const button_icon_box: f64 = 16;
+    pub const button_icon_gap: f64 = space.lg;
+    /// The mark's glyph inside MeowTerm-logo.svg's 1024 square: y 110 to 850 (Kore's `BrandMark` is cropped
+    /// to its glyph, 56 high, with no tile behind it).
+    pub const logo_glyph_top: f64 = 110;
+    pub const logo_glyph_h: f64 = 740;
+    /// Mark to title: the mark's `padding(.bottom, Space.lg)` plus the stack's `Space.sm`.
+    pub const mark_gap: f64 = space.lg + space.sm;
+    /// Title to subtitle: the stack's `Space.sm`.
+    pub const title_gap: f64 = space.sm;
+    pub const title_h: f64 = 36;
+    /// `Chrome.body` (13 pt) is one 16 pt line.
+    pub const line_h: f64 = 16;
+    pub const recent_head_h: f64 = 14;
+    /// "Recent" to the first row: its `padding(.bottom, Space.xxs)` and the stack's `Space.xs`.
+    pub const recent_head_gap: f64 = space.xxs + space.xs;
+    /// Kore's Welcome window keeps the standard title bar (28 pt) above its content; MeowTerm's draws under a
+    /// transparent one, so the content starts this far down and the window is this much taller (388 with one row).
+    pub const titlebar: f64 = 28;
+};
+
+/// The group editing popover, after TabGroupTheme.swift:32-44.
+pub const group_popup = struct {
+    pub const w: f64 = 250;
+    pub const field_h: f64 = 28;
+    pub const swatch: f64 = 16;
+    pub const ring: f64 = 3;
+    pub const row_h: f64 = 28;
+    pub const emoji_chip_w: f64 = 32;
+    pub const image_chip_w: f64 = 64;
+    pub const none_chip_w: f64 = 48;
+    pub const fetch_chip_w: f64 = 56;
+};
+
+/// The bottom terminal panel, after Kore's `Layout.Terminal` (Terminal/TerminalPanel.swift:277-290).
+pub const panel = struct {
+    pub const default_h: f64 = 240;
+    pub const default_fraction: f64 = 0.4;
+    pub const min_h: f64 = 120;
+    /// The tab content above the panel keeps at least this much.
+    pub const content_min_h: f64 = 120;
+    pub const header_h: f64 = 32;
+    /// The rename field, the "Exited" box and the rule before Close, in the header.
+    pub const rename_h: f64 = 22;
+    pub const exited_w: f64 = 80;
+    pub const rule_h: f64 = 18;
+    pub const list_w: f64 = 150;
+    /// Kore `Layout.Explorer.sashHit`: the strip the sash grabs.
+    pub const sash_grab: f64 = 6;
+    /// Kore `Size.iconButton`.
+    pub const button: f64 = 28;
+    pub const symbol: f64 = 12;
+    /// A row of the shell list is `row_h - 2` (an icon button, 28) tall, 2 apart (Kore `Space.xxs`).
+    pub const row_h: f64 = 30;
+};
+
+const std = @import("std");
+
+/// R6 board (Kore `Size.Board`, Shared/Theme/Board.swift).
+pub const board = struct {
+    /// A section's header (name, + and the menu).
+    pub const header: f64 = 28;
+    /// Between a section's edge and its tiles (Kore `gap`).
+    pub const inset: f64 = 8;
+    /// A tile's header: the move handle, its title and its menu.
+    pub const tile_header: f64 = 30;
+    pub const header_button: f64 = 22;
+    pub const slot_button: f64 = 22;
+    /// A section's colour swatch before its name.
+    pub const swatch: f64 = 8;
+    pub const slot_dash_on: f64 = stroke.dash_on;
+    pub const slot_dash_off: f64 = stroke.dash_off;
+    /// Density steps (Kore `Size.Board`): under `chip_below` tall a tile is a chip of `chip`; at least
+    /// `full_w` by `full_h` it is full; else a card whose height step is `card`.
+    pub const chip: f64 = 30;
+    pub const chip_below: f64 = 64;
+    pub const card: f64 = 96;
+    pub const full_w: f64 = 420;
+    pub const full_h: f64 = 300;
+    /// A tile is never narrower than this (its height never under `chip`).
+    pub const tile_min_w: f64 = 140;
+    /// A divider pulls to a snap point this close; the keyboard moves a boundary by `key_step`.
+    pub const snap_pull: f64 = 8;
+    pub const key_step: f64 = 32;
+    /// A drop on a tile's outer ring splits it; its middle half swaps. Top and bottom bands are at least `drop_band`.
+    pub const drop_edge: f64 = 0.25;
+    pub const drop_band: f64 = 12;
+    /// A tile dragged to the tab's left, right or bottom edge makes a new section there.
+    pub const tab_edge: f64 = 12;
+    /// Layout steps kept for undo.
+    pub const undo_depth: usize = 100;
+    /// A header drag starts after this many points.
+    pub const drag_start: f64 = 4;
+    /// The grip at a tile divider's middle: 6 across the line, 28 along it (Kore `Size.Board.grip`).
+    pub const grip_across: f64 = 6;
+    pub const grip_along: f64 = 28;
+};
+
+/// R5 explorer (Kore `Layout.Explorer` and `Size.Tree`, Shared/Theme/Files.swift).
+pub const explorer = struct {
+    pub const width: f64 = 260;
+    pub const min_width: f64 = 180;
+    pub const max_width: f64 = 480;
+    /// Under this window width the explorer floats over the content.
+    pub const overlay_below: f64 = 700;
+    pub const header: f64 = 34;
+    pub const header_inset: f64 = 10;
+    pub const header_button: f64 = 22;
+    pub const sash_hit: f64 = 6;
+    pub const row: f64 = 22;
+    pub const indent: f64 = 12;
+    pub const leading: f64 = 8;
+    pub const chevron_box: f64 = 16;
+    pub const icon: f64 = 14;
+    pub const icon_gap: f64 = 6;
+    pub const trailing: f64 = 10;
+    pub const row_inset: f64 = 4;
+    /// Kore `Size.Tree.letterBox`: the git letter's box, and the step it takes (plus the 8 gap before the next).
+    pub const letter_box: f64 = 14;
+};
+
+/// R5 editor (Kore `Size.Editor`).
+pub const editor = struct {
+    pub const line: f64 = 18;
+    pub const gutter_leading: f64 = 16;
+    pub const gutter_trailing: f64 = 12;
+    pub const gutter_digits: usize = 3;
+    pub const change_bar: f64 = 3;
+    /// The " ⋯ " chip after a folded line, and its gap (Kore `Size.Editor.foldChip`, `foldChipGap`).
+    pub const fold_chip_w: f64 = 22;
+    pub const fold_chip_h: f64 = 14;
+    pub const fold_chip_gap: f64 = 4;
+    pub const text_inset_top: f64 = 6;
+    pub const text_inset_leading: f64 = 4;
+    pub const path_row: f64 = 26;
+    pub const path_inset: f64 = 12;
+    /// Kore `Crumb`: 4 across and 2 up and down inside its hover fill; 4 between box, chevron and box.
+    pub const crumb_pad_x: f64 = space.xs;
+    pub const crumb_pad_y: f64 = space.xxs;
+    pub const crumb_chevron: f64 = 8;
+    pub const crumb_sep: f64 = space.xs + crumb_chevron + space.xs;
+    pub const crumb_min: f64 = 24;
+    pub const crumb_icon: f64 = 14;
+    /// Kore `Chrome.foldChevron`.
+    pub const fold_chevron: f64 = 9;
+    pub const status_row: f64 = 22;
+    pub const status_inset: f64 = 10;
+    pub const font_size: f64 = 12;
+    /// Theme.Editor opacities.
+    pub const current_line: f64 = 0.04;
+    pub const selection: f64 = 0.30;
+    pub const bracket: f64 = 0.30;
+    pub const find_match: f64 = 0.22;
+    /// Theme.Editor.findCurrent.
+    pub const find_current: f64 = 0.45;
+    /// Go to File (Kore `Size.QuickOpen`).
+    pub const quick_w: f64 = 560;
+    pub const quick_field: f64 = 36;
+    pub const quick_row: f64 = 26;
+    pub const quick_rows: usize = 12;
+    /// The editor's find bar (Kore `Files.swift:200-204`, `Inset.floatingBar`).
+    pub const find_w: f64 = 360;
+    pub const find_margin: f64 = 12;
+    pub const find_toggle: f64 = 20;
+    pub const find_btn: f64 = 26;
+    pub const find_pad_x: f64 = 8;
+    pub const find_pad_y: f64 = 6;
+    pub const find_frame_h: f64 = 38;
+};
+
+/// R7 horizontal tab strip (Kore `Size.tab*`, Shared/Theme/Metrics.swift:94-114).
+pub const strip = struct {
+    pub const tab_min: f64 = 48;
+    pub const tab_max: f64 = 220;
+    /// Narrower than this, tabs show their names' first letters.
+    pub const tab_named: f64 = 90;
+    pub const tab_letters: f64 = 72;
+    pub const name_max: f64 = 160;
+    /// `»N` after a strip that scrolls.
+    pub const overflow: f64 = 36;
+    /// The soft edge of the strip on a side with tabs past it.
+    pub const fade: f64 = 20;
+    pub const gap: f64 = 4;
+    pub const tab_h: f64 = 30;
+    pub const close_box: f64 = 18;
+    /// Kore `TabItem.select`: the leading padding of a tab's content by label mode (`name` xl, `letters` md, `mark` sm) and
+    /// the gap from the mark to the text (`name` md, `letters` sm). The × box (`close_box`) ends at the tab's edge.
+    pub const lead_name: f64 = space.xl;
+    pub const lead_letters: f64 = space.md;
+    pub const lead_mark: f64 = space.sm;
+    pub const gap_name: f64 = space.md;
+    pub const gap_letters: f64 = space.sm;
+    /// A group's chip without its name.
+    pub const dot_chip: f64 = 22;
+    pub const group_line: f64 = 2;
+};
+
+test "sidebar tokens are the KORE-LOOK 3.4 values" {
+    const e = std.testing.expectEqual;
+    try e(@as(f64, 220), sidebar.default_width);
+    try e(@as(f64, 160), sidebar.min_width);
+    try e(@as(f64, 360), sidebar.max_width);
+    try e(@as(f64, 52), sidebar.collapsed_width); // row 2
+    try e(@as(f64, 30), sidebar.row_h); // row 3
+    try e(@as(f64, 4), sidebar.row_gap); // row 3a: pitch 34
+    try e(@as(f64, 6), sidebar.list_pad); // row 3b
+    try e(@as(f64, 24), sidebar.header_h); // row 4
+    try e(@as(f64, 32), sidebar.strip_h); // row 5
+    try e(@as(f64, 8), radius.control); // row 6
+    try e(@as(f64, 12), sidebar.mark_x); // row 12
+    try e(@as(f64, 14), sidebar.mark_box); // Size.logoTab
+    try e(@as(f64, 16), sidebar.mark_emoji_box);
+    try e(@as(f64, 13), sidebar.mark_symbol); // Chrome.body
+    try e(@as(f64, 1), sidebar.divider);
+    try e(@as(f64, 1), split.gap);
+    try e(@as(f64, 1), stroke.hairline);
+    try e(@as(f64, 18), sidebar.close_box); // row 14
+    try e(@as(f64, 24), sidebar.close_hit); // row 15
+    try e(@as(f64, 12), font.label); // row 17, 19: group name and count are 12
+    try e(@as(f64, 8), sidebar.group_dot); // row 18
+    try e(@as(f64, 14), sidebar.group_mark_box);
+    try e(@as(f64, 880), window.default_w); // row 21
+    try e(@as(f64, 760), window.default_h);
+    try e(@as(f64, 40), title_row.h); // row 22
+    try e(@as(f64, 82), title_row.lights_inset);
+    try e(@as(f64, 2), sidebar.group_line_w); // row 23
+    try e(@as(f64, 6), sidebar.group_line_x);
+    try e(@as(f64, 4), sidebar.group_line_inset);
+    try e(@as(f64, 0.85), alpha.group_line);
+    try e(@as(f64, 1.5), stroke.emphasis); // row 25
+    try e(@as(f64, 1.5), stroke.outline); // row 26
+    try e(@as(f64, 0.85), alpha.drag_ghost); // row 28
+    try e(@as(f64, 1), alpha.dragged_row);
+    try e(@as(f64, 6), sidebar.badge); // row 33
+    try e(@as(f64, 22), picker.swatch); // row 35
+    try e(@as(f64, 8), picker.dot); // row 36
+    try e(@as(f64, 16), picker.pad); // row 37
+    try e(@as(f64, 12), picker.section_gap);
+    try e(@as(f64, 32), picker.card_footer); // row 39
+    try e(@as(f64, 42), settings.bar_h); // row 38
+    try e(@as(f64, 0.5), alpha.tab_hover); // row 8
+    try e(@as(f64, 0.09), alpha.border); // row 30
+}
+
+test "settings and welcome sizes are Kore's" {
+    try std.testing.expectEqual(@as(f64, 900), settings.w);
+    try std.testing.expectEqual(@as(f64, 620), settings.h);
+    try std.testing.expectEqual(@as(f64, 200), settings.list_w);
+    try std.testing.expectEqual(@as(f64, 220), settings.control_w);
+    try std.testing.expectEqual(@as(f64, 480), welcome.w);
+    try std.testing.expectEqual(@as(f64, 380), welcome.content_w);
+    try std.testing.expectEqual(@as(f64, 250), group_popup.w);
+}
+
+test "z scales a size by the zoom" {
+    defer scale = 1;
+    try std.testing.expectEqual(@as(f64, 30), z(sidebar.row_h));
+    scale = 1.5;
+    try std.testing.expectEqual(@as(f64, 45), z(sidebar.row_h));
+}

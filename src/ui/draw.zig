@@ -1,0 +1,378 @@
+//! Small AppKit drawing helpers shared by the sidebar and the theme picker. Colours are
+//! `theme.Color` values from the terminal theme; sizes come from look.zig.
+const std = @import("std");
+const u = @import("../app/objc_util.zig");
+const objc = u.objc;
+const theme = @import("theme.zig");
+const logos = @import("../app/logos.zig");
+const look = @import("look.zig");
+
+pub fn col(c: theme.Color, a: f64) objc.Object {
+    return u.nsColor(c.r, c.g, c.b, a);
+}
+
+pub fn fillRect(r: u.Rect, c: theme.Color, a: f64) void {
+    col(c, a).msgSend(void, "setFill", .{});
+    u.rectFill(r);
+}
+
+pub fn fillRound(r: u.Rect, radius: f64, c: theme.Color, a: f64) void {
+    const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithRoundedRect:xRadius:yRadius:", .{ r, radius, radius });
+    col(c, a).msgSend(void, "setFill", .{});
+    path.msgSend(void, "fill", .{});
+}
+
+pub fn fillDot(cx: f64, cy: f64, d: f64, c: theme.Color) void {
+    const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithOvalInRect:", .{u.Rect{ .x = cx - d / 2, .y = cy - d / 2, .w = d, .h = d }});
+    col(c, 1).msgSend(void, "setFill", .{});
+    path.msgSend(void, "fill", .{});
+}
+
+pub fn strokeRound(r: u.Rect, radius: f64, c: theme.Color, alpha: f64, width: f64) void {
+    // A stroke is centred on the path, so the path sits half a line inside the rectangle.
+    const inset = u.Rect{ .x = r.x + width / 2, .y = r.y + width / 2, .w = r.w - width, .h = r.h - width };
+    const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithRoundedRect:xRadius:yRadius:", .{ inset, radius, radius });
+    path.msgSend(void, "setLineWidth:", .{width});
+    col(c, alpha).msgSend(void, "setStroke", .{});
+    path.msgSend(void, "stroke", .{});
+}
+
+pub fn strokeDot(cx: f64, cy: f64, d: f64, c: theme.Color, alpha: f64, width: f64) void {
+    const r = d - width;
+    const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithOvalInRect:", .{u.Rect{ .x = cx - r / 2, .y = cy - r / 2, .w = r, .h = r }});
+    path.msgSend(void, "setLineWidth:", .{width});
+    col(c, alpha).msgSend(void, "setStroke", .{});
+    path.msgSend(void, "stroke", .{});
+}
+
+pub fn clipRound(r: u.Rect, radius: f64) void {
+    const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithRoundedRect:xRadius:yRadius:", .{ r, radius, radius });
+    path.msgSend(void, "addClip", .{});
+}
+
+extern fn CGContextSetAlpha(ctx: ?*anyopaque, a: f64) void;
+
+/// Everything drawn after this, until `restoreState`, is drawn at opacity `a`.
+pub fn setAlpha(a: f64) void {
+    const ctx = u.cls("NSGraphicsContext").msgSend(objc.Object, "currentContext", .{});
+    CGContextSetAlpha(ctx.getProperty(?*anyopaque, "CGContext"), a);
+}
+
+pub fn saveState() void {
+    u.cls("NSGraphicsContext").msgSend(void, "saveGraphicsState", .{});
+}
+
+pub fn restoreState() void {
+    u.cls("NSGraphicsContext").msgSend(void, "restoreGraphicsState", .{});
+}
+
+/// `digits` is the system font with equal-width digits (Kore `monospacedDigitSystemFont`); `code` is the Code font card's.
+pub const Face = enum { regular, bold, medium, semibold, mono, italic, strike, digits, code };
+
+fn attrs(size: f64, c: theme.Color, face: Face) objc.Object {
+    return attrsCut(size, c, face, 4);
+}
+
+/// `cut` is an NSLineBreakMode: 3 truncates the head, 4 the tail, 5 the middle.
+fn attrsCut(size: f64, c: theme.Color, face: Face, cut: i64) objc.Object {
+    const d = u.cls("NSMutableDictionary").msgSend(objc.Object, "dictionary", .{});
+    const nsfont = u.cls("NSFont");
+    const font = switch (face) {
+        .regular, .strike => nsfont.msgSend(objc.Object, "systemFontOfSize:", .{size}),
+        .bold => nsfont.msgSend(objc.Object, "boldSystemFontOfSize:", .{size}),
+        .medium => nsfont.msgSend(objc.Object, "systemFontOfSize:weight:", .{ size, @as(f64, 0.23) }),
+        // NSFontWeightSemibold; Kore `Chrome.display` is `.kore(30, .semibold)`.
+        .semibold => nsfont.msgSend(objc.Object, "systemFontOfSize:weight:", .{ size, @as(f64, 0.3) }),
+        .mono => nsfont.msgSend(objc.Object, "monospacedSystemFontOfSize:weight:", .{ size, @as(f64, 0) }),
+        .digits => nsfont.msgSend(objc.Object, "monospacedDigitSystemFontOfSize:weight:", .{ size, @as(f64, 0) }),
+        .code => @import("render/common.zig").monoFont(size, false),
+        // NSItalicFontMask is 1.
+        .italic => u.cls("NSFontManager").msgSend(objc.Object, "sharedFontManager", .{}).msgSend(objc.Object, "convertFont:toHaveTrait:", .{ nsfont.msgSend(objc.Object, "systemFontOfSize:", .{size}).value, @as(u64, 1) }),
+    };
+    d.msgSend(void, "setObject:forKey:", .{ font.value, u.str("NSFont").value });
+    d.msgSend(void, "setObject:forKey:", .{ col(c, 1).value, u.str("NSColor").value });
+    // NSUnderlineStyleSingle is 1; NSStrikethroughStyle takes the same value.
+    if (face == .strike) d.msgSend(void, "setObject:forKey:", .{ u.cls("NSNumber").msgSend(objc.Object, "numberWithInt:", .{@as(i32, 1)}).value, u.str("NSStrikethrough").value });
+    const ps = u.cls("NSMutableParagraphStyle").msgSend(objc.Object, "new", .{}).msgSend(objc.Object, "autorelease", .{});
+    ps.msgSend(void, "setLineBreakMode:", .{cut});
+    d.msgSend(void, "setObject:forKey:", .{ ps.value, u.str("NSParagraphStyle").value });
+    return d;
+}
+
+/// One line centred on `cy`, cut with an ellipsis at the head (`.head`) or in the middle (`.middle`).
+pub fn textCut(s: []const u8, where: enum { head, middle }, x: f64, cy: f64, w: f64, size: f64, c: theme.Color) void {
+    if (s.len == 0 or w <= 0) return;
+    const r = u.Rect{ .x = x, .y = cy - (size + 5) / 2 + 1, .w = w, .h = size + 5 };
+    u.strn(s).msgSend(void, "drawInRect:withAttributes:", .{ r, attrsCut(size, c, .regular, if (where == .head) 3 else 5).value });
+}
+
+fn lerp(a: f64, b: f64, t: f64) f64 {
+    return a + (b - a) * t;
+}
+
+/// Kore `ActivityUnderline` (Shared/Kit/ActivityUnderline.swift): a capsule along `r` with a capsule band half its
+/// width, filled with a linear gradient (clear, tint, clear), that slides from the left of `r` to past its right as
+/// `phase` goes 0 to 1.
+pub fn activityBand(r: u.Rect, tint: theme.Color, phase: f64) void {
+    if (r.w <= 0 or r.h <= 0) return;
+    saveState();
+    defer restoreState();
+    clipRound(r, r.h / 2);
+    const band = r.w * 0.5;
+    const band_rect = u.Rect{ .x = r.x + lerp(-band, r.w, phase), .y = r.y, .w = band, .h = r.h };
+    clipRound(band_rect, r.h / 2);
+    const colors = u.cls("NSMutableArray").msgSend(objc.Object, "array", .{});
+    inline for (.{ 0.0, 1.0, 0.0 }) |alpha| colors.msgSend(void, "addObject:", .{col(tint, alpha).value});
+    const grad = u.cls("NSGradient").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithColors:", .{colors.value});
+    defer grad.msgSend(void, "release", .{});
+    grad.msgSend(void, "drawInRect:angle:", .{ band_rect, @as(f64, 0) });
+}
+
+/// Kore's working spinner (the small system `ProgressView`, tinted with the CLI's colour): twelve rounded spokes in a
+/// ring `size` across, the bright one at `step`. `step` 0 holds it still (Reduce Motion).
+pub fn spinner(cx: f64, cy: f64, size: f64, c: theme.Color, step: usize) void {
+    const rowanim = @import("rowanim.zig");
+    const r_in = size * 0.26;
+    const r_out = size * 0.5;
+    var k: usize = 0;
+    while (k < rowanim.spokes) : (k += 1) {
+        const a = @as(f64, @floatFromInt(k)) * std.math.pi * 2.0 / @as(f64, rowanim.spokes);
+        const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPath", .{});
+        path.msgSend(void, "moveToPoint:", .{u.Point{ .x = cx + @sin(a) * r_in, .y = cy - @cos(a) * r_in }});
+        path.msgSend(void, "lineToPoint:", .{u.Point{ .x = cx + @sin(a) * r_out, .y = cy - @cos(a) * r_out }});
+        path.msgSend(void, "setLineWidth:", .{@max(1.0, size * 0.12)});
+        path.msgSend(void, "setLineCapStyle:", .{@as(u64, 1)});
+        col(c, rowanim.spokeAlpha(k, step)).msgSend(void, "setStroke", .{});
+        path.msgSend(void, "stroke", .{});
+    }
+}
+
+pub fn text(s: []const u8, x: f64, y: f64, w: f64, size: f64, c: theme.Color, bold: bool) void {
+    textFace(s, x, y, w, size, c, if (bold) .bold else .regular);
+}
+
+pub fn textFace(s: []const u8, x: f64, y: f64, w: f64, size: f64, c: theme.Color, face: Face) void {
+    if (s.len == 0 or w <= 0) return;
+    u.strn(s).msgSend(void, "drawInRect:withAttributes:", .{ u.Rect{ .x = x, .y = y, .w = w, .h = size + 5 }, attrs(size, c, face).value });
+}
+
+/// Width of `s` at that size, for laying runs side by side.
+pub fn textWidth(s: []const u8, size: f64, face: Face) f64 {
+    const sz = u.strn(s).msgSend(u.Size, "sizeWithAttributes:", .{attrs(size, .{ .r = 0, .g = 0, .b = 0 }, face).value});
+    return sz.w;
+}
+
+/// An SF Symbol tinted `c`, drawn into `r` in a flipped view. Kore uses the same symbol names.
+pub fn symbol(name: [:0]const u8, r: u.Rect, c: theme.Color) void {
+    const img = u.cls("NSImage").msgSend(u.Id, "imageWithSystemSymbolName:accessibilityDescription:", .{ u.str(name).value, @as(?*anyopaque, null) });
+    if (img == null) return;
+    const colors = u.cls("NSArray").msgSend(objc.Object, "arrayWithObject:", .{col(c, 1).value});
+    const conf = u.cls("NSImageSymbolConfiguration").msgSend(objc.Object, "configurationWithPaletteColors:", .{colors.value});
+    const tinted = u.obj(img).msgSend(u.Id, "imageWithSymbolConfiguration:", .{conf.value});
+    if (tinted == null) return;
+    u.obj(tinted).msgSend(void, "drawInRect:fromRect:operation:fraction:respectFlipped:hints:", .{
+        r, u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 2), @as(f64, 1), true, @as(?*anyopaque, null),
+    });
+}
+
+/// An SF Symbol as an NSImage for a button, or null when the name is unknown.
+pub fn symbolImage(name: [:0]const u8) ?objc.Object {
+    const img = u.cls("NSImage").msgSend(u.Id, "imageWithSystemSymbolName:accessibilityDescription:", .{ u.str(name).value, @as(?*anyopaque, null) });
+    return if (img == null) null else u.obj(img);
+}
+
+/// A rounded rectangle outline with a dash pattern (Kore's group drop target, 3.4 row 26).
+pub fn strokeDashed(r: u.Rect, radius: f64, c: theme.Color, alpha: f64, width: f64, on: f64, off: f64) void {
+    const inset = u.Rect{ .x = r.x + width / 2, .y = r.y + width / 2, .w = r.w - width, .h = r.h - width };
+    const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithRoundedRect:xRadius:yRadius:", .{ inset, radius, radius });
+    path.msgSend(void, "setLineWidth:", .{width});
+    const pattern = [2]f64{ on, off };
+    path.msgSend(void, "setLineDash:count:phase:", .{ @as([*]const f64, &pattern), @as(i64, 2), @as(f64, 0) });
+    col(c, alpha).msgSend(void, "setStroke", .{});
+    path.msgSend(void, "stroke", .{});
+}
+
+/// A capsule (a rounded rectangle with the radius of half its height): the drop line.
+pub fn fillCapsule(r: u.Rect, c: theme.Color, a: f64) void {
+    fillRound(r, @min(r.w, r.h) / 2, c, a);
+}
+
+/// An SF Symbol of `size` points and `weight` (look.weight), centred on (cx, cy) in a flipped view.
+/// Hierarchical colour, so one-layer symbols (the ones Kore uses) take `c` whole.
+pub fn symbolAt(name: [:0]const u8, cx: f64, cy: f64, size: f64, weight: f64, c: theme.Color, alpha: f64) void {
+    const img = u.cls("NSImage").msgSend(u.Id, "imageWithSystemSymbolName:accessibilityDescription:", .{ u.str(name).value, @as(?*anyopaque, null) });
+    if (img == null) return;
+    const sc = u.cls("NSImageSymbolConfiguration");
+    const sized = sc.msgSend(objc.Object, "configurationWithPointSize:weight:", .{ size, weight });
+    const tint = sc.msgSend(objc.Object, "configurationWithHierarchicalColor:", .{col(c, 1).value});
+    const conf = sized.msgSend(objc.Object, "configurationByApplyingConfiguration:", .{tint.value});
+    const tinted = u.obj(img).msgSend(u.Id, "imageWithSymbolConfiguration:", .{conf.value});
+    if (tinted == null) return;
+    const sz = u.obj(tinted).getProperty(u.Size, "size");
+    u.obj(tinted).msgSend(void, "drawInRect:fromRect:operation:fraction:respectFlipped:hints:", .{
+        u.Rect{ .x = cx - sz.w / 2, .y = cy - sz.h / 2, .w = sz.w, .h = sz.h },
+        u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 },
+        @as(u64, 2),
+        alpha,
+        true,
+        @as(?*anyopaque, null),
+    });
+}
+
+/// One line of text vertically centred on `cy`, at `size`, with `face`.
+pub fn textMid(s: []const u8, x: f64, cy: f64, w: f64, size: f64, c: theme.Color, face: Face) void {
+    textFace(s, x, cy - (size + 5) / 2 + 1, w, size, c, face);
+}
+
+/// Kore `SubtleButtonStyle`, full size: the one default (`primary`) is the text colour with the background
+/// colour on it; the rest are the surface fill with a hairline; a `danger` one has red words.
+pub const ButtonKind = enum { primary, normal, danger };
+
+pub fn button(r: u.Rect, label: []const u8, size: f64, radius: f64, kind: ButtonKind, hot: bool, p: theme.Palette) void {
+    if (kind == .primary) {
+        fillRound(r, radius, p.text, if (hot) 0.85 else 1);
+    } else {
+        fillRound(r, radius, if (hot) p.surface_hover else p.surface, 1);
+        strokeRound(r, radius, p.text, if (hot) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
+    }
+    const color = switch (kind) {
+        .primary => p.background,
+        .normal => p.text,
+        .danger => p.danger,
+    };
+    const tw = @min(textWidth(label, size, .medium), r.w);
+    textMid(label, r.x + (r.w - tw) / 2, r.y + r.h / 2, tw + 4, size, color, .medium);
+}
+
+/// An image file drawn into `r` (the logo), keeping the aspect ratio. False when it cannot load.
+pub fn imageFile(path: []const u8, r: u.Rect) bool {
+    const img = u.cls("NSImage").msgSend(objc.Object, "alloc", .{}).msgSend(u.Id, "initWithContentsOfFile:", .{u.strn(path).value});
+    if (img == null) return false;
+    u.obj(img).msgSend(void, "drawInRect:fromRect:operation:fraction:respectFlipped:hints:", .{
+        r, u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 2), @as(f64, 1), true, @as(?*anyopaque, null),
+    });
+    u.obj(img).msgSend(void, "release", .{});
+    return true;
+}
+
+/// The application icon (the one chosen in Settings), drawn into `r`.
+pub fn appIcon(r: u.Rect) void {
+    const img = u.app().getProperty(u.Id, "applicationIconImage");
+    if (img == null) return;
+    u.obj(img).msgSend(void, "drawInRect:fromRect:operation:fraction:respectFlipped:hints:", .{
+        r, u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 2), @as(f64, 1), true, @as(?*anyopaque, null),
+    });
+}
+
+fn wrapAttrs(size: f64, c: theme.Color, face: Face) objc.Object {
+    const d = attrs(size, c, face);
+    const ps = u.cls("NSMutableParagraphStyle").msgSend(objc.Object, "new", .{}).msgSend(objc.Object, "autorelease", .{});
+    ps.msgSend(void, "setLineBreakMode:", .{@as(i64, 0)}); // word wrap
+    d.msgSend(void, "setObject:forKey:", .{ ps.value, u.str("NSParagraphStyle").value });
+    return d;
+}
+
+/// Text wrapped inside `r` (word wrap), top aligned in a flipped view.
+pub fn textWrapped(s: []const u8, r: u.Rect, size: f64, c: theme.Color, face: Face) void {
+    if (s.len == 0 or r.w <= 0) return;
+    u.strn(s).msgSend(void, "drawInRect:withAttributes:", .{ r, wrapAttrs(size, c, face).value });
+}
+
+/// Text wrapped inside `r` and centred in each line.
+pub fn textWrappedCentered(s: []const u8, r: u.Rect, size: f64, c: theme.Color, face: Face) void {
+    if (s.len == 0 or r.w <= 0) return;
+    const d = wrapAttrs(size, c, face);
+    const ps = d.msgSend(objc.Object, "objectForKey:", .{u.str("NSParagraphStyle").value});
+    ps.msgSend(void, "setAlignment:", .{@as(i64, 2)});
+    u.strn(s).msgSend(void, "drawInRect:withAttributes:", .{ r, d.value });
+}
+
+/// Height that `s` takes when wrapped to `w`.
+pub fn textHeight(s: []const u8, w: f64, size: f64, face: Face) f64 {
+    if (s.len == 0 or w <= 0) return 0;
+    const bound = u.Size{ .w = w, .h = 100000 };
+    // NSStringDrawingUsesLineFragmentOrigin = 1
+    const r = u.strn(s).msgSend(u.Rect, "boundingRectWithSize:options:attributes:", .{ bound, @as(u64, 1), wrapAttrs(size, .{ .r = 0, .g = 0, .b = 0 }, face).value });
+    return @ceil(r.h);
+}
+
+/// Draws `s` clipped to the width and cut with an ellipsis at the end.
+pub fn textClipped(s: []const u8, x: f64, cy: f64, w: f64, size: f64, c: theme.Color, face: Face) void {
+    textMid(s, x, cy, w, size, c, face);
+}
+
+// Provider logos
+
+const LogoSlot = struct { provider: logos.Provider, rgb: u32, img: u.Id };
+var logo_cache: [8]LogoSlot = undefined;
+var logo_count: usize = 0;
+var logo_next: usize = 0;
+
+fn loadLogo(p: logos.Provider, c: theme.Color) u.Id {
+    const res = u.cls("NSBundle").msgSend(objc.Object, "mainBundle", .{}).msgSend(u.Id, "resourcePath", .{});
+    if (res == null) return null;
+    var pb: [700]u8 = undefined;
+    const path = std.fmt.bufPrintSentinel(&pb, "{s}/{s}", .{ u.utf8(u.obj(res)), p.file() }, 0) catch return null;
+    const f = std.c.fopen(path, "r") orelse return null;
+    defer _ = std.c.fclose(f);
+    var data: [8192]u8 = undefined;
+    const n = std.c.fread(&data, 1, data.len, f);
+    if (n == 0) return null;
+    var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+    defer arena.deinit();
+    const bytes = if (p.isTemplate()) logos.tinted(arena.allocator(), data[0..n], channel(c.r), channel(c.g), channel(c.b)) catch return null else data[0..n];
+    const nsdata = u.cls("NSData").msgSend(objc.Object, "dataWithBytes:length:", .{ bytes.ptr, @as(u64, bytes.len) });
+    return u.cls("NSImage").msgSend(objc.Object, "alloc", .{}).msgSend(u.Id, "initWithData:", .{nsdata.value});
+}
+
+fn channel(v: f64) u8 {
+    return @intFromFloat(std.math.clamp(v, 0, 1) * 255);
+}
+
+/// A provider's logo, `size` points square and centred on (cx, cy). A template logo is drawn in `tint`.
+/// False when the bundle has no logo file (an unbundled run): the caller draws a coloured dot.
+pub fn providerLogo(p: logos.Provider, cx: f64, cy: f64, size: f64, tint: theme.Color) bool {
+    const rgb: u32 = if (p.isTemplate()) (@as(u32, channel(tint.r)) << 16 | @as(u32, channel(tint.g)) << 8 | channel(tint.b)) else 0;
+    var img: u.Id = null;
+    for (logo_cache[0..logo_count]) |s| if (s.provider == p and s.rgb == rgb) {
+        img = s.img;
+    };
+    if (img == null) {
+        img = loadLogo(p, tint);
+        if (img == null) return false;
+        const slot = LogoSlot{ .provider = p, .rgb = rgb, .img = img };
+        if (logo_count < logo_cache.len) {
+            logo_cache[logo_count] = slot;
+            logo_count += 1;
+        } else {
+            logo_cache[logo_next % logo_cache.len] = slot;
+            logo_next += 1;
+        }
+    }
+    u.obj(img).msgSend(void, "drawInRect:fromRect:operation:fraction:respectFlipped:hints:", .{
+        u.Rect{ .x = cx - size / 2, .y = cy - size / 2, .w = size, .h = size }, u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 2), @as(f64, 1), true, @as(?*anyopaque, null),
+    });
+    return true;
+}
+
+/// The logo, or a dot in the provider's colour when there is none.
+pub fn providerMark(claude: bool, cx: f64, cy: f64, size: f64, tint: theme.Color, fallback: theme.Color) void {
+    if (!providerLogo(if (claude) .claude else .kiro, cx, cy, size, tint)) fillDot(cx, cy, size * 0.7, fallback);
+}
+
+/// Kore's corner marks (M8) over a panel of `r`, in `c`, grown to `progress`.
+pub fn cornerMarks(r: u.Rect, radius: f64, c: theme.Color, progress: f64) void {
+    const lay = @import("overlay_layout.zig");
+    var pts: [lay.max_mark_points]lay.Point = undefined;
+    inline for (.{ lay.Corner.top_leading, lay.Corner.top_trailing, lay.Corner.bottom_leading, lay.Corner.bottom_trailing }) |corner| {
+        const n = lay.cornerMark(corner, r.w, r.h, radius, progress, &pts);
+        if (n >= 2) {
+            const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPath", .{});
+            path.msgSend(void, "moveToPoint:", .{u.Point{ .x = r.x + pts[0].x, .y = r.y + pts[0].y }});
+            for (pts[1..n]) |p| path.msgSend(void, "lineToPoint:", .{u.Point{ .x = r.x + p.x, .y = r.y + p.y }});
+            path.msgSend(void, "setLineWidth:", .{lay.mark_width});
+            col(c, 1).msgSend(void, "setStroke", .{});
+            path.msgSend(void, "stroke", .{});
+        }
+    }
+}

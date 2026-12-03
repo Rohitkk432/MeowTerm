@@ -1,0 +1,166 @@
+//! Where MeowTerm's files live. `override` redirects all of them into one directory for the checks
+//! (the MeowTermConfigDir user default, or MEOWTERM_CONFIG_DIR): the Ghostty config is then read
+//! from `<dir>/ghostty-config` instead of the user's own files, so no check touches them.
+const std = @import("std");
+
+pub var override: ?[]const u8 = null;
+var override_buf: [512]u8 = undefined;
+
+pub fn setOverride(dir: []const u8) void {
+    if (dir.len == 0 or dir.len >= override_buf.len) return;
+    @memcpy(override_buf[0..dir.len], dir);
+    override = override_buf[0..dir.len];
+}
+
+fn home() []const u8 {
+    return std.mem.span(std.c.getenv("HOME") orelse "/tmp");
+}
+
+/// `~/.config/meowterm/config`, or `$XDG_CONFIG_HOME/meowterm/config`.
+pub fn meowtermConfig(buf: []u8) ?[:0]const u8 {
+    if (override) |d| return std.fmt.bufPrintSentinel(buf, "{s}/meowterm-config", .{d}, 0) catch null;
+    if (std.c.getenv("XDG_CONFIG_HOME")) |x| return std.fmt.bufPrintSentinel(buf, "{s}/meowterm/config", .{std.mem.span(x)}, 0) catch null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/.config/meowterm/config", .{home()}, 0) catch null;
+}
+
+/// Only set while checks run: a Ghostty config file standing in for the user's default files.
+pub fn ghosttyOverride(buf: []u8) ?[:0]const u8 {
+    const d = override orelse return null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/ghostty-config", .{d}, 0) catch null;
+}
+
+/// The user's Ghostty themes folder (read only).
+pub fn userThemes(buf: []u8) ?[:0]const u8 {
+    if (override) |d| return std.fmt.bufPrintSentinel(buf, "{s}/themes", .{d}, 0) catch null;
+    if (std.c.getenv("XDG_CONFIG_HOME")) |x| return std.fmt.bufPrintSentinel(buf, "{s}/ghostty/themes", .{std.mem.span(x)}, 0) catch null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/.config/ghostty/themes", .{home()}, 0) catch null;
+}
+
+/// session.json and the generated theme files.
+pub fn supportDir(buf: []u8) ?[:0]const u8 {
+    if (override) |d| return std.fmt.bufPrintSentinel(buf, "{s}/support", .{d}, 0) catch null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/Library/Application Support/MeowTerm", .{home()}, 0) catch null;
+}
+
+/// The whole file, or null when it does not exist or cannot be read.
+pub fn readAll(gpa: std.mem.Allocator, path: [:0]const u8) ?[]u8 {
+    const f = std.c.fopen(path, "r") orelse return null;
+    defer _ = std.c.fclose(f);
+    var data: std.ArrayList(u8) = .empty;
+    var chunk: [4096]u8 = undefined;
+    while (true) {
+        const n = std.c.fread(&chunk, 1, chunk.len, f);
+        if (n == 0) break;
+        data.appendSlice(gpa, chunk[0..n]) catch {
+            data.deinit(gpa);
+            return null;
+        };
+    }
+    return data.toOwnedSlice(gpa) catch null;
+}
+
+/// `mkdir -p` for the folder part of `path`.
+pub fn makeParents(path: []const u8) void {
+    var buf: [600]u8 = undefined;
+    var i: usize = 1;
+    while (i < path.len) : (i += 1) {
+        if (path[i] != '/' or i >= buf.len) continue;
+        @memcpy(buf[0..i], path[0..i]);
+        buf[i] = 0;
+        _ = std.c.mkdir(@ptrCast(&buf), 0o755);
+    }
+}
+
+extern "c" fn fileno(f: *std.c.FILE) c_int;
+extern "c" fn fflush(f: *std.c.FILE) c_int;
+extern "c" fn fsync(fd: c_int) c_int;
+
+/// Writes through a temporary file and a rename, so a crash leaves the old or the new file whole.
+/// The bytes are flushed to the disk before the rename.
+pub fn writeAll(path: [:0]const u8, bytes: []const u8) bool {
+    return writeFile(path, bytes, false);
+}
+
+/// Like `writeAll`, and the file it replaces stays as `<path>.bak`: if the new file is later found
+/// damaged, `readWithBackup` falls back to the copy.
+pub fn writeAllKeep(path: [:0]const u8, bytes: []const u8) bool {
+    return writeFile(path, bytes, true);
+}
+
+fn writeFile(path: [:0]const u8, bytes: []const u8, keep: bool) bool {
+    var tb: [640]u8 = undefined;
+    const tmp = std.fmt.bufPrintSentinel(&tb, "{s}.tmp", .{path}, 0) catch return false;
+    makeParents(path);
+    const f = std.c.fopen(tmp, "w") orelse return false;
+    var ok = std.c.fwrite(bytes.ptr, 1, bytes.len, f) == bytes.len;
+    ok = ok and fflush(f) == 0;
+    if (ok) _ = fsync(fileno(f));
+    _ = std.c.fclose(f);
+    if (!ok) {
+        _ = std.c.unlink(tmp);
+        return false;
+    }
+    if (keep) {
+        var bb: [640]u8 = undefined;
+        if (std.fmt.bufPrintSentinel(&bb, "{s}.bak", .{path}, 0)) |bak| _ = std.c.rename(path, bak) else |_| {}
+    }
+    return std.c.rename(tmp, path) == 0;
+}
+
+/// The first of `path` and `<path>.bak` that exists and for which `usable` says yes.
+pub fn readWithBackup(gpa: std.mem.Allocator, path: [:0]const u8, usable: *const fn ([]const u8) bool) ?[]u8 {
+    if (readAll(gpa, path)) |d| {
+        if (usable(d)) return d;
+        gpa.free(d);
+    }
+    var bb: [640]u8 = undefined;
+    const bak = std.fmt.bufPrintSentinel(&bb, "{s}.bak", .{path}, 0) catch return null;
+    const d = readAll(gpa, bak) orelse return null;
+    if (usable(d)) return d;
+    gpa.free(d);
+    return null;
+}
+
+fn nonEmpty(b: []const u8) bool {
+    return b.len > 0 and b[b.len - 1] == '}';
+}
+
+test "a kept write leaves the old file as .bak and a damaged file falls back to it" {
+    var db: [100]u8 = undefined;
+    const dir = try std.fmt.bufPrintSentinel(&db, "/tmp/mt-paths-{d}", .{std.c.getpid()}, 0);
+    _ = std.c.mkdir(dir, 0o755);
+    var pb: [140]u8 = undefined;
+    const p = try std.fmt.bufPrintSentinel(&pb, "{s}/s.json", .{dir}, 0);
+    var bb: [150]u8 = undefined;
+    const bak = try std.fmt.bufPrintSentinel(&bb, "{s}.bak", .{p}, 0);
+    defer {
+        _ = std.c.unlink(p);
+        _ = std.c.unlink(bak);
+        _ = std.c.rmdir(dir);
+    }
+    try std.testing.expect(writeAllKeep(p, "{\"v\":1}"));
+    try std.testing.expect(writeAllKeep(p, "{\"v\":2}"));
+    const cur = readAll(std.testing.allocator, p).?;
+    defer std.testing.allocator.free(cur);
+    try std.testing.expectEqualStrings("{\"v\":2}", cur);
+    const old = readAll(std.testing.allocator, bak).?;
+    defer std.testing.allocator.free(old);
+    try std.testing.expectEqualStrings("{\"v\":1}", old);
+    // A torn write (no closing brace) is skipped.
+    try std.testing.expect(writeAll(p, "{\"v\":3"));
+    const got = readWithBackup(std.testing.allocator, p, nonEmpty).?;
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings("{\"v\":1}", got);
+}
+
+test "override moves every file into one folder" {
+    defer override = null;
+    setOverride("/tmp/mt");
+    var b: [600]u8 = undefined;
+    try std.testing.expectEqualStrings("/tmp/mt/meowterm-config", meowtermConfig(&b).?);
+    try std.testing.expectEqualStrings("/tmp/mt/ghostty-config", ghosttyOverride(&b).?);
+    try std.testing.expectEqualStrings("/tmp/mt/support", supportDir(&b).?);
+    override = null;
+    try std.testing.expect(ghosttyOverride(&b) == null);
+    try std.testing.expect(std.mem.endsWith(u8, meowtermConfig(&b).?, "meowterm/config"));
+}

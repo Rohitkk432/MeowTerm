@@ -1,0 +1,1983 @@
+//! The agents in MeowTerm's tabs: finding which tab runs Claude or Kiro, reading their state once a
+//! second, alerting when a turn ends, typing into them safely, the history store, Stay Awake and the
+//! usage meters. The decisions are in the pure modules (state.zig, control.zig, session_files.zig,
+//! model/history.zig); this file reads files and the terminal screen and calls them.
+//! shortcut: the poll runs on the main thread (the Ghostty surface calls are not known to be
+//! thread-safe). Each tick reads a few small files; move it to a worker when a window holds many agents.
+//! Nothing here writes into a CLI's folders. Typed text is never logged.
+const std = @import("std");
+const u = @import("../app/objc_util.zig");
+const objc = u.objc;
+const ws = @import("../model/workspace.zig");
+const window = @import("../ui/window.zig");
+const Win = window.Win;
+const runtime = @import("../ghostty/runtime.zig");
+const surface_view = @import("../ghostty/surface_view.zig");
+const Surface = surface_view.Surface;
+const notify = @import("../app/notify.zig");
+const paths = @import("../app/paths.zig");
+const files = @import("session_files.zig");
+const control = @import("control.zig");
+const st = @import("state.zig");
+const fsutil = @import("fsutil.zig");
+const procinfo = @import("procinfo.zig");
+const listing = @import("listing.zig");
+const usage = @import("usage.zig");
+const restore_match = @import("restore_match.zig");
+const subagents = @import("subagents.zig");
+const proto = @import("../ipc/protocol.zig");
+const history = @import("../model/history.zig");
+const gpa = std.heap.c_allocator;
+
+pub const Provider = files.Provider;
+
+/// A file the latest turn of an agent changed. The path is owned by the entry.
+pub const Touch = struct { path: []u8, added: usize, removed: usize, writing: bool };
+
+fn freeTouches(e: *Entry) void {
+    for (e.touches) |t| gpa.free(t.path);
+    if (e.touches.len > 0) gpa.free(e.touches);
+    e.touches = &.{};
+}
+
+/// The turn changes in `tail` (the end of a Claude transcript, or a Kiro `messages.jsonl` with `kiro`) replace the entry's, when the text changed.
+fn refreshTouches(e: *Entry, tail: []const u8, kiro: bool) void {
+    const sig = std.hash.Wyhash.hash(0, tail);
+    if (sig == e.touch_sig) return;
+    e.touch_sig = sig;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var list: std.ArrayList(files.FileTouch) = .empty;
+    (if (kiro) files.kiroTurnTouches(arena.allocator(), tail, &list) else files.claudeTurnTouches(arena.allocator(), tail, &list)) catch return;
+    const fresh = gpa.alloc(Touch, list.items.len) catch return;
+    var n: usize = 0;
+    for (list.items) |t| {
+        const p = gpa.dupe(u8, t.path) catch continue;
+        fresh[n] = .{ .path = p, .added = t.added, .removed = t.removed, .writing = t.writing };
+        n += 1;
+    }
+    freeTouches(e);
+    e.touches = if (n == 0) blk: {
+        gpa.free(fresh);
+        break :blk &.{};
+    } else gpa.realloc(fresh, n) catch fresh[0..n];
+    e.touch_changed = true;
+}
+
+/// What the agents of a window did to one file in their latest turn (Kore `Workspace.Touch`): counts add up across agents.
+pub const TurnTouch = struct { added: usize = 0, removed: usize = 0, writing: bool = false, running: bool = false, provider: Provider = .claude };
+
+pub fn fileTouch(w: *Win, path: []const u8) ?TurnTouch {
+    var out: ?TurnTouch = null;
+    for (entries.items) |e| {
+        if (e.uid != w.uid) continue;
+        for (e.touches) |t| if (std.mem.eql(u8, t.path, path)) {
+            var o = out orelse TurnTouch{ .provider = if (e.reading()) |r| r.provider else .claude };
+            o.added += t.added;
+            o.removed += t.removed;
+            o.writing = o.writing or t.writing;
+            o.running = o.running or e.state.isWorking();
+            out = o;
+        };
+    }
+    return out;
+}
+
+/// "Claude \u{B7} tab name" for each agent whose turn changed `path`, comma separated (Kore `Touch.help`, the explorer's
+/// "Changed by" hover). Null when none did.
+pub fn touchHelp(w: *Win, path: []const u8, buf: []u8) ?[]const u8 {
+    var n: usize = 0;
+    for (entries.items) |e| {
+        if (e.uid != w.uid) continue;
+        const hit = for (e.touches) |t| {
+            if (std.mem.eql(u8, t.path, path)) break true;
+        } else false;
+        if (!hit) continue;
+        const prov = control.providerName(if (e.reading()) |r| r.provider else .claude);
+        const part = std.fmt.bufPrint(buf[n..], "{s}{s} \u{B7} {s}", .{ if (n > 0) ", " else "", prov, w.model.displayTitle(e.tab) }) catch break;
+        n += part.len;
+    }
+    return if (n == 0) null else buf[0..n];
+}
+
+/// True when a changed file lies under `dir` (Kore `Workspace.folders(of:)`): the folder's row shows a point.
+pub fn folderTouched(w: *Win, dir: []const u8) bool {
+    for (entries.items) |e| {
+        if (e.uid != w.uid) continue;
+        for (e.touches) |t| if (t.path.len > dir.len and t.path[dir.len] == '/' and std.mem.startsWith(u8, t.path, dir)) return true;
+    }
+    return false;
+}
+
+const key_return: u32 = 36;
+const key_tab: u32 = 48;
+const key_escape: u32 = 53;
+const key_c: u32 = 8;
+const key_e: u32 = 14;
+const key_u: u32 = 32;
+const mod_shift: c_uint = 1;
+const mod_ctrl: c_uint = 2;
+
+pub const Entry = struct {
+    uid: u64,
+    pane: ws.Id,
+    tab: ws.Id,
+    state: st.Tab = .{},
+    pending: control.Pending = .{},
+    attached_at: i64 = 0,
+    launched_id: [64]u8 = undefined,
+    launched_len: u8 = 0,
+    kiro_dir: [700]u8 = undefined,
+    kiro_dir_len: u16 = 0,
+    transcript: [700]u8 = undefined,
+    transcript_len: u16 = 0,
+    notice: [120]u8 = undefined,
+    notice_len: u8 = 0,
+    notice_until: i64 = 0,
+    copied_until: i64 = 0,
+    checkpointed: bool = false,
+    tick_no: u32 = 0,
+    /// A mode, relaunch or reload in progress: the bar shows "· pending".
+    busy_job: bool = false,
+    /// The files the latest Claude turn changed, read from the transcript (explorer marks, path row, notice bar).
+    touches: []Touch = &.{},
+    touch_sig: u64 = 0,
+    touch_changed: bool = false,
+
+    pub fn reading(self: *const Entry) ?*const st.Reading {
+        return if (self.state.reading) |*r| r else null;
+    }
+    pub fn launchedId(self: *const Entry) ?[]const u8 {
+        return if (self.launched_len == 0) null else self.launched_id[0..self.launched_len];
+    }
+    pub fn noticeText(self: *const Entry, now: i64) ?[]const u8 {
+        return if (self.notice_len > 0 and now < self.notice_until) self.notice[0..self.notice_len] else null;
+    }
+};
+
+var entries: std.ArrayList(*Entry) = .empty;
+var started = false;
+var tick_count: u64 = 0;
+
+/// The bar and the sidebar redraw through this (set by ui/agentbar.zig).
+pub var on_change: ?*const fn (w: *Win) void = null;
+/// History rows reload through this when a listing arrives (set by ui/historyui.zig).
+pub var on_history: ?*const fn () void = null;
+
+fn cfg() *const @import("../app/config.zig").Config {
+    return &runtime.settings;
+}
+
+fn supportPath(buf: []u8, comptime name: []const u8) ?[:0]const u8 {
+    var sb: [500]u8 = undefined;
+    const dir = paths.supportDir(&sb) orelse return null;
+    return fsutil.pathZ(buf, "{s}/" ++ name, .{dir});
+}
+
+fn find(uid: u64, pane: ws.Id) ?*Entry {
+    for (entries.items) |e| if (e.uid == uid and e.pane == pane) return e;
+    return null;
+}
+
+fn surfaceOf(e: *const Entry) ?*Surface {
+    const w = window.byUid(e.uid) orelse return null;
+    const s = w.surfaces.get(e.pane) orelse return null;
+    return if (surface_view.isLive(s)) s else null;
+}
+
+/// The agent entry of a tab (its active pane first).
+pub fn entryOfTab(w: *Win, tab: ws.Id) ?*Entry {
+    const t = w.model.tab(tab) orelse return null;
+    if (find(w.uid, t.active_pane)) |e| return e;
+    for (entries.items) |e| if (e.uid == w.uid and e.tab == tab) return e;
+    return null;
+}
+
+pub fn entryOfActive(w: *Win) ?*Entry {
+    return entryOfTab(w, w.model.active);
+}
+
+pub fn tabWorking(w: *Win, tab: ws.Id) bool {
+    const e = entryOfTab(w, tab) orelse return false;
+    return e.state.isWorking();
+}
+
+/// The most urgent state among the agents in a board's tiles (Kore `BoardModel.urgent`): one that needs the
+/// owner, else one that works. MeowTerm has no failed, stuck or unseen state for an agent.
+pub const BoardState = enum { idle, working, waiting };
+
+pub fn boardState(w: *Win, tab: ws.Id) BoardState {
+    const t = w.model.tab(tab) orelse return .idle;
+    if (!t.isBoard()) return .idle;
+    var ids: std.ArrayList(ws.Id) = .empty;
+    defer ids.deinit(std.heap.c_allocator);
+    t.panes.leaves(&ids) catch return .idle;
+    var out: BoardState = .idle;
+    for (ids.items) |pid| {
+        const e = find(w.uid, pid) orelse continue;
+        const r = e.reading() orelse continue;
+        if (r.needs_you) return .waiting;
+        if (r.working) out = .working;
+    }
+    return out;
+}
+
+/// Tabs of `w` whose sidebar row has a detail line, so the row is two lines high.
+pub fn tallTabs(w: *Win, out: []ws.Id) usize {
+    if (!cfg().agent_sidebar_detail) return 0;
+    var n: usize = 0;
+    for (entries.items) |e| {
+        if (e.uid != w.uid or n >= out.len) continue;
+        if (e.reading() == null or w.model.tab(e.tab) == null) continue;
+        out[n] = e.tab;
+        n += 1;
+    }
+    return n;
+}
+
+/// True while any tab of the group works: a folded group shows a dot for it.
+pub fn groupWorking(w: *Win, g: *const ws.Group) bool {
+    for (g.tabs.items) |t| if (tabWorking(w, t.id)) return true;
+    return false;
+}
+
+/// The urgent state among the tabs of a group (Kore `FoldedPoint`): one that waits for an answer, else one that works.
+pub fn groupState(w: *Win, g: *const ws.Group) BoardState {
+    var out: BoardState = .idle;
+    for (g.tabs.items) |t| {
+        if (entryOfTab(w, t.id)) |e| if (e.reading()) |r| if (r.needs_you) return .waiting;
+        if (tabWorking(w, t.id)) out = .working;
+    }
+    return out;
+}
+
+pub fn windowWorking(w: *Win) bool {
+    for (entries.items) |e| if (e.uid == w.uid and e.state.isWorking()) return true;
+    return false;
+}
+
+pub fn workingCount() usize {
+    var n: usize = 0;
+    for (entries.items) |e| if (e.state.isWorking()) {
+        n += 1;
+    };
+    return n;
+}
+
+pub fn windowClosed(w: *Win) void {
+    var i: usize = 0;
+    while (i < entries.items.len) {
+        if (entries.items[i].uid == w.uid) {
+            gpa.destroy(entries.items[i]);
+            _ = entries.swapRemove(i);
+        } else i += 1;
+    }
+}
+
+/// `a` is "Claude · model", `b` is "folder · Working · 2 agents": the two detail lines of Kore's `TabDetail`.
+pub const SidebarInfo = struct { a: []const u8, b: []const u8, working: bool, claude: bool, needs_you: bool };
+
+/// The two detail lines under an agent tab's name, or null for a plain terminal (or when the detail is off).
+/// Both slices point into `buf` (at least 192 bytes).
+pub fn sidebarInfo(w: *Win, tab: ws.Id, buf: []u8) ?SidebarInfo {
+    if (!cfg().agent_sidebar_detail) return null;
+    const e = entryOfTab(w, tab) orelse return null;
+    const r = e.reading() orelse return null;
+    var b1: [80]u8 = undefined;
+    var b2: [96]u8 = undefined;
+    const folder = if (w.model.paneRef(e.pane)) |p| (p.cwd orelse "") else "";
+    const lines = st.detailLines(&b1, &b2, folder, e.state) orelse return null;
+    const la = @min(lines.a.len, buf.len / 2);
+    const lb = @min(lines.b.len, buf.len - la);
+    @memcpy(buf[0..la], lines.a[0..la]);
+    @memcpy(buf[la..][0..lb], lines.b[0..lb]);
+    return .{ .a = buf[0..la], .b = buf[la..][0..lb], .working = r.working, .claude = r.provider == .claude, .needs_you = r.needs_you };
+}
+
+// Starting the poll
+
+pub fn start() void {
+    if (started) return;
+    started = true;
+    loadStore();
+    loadRestore();
+    u.onMainAfter(2500, null, restoreCb);
+    u.onMainAfter(1000, null, tickCb);
+}
+
+fn tickCb(_: ?*anyopaque) callconv(.c) void {
+    tick();
+    u.onMainAfter(1000, null, tickCb);
+}
+
+const media_nodes = [_][]const u8{ "node", "bun", "deno", "env" };
+
+fn foregroundProvider(pid: i64) ?Provider {
+    var pb: [1024]u8 = undefined;
+    const exe = procinfo.exePath(pid, &pb) orelse return null;
+    if (files.providerOfProcess(exe, null)) |p| return p;
+    const base = std.fs.path.basename(exe);
+    for (media_nodes) |n| if (std.mem.eql(u8, base, n)) {
+        var ab: [8192]u8 = undefined;
+        const a = procinfo.args(pid, &ab) orelse return null;
+        return files.providerOfProcess(exe, a.argv1);
+    };
+    // `claude` can also show up as its version folder name; argv0 says what the user typed.
+    var ab: [8192]u8 = undefined;
+    if (procinfo.args(pid, &ab)) |a| return files.providerOfProcess(a.argv0, null);
+    return null;
+}
+
+pub fn tick() void {
+    tick_count += 1;
+    const now = fsutil.now();
+    for (window.wins.items) |w| {
+        if (w.dead) continue;
+        var it = w.surfaces.iterator();
+        while (it.next()) |kv| {
+            const s = kv.value_ptr.*;
+            if (s.tab == 0 or !surface_view.isLive(s)) continue; // bottom panel shells are never agents
+            pollPane(w, kv.key_ptr.*, s, now);
+        }
+    }
+    // Entries of panes that no longer exist.
+    var i: usize = 0;
+    while (i < entries.items.len) {
+        const e = entries.items[i];
+        const alive = if (window.byUid(e.uid)) |w| w.surfaces.contains(e.pane) else false;
+        if (!alive) {
+            freeTouches(e);
+            gpa.destroy(e);
+            _ = entries.swapRemove(i);
+        } else i += 1;
+    }
+    runQueues();
+    saveAgentTabs();
+    updateAwake(now);
+    refreshUsageIfDue(now);
+}
+
+fn pollPane(w: *Win, pane: ws.Id, s: *Surface, now: i64) void {
+    const existing = find(w.uid, pane);
+    const fg = s.foregroundPid();
+    const cur: ?st.Attach = if (existing) |e| e.state.attach else null;
+    const cur_alive = if (cur) |c| fsutil.alive(c.pid) else false;
+    const fg_provider: ?Provider = if (cur != null and cur_alive) null else if (fg > 0) foregroundProvider(fg) else null;
+    const att = st.nextAttach(cur, fg, fg_provider, cur_alive);
+    if (att == null) {
+        if (existing) |e| {
+            _ = st.step(&e.state, null, now);
+            e.state.attach = null;
+            removeEntry(e);
+            if (on_change) |f| f(w);
+        }
+        return;
+    }
+    const e = existing orelse blk: {
+        const ne = gpa.create(Entry) catch return;
+        ne.* = .{ .uid = w.uid, .pane = pane, .tab = s.tab, .attached_at = now };
+        takeLaunch(ne, att.?.provider);
+        entries.append(gpa, ne) catch {
+            gpa.destroy(ne);
+            return;
+        };
+        break :blk ne;
+    };
+    e.tab = s.tab;
+    if (e.state.attach == null or e.state.attach.?.pid != att.?.pid) {
+        // A different CLI took over: start clean.
+        e.state = .{};
+        e.attached_at = now;
+        e.kiro_dir_len = 0;
+        e.transcript_len = 0;
+        freeTouches(e);
+        e.touch_sig = 0;
+        e.checkpointed = false;
+    }
+    e.state.attach = att;
+    e.tick_no +%= 1;
+    const visible = w.model.active == s.tab;
+    var r = read(e, w, s, att.?, visible);
+    const before_working = e.state.isWorking();
+    const ev = st.step(&e.state, r, now);
+    _ = &r;
+    const bg = !visible or !(u.app().getProperty(bool, "isActive"));
+    if (ev.finished) {
+        notify.alert(.finished, bg);
+        if (cfg().agent_kiro_checkpoint) checkpointIfDue(e, s);
+    }
+    if (ev.needs_you) notify.alert(.approval, bg);
+    if (ev.started or ev.finished or ev.needs_you or ev.detached or before_working != e.state.isWorking() or e.tick_no % 5 == 0 or e.touch_changed) {
+        e.touch_changed = false;
+        if (on_change) |f| f(w);
+    }
+}
+
+fn removeEntry(e: *Entry) void {
+    if (std.mem.indexOfScalar(*Entry, entries.items, e)) |i| _ = entries.swapRemove(i);
+    freeTouches(e);
+    gpa.destroy(e);
+}
+
+// Reading one agent
+
+const Screen = struct {
+    text: ?[]u8,
+    fn deinit(self: Screen) void {
+        if (self.text) |t| gpa.free(t);
+    }
+};
+
+fn read(e: *Entry, w: *Win, s: *Surface, att: st.Attach, visible: bool) ?st.Reading {
+    var r = st.Reading{ .provider = att.provider, .pid = att.pid };
+    // A hidden tab keeps polling `working` so its alert fires, but skips the heavy reads.
+    const heavy = visible and e.tick_no % 2 == 0;
+    const screen = Screen{ .text = if (visible) s.readScreen(gpa) else null };
+    defer screen.deinit();
+    const folder = if (w.model.paneRef(e.pane)) |p| (p.cwd orelse "") else "";
+    switch (att.provider) {
+        .claude => readClaude(e, &r, att.pid, folder, screen.text, heavy),
+        .kiro => readKiro(e, &r, folder, screen.text, heavy),
+    }
+    if (!r.working and screen.text != null) r.needs_you = st.screenNeedsApproval(att.provider, screen.text.?);
+    return r;
+}
+
+fn readClaude(e: *Entry, r: *st.Reading, pid: i64, folder: []const u8, screen: ?[]const u8, heavy: bool) void {
+    var cb: [512]u8 = undefined;
+    const cdir = fsutil.claudeDir(&cb) orelse return;
+    var pb: [700]u8 = undefined;
+    if (fsutil.pathZ(&pb, "{s}/sessions/{d}.json", .{ cdir, pid })) |p| {
+        if (fsutil.readFile(gpa, p, 64 * 1024)) |json| {
+            defer gpa.free(json);
+            var idb: [64]u8 = undefined;
+            if (files.claudeLiveBySessionPid(gpa, json, pid, &idb)) |live| {
+                r.working = live.busy;
+                r.remote = live.remote;
+                r.setSession(live.id);
+            }
+        }
+    }
+    if (r.sessionId() == null) if (e.launchedId()) |id| r.setSession(id);
+    if (screen) |sc| if (files.claudeScreenMode(sc)) |m| r.setMode(m.id());
+    if (!heavy) return;
+    const id = r.sessionId() orelse return;
+    if (e.transcript_len == 0) findTranscript(e, cdir, folder, id);
+    if (e.transcript_len > 0) {
+        var tb: [700]u8 = undefined;
+        const tp = fsutil.pathZ(&tb, "{s}", .{e.transcript[0..e.transcript_len]}) orelse return;
+        if (fsutil.tailOf(gpa, tp, 128 * 1024)) |tail| {
+            defer gpa.free(tail);
+            refreshTouches(e, tail, false);
+            if (files.claudeModel(tail)) |m| r.setModel(m);
+            if (files.claudeContext(tail)) |c| r.context = c.fraction;
+        }
+        r.sub_agents = countSubAgents(cdir, e.transcript[0..e.transcript_len]);
+    }
+    var sb: [700]u8 = undefined;
+    if (fsutil.pathZ(&sb, "{s}/settings.json", .{cdir})) |sp| if (fsutil.readFile(gpa, sp, 256 * 1024)) |json| {
+        defer gpa.free(json);
+        var mb: [64]u8 = undefined;
+        var eb: [16]u8 = undefined;
+        const cs = files.claudeSettings(gpa, json, &mb, &eb);
+        if (r.modelName() == null) if (cs.model) |m| r.setModel(m);
+        if (cs.effort) |ef| r.setEffort(ef);
+    };
+}
+
+/// `<claude>/projects/<key>/<id>.jsonl`, by the folder's key first, else by looking in every project folder.
+fn findTranscript(e: *Entry, cdir: []const u8, folder: []const u8, id: []const u8) void {
+    var kb: [700]u8 = undefined;
+    var pb: [1100]u8 = undefined;
+    if (folder.len > 0) if (files.claudeProjectKey(folder, &kb)) |key| {
+        if (fsutil.pathZ(&pb, "{s}/projects/{s}/{s}.jsonl", .{ cdir, key, id })) |p| if (fsutil.exists(p)) return setTranscript(e, p);
+    };
+    var rb: [700]u8 = undefined;
+    const root = fsutil.pathZ(&rb, "{s}/projects", .{cdir}) orelse return;
+    var dirs = fsutil.listDir(gpa, root);
+    defer fsutil.freeNames(gpa, &dirs);
+    for (dirs.items) |d| {
+        if (fsutil.pathZ(&pb, "{s}/{s}/{s}.jsonl", .{ root, d, id })) |p| if (fsutil.exists(p)) return setTranscript(e, p);
+    }
+}
+
+fn setTranscript(e: *Entry, p: []const u8) void {
+    if (p.len > e.transcript.len) return;
+    @memcpy(e.transcript[0..p.len], p);
+    e.transcript_len = @intCast(p.len);
+}
+
+/// Sub-agent transcripts touched in the last 15 s: `<session>/subagents/agent-*.jsonl` beside the transcript.
+fn countSubAgents(cdir: []const u8, transcript: []const u8) u32 {
+    _ = cdir;
+    const base = std.mem.trimEnd(u8, transcript, ".jsonl");
+    var db: [800]u8 = undefined;
+    const dir = fsutil.pathZ(&db, "{s}/subagents", .{base}) orelse return 0;
+    var names = fsutil.listDir(gpa, dir);
+    defer fsutil.freeNames(gpa, &names);
+    var n: u32 = 0;
+    const now = fsutil.now();
+    for (names.items) |name| {
+        if (!std.mem.startsWith(u8, name, "agent-")) continue;
+        var fb: [900]u8 = undefined;
+        const p = fsutil.pathZ(&fb, "{s}/{s}", .{ dir, name }) orelse continue;
+        if (fsutil.stat(p)) |s| if (now - s.mtime <= 15) {
+            n += 1;
+        };
+    }
+    return n;
+}
+
+/// The sub-agent transcripts of an agent tab, newest first (Claude only). Names are owned by `a`.
+pub fn subAgentList(a: std.mem.Allocator, e: *const Entry) []subagents.Row {
+    if (e.transcript_len == 0) return &.{};
+    const base = std.mem.trimEnd(u8, e.transcript[0..e.transcript_len], ".jsonl");
+    var db: [800]u8 = undefined;
+    const dir = fsutil.pathZ(&db, "{s}/subagents", .{base}) orelse return &.{};
+    var names = fsutil.listDir(gpa, dir);
+    defer fsutil.freeNames(gpa, &names);
+    var rows: std.ArrayList(subagents.Row) = .empty;
+    for (names.items) |name| {
+        if (!subagents.validName(name)) continue;
+        var fb: [900]u8 = undefined;
+        const p = fsutil.pathZ(&fb, "{s}/{s}", .{ dir, name }) orelse continue;
+        const s = fsutil.stat(p) orelse continue;
+        rows.append(a, .{ .name = a.dupe(u8, name) catch continue, .mtime = s.mtime }) catch {};
+    }
+    subagents.newestFirst(rows.items);
+    return rows.items[0..@min(rows.items.len, 20)];
+}
+
+/// Opens sub-agent number `index` of the tab as a new tab that shows its transcript in `less`.
+pub fn openSubAgent(w: *Win, tab: ws.Id, index: usize) void {
+    const e = entryOfTab(w, tab) orelse return;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const rows = subAgentList(arena.allocator(), e);
+    if (index >= rows.len) return;
+    const base = std.mem.trimEnd(u8, e.transcript[0..e.transcript_len], ".jsonl");
+    var fb: [900]u8 = undefined;
+    const file = fsutil.pathZ(&fb, "{s}/subagents/{s}", .{ base, rows[index].name }) orelse return;
+    var sp: [600]u8 = undefined;
+    const script_p = supportPath(&sp, "subagent-view.pl") orelse return;
+    paths.makeParents(script_p);
+    if (!fsutil.writeAtomic(script_p, subagents.script)) return;
+    const cmd = subagents.viewCommand(gpa, script_p, file) catch return;
+    defer gpa.free(cmd);
+    const folder: ?[]const u8 = if (w.model.paneRef(e.pane)) |p| p.cwd else null;
+    const made = w.model.newTab(.{ .cwd = folder, .focus = true, .where = .end }) catch return;
+    var tb: [64]u8 = undefined;
+    w.model.setUserTitle(made.tab, std.fmt.bufPrint(&tb, "Sub-agent {s}", .{rows[index].name["agent-".len..@min(rows[index].name.len - ".jsonl".len, "agent-".len + 8)]}) catch "Sub-agent") catch {};
+    window.changed(w);
+    typeLineLater(w.uid, made.pane, cmd, 450);
+}
+
+fn readKiro(e: *Entry, r: *st.Reading, folder: []const u8, screen: ?[]const u8, heavy: bool) void {
+    if (e.kiro_dir_len == 0 and (heavy or e.tick_no < 3)) findKiroSession(e, folder);
+    if (e.kiro_dir_len > 0) {
+        var jb: [800]u8 = undefined;
+        if (fsutil.pathZ(&jb, "{s}/session.json", .{e.kiro_dir[0..e.kiro_dir_len]})) |jp| {
+            if (fsutil.readFile(gpa, jp, 1024 * 1024)) |json| {
+                defer gpa.free(json);
+                if (files.kiroSession(gpa, json, folder, 0, "*")) |ks| {
+                    r.setSession(ks.id());
+                    r.working = ks.working;
+                    if (ks.model()) |m| r.setModel(m);
+                    if (ks.mode) |m| r.setMode(m);
+                }
+            }
+        }
+    }
+    if (screen) |sc| if (files.kiroFooter(sc)) |f| {
+        if (f.mode) |m| r.setMode(m);
+        if (f.model) |m| r.setModel(m);
+        if (f.effort) |ef| r.setEffort(ef);
+    };
+    if (!heavy or e.kiro_dir_len == 0) return;
+    var mb: [800]u8 = undefined;
+    if (fsutil.pathZ(&mb, "{s}/messages.jsonl", .{e.kiro_dir[0..e.kiro_dir_len]})) |mp| if (fsutil.tailOf(gpa, mp, 128 * 1024)) |tail| {
+        defer gpa.free(tail);
+        refreshTouches(e, tail, true);
+        if (files.kiroContext(tail)) |c| r.context = c.fraction;
+    };
+}
+
+/// The session folder `~/.kiro/sessions/<hash>/sess_<id>`: by id when we resumed one, else the newest
+/// one created since this agent started in the folder (Kore `kiroSession`).
+fn findKiroSession(e: *Entry, folder: []const u8) void {
+    var rb: [600]u8 = undefined;
+    const root = fsutil.pathZ(&rb, "{s}/.kiro/sessions", .{fsutil.home()}) orelse return;
+    var hashes = fsutil.listDir(gpa, root);
+    defer fsutil.freeNames(gpa, &hashes);
+    var best: i64 = 0;
+    for (hashes.items) |h| {
+        var hb: [800]u8 = undefined;
+        const hp = fsutil.pathZ(&hb, "{s}/{s}", .{ root, h }) orelse continue;
+        if (e.launchedId()) |id| {
+            var db: [900]u8 = undefined;
+            if (fsutil.pathZ(&db, "{s}/{s}", .{ hp, id })) |dp| if (fsutil.exists(dp)) return setKiroDir(e, dp);
+            continue;
+        }
+        var names = fsutil.listDir(gpa, hp);
+        defer fsutil.freeNames(gpa, &names);
+        for (names.items) |n| {
+            if (!std.mem.startsWith(u8, n, "sess_")) continue;
+            var jb: [1000]u8 = undefined;
+            const jp = fsutil.pathZ(&jb, "{s}/{s}/session.json", .{ hp, n }) orelse continue;
+            const json = fsutil.readFile(gpa, jp, 1024 * 1024) orelse continue;
+            defer gpa.free(json);
+            const ks = files.kiroSession(gpa, json, folder, e.attached_at, null) orelse continue;
+            if (ks.created_at > best) {
+                best = ks.created_at;
+                var db: [900]u8 = undefined;
+                if (fsutil.pathZ(&db, "{s}/{s}", .{ hp, n })) |dp| setKiroDir(e, dp);
+            }
+        }
+    }
+}
+
+fn setKiroDir(e: *Entry, p: []const u8) void {
+    if (p.len > e.kiro_dir.len) return;
+    @memcpy(e.kiro_dir[0..p.len], p);
+    e.kiro_dir_len = @intCast(p.len);
+}
+
+// What we typed at launch: the id we chose, until the live file shows it
+
+const Launch = struct { uid: u64, pane: ws.Id, provider: Provider, id: [64]u8, len: u8, at: i64 };
+var launches: [8]?Launch = @splat(null);
+
+fn recordLaunch(uid: u64, pane: ws.Id, p: Provider, id: []const u8) void {
+    if (id.len == 0 or id.len > 64) return;
+    var l = Launch{ .uid = uid, .pane = pane, .provider = p, .id = undefined, .len = @intCast(id.len), .at = fsutil.now() };
+    @memcpy(l.id[0..id.len], id);
+    for (&launches) |*slot| if (slot.* == null or fsutil.now() - slot.*.?.at > 30) {
+        slot.* = l;
+        return;
+    };
+    launches[0] = l;
+}
+
+fn takeLaunch(e: *Entry, p: Provider) void {
+    for (&launches) |*slot| if (slot.*) |l| {
+        if (l.uid == e.uid and l.pane == e.pane and l.provider == p and fsutil.now() - l.at <= 30) {
+            @memcpy(e.launched_id[0..l.len], l.id[0..l.len]);
+            e.launched_len = l.len;
+            slot.* = null;
+            return;
+        }
+    };
+}
+
+// Typing into an agent. Text goes in with the terminal's text call and Return follows as a key 80 ms
+// later: a carriage return inside a bracketed paste does not submit (Kore GhosttyChat.swift:312-346).
+
+pub fn setNotice(e: *Entry, msg: []const u8) void {
+    const n = @min(msg.len, e.notice.len);
+    @memcpy(e.notice[0..n], msg[0..n]);
+    e.notice_len = @intCast(n);
+    e.notice_until = fsutil.now() + 6;
+    if (window.byUid(e.uid)) |w| if (on_change) |f| f(w);
+}
+
+const PaneRef = struct { uid: u64, pane: ws.Id };
+
+fn paneSurface(uid: u64, pane: ws.Id) ?*Surface {
+    const w = window.byUid(uid) orelse return null;
+    const s = w.surfaces.get(pane) orelse return null;
+    return if (surface_view.isLive(s)) s else null;
+}
+
+fn returnCb(ctx: ?*anyopaque) callconv(.c) void {
+    const r: *PaneRef = @ptrCast(@alignCast(ctx.?));
+    defer gpa.destroy(r);
+    if (paneSurface(r.uid, r.pane)) |s| s.pressKey(key_return, 0, '\r');
+}
+
+/// `text` then Return, into pane `pane` of window `uid`.
+fn typeLine(uid: u64, pane: ws.Id, text: []const u8) void {
+    const s = paneSurface(uid, pane) orelse return;
+    s.sendText(text);
+    const r = gpa.create(PaneRef) catch return;
+    r.* = .{ .uid = uid, .pane = pane };
+    u.onMainAfter(control.return_delay_ms, r, returnCb);
+}
+
+/// Types a line into a running agent when the screen allows it. False with a notice when it does not.
+fn typeIntoAgent(e: *Entry, text: []const u8) bool {
+    const s = surfaceOf(e) orelse return false;
+    const r = e.reading() orelse return false;
+    var draft: files.Draft = .empty;
+    var screen: ?[]u8 = null;
+    if (r.provider == .claude) {
+        screen = s.readScreen(gpa);
+        if (screen) |sc| draft = files.claudeDraft(sc);
+    }
+    defer if (screen) |sc| gpa.free(sc);
+    switch (control.typePlan(r.provider, draft)) {
+        .refuse => |why| {
+            setNotice(e, why);
+            return false;
+        },
+        .cut_then_type => {
+            s.pressKey(key_e, mod_ctrl, 'e');
+            s.pressKey(key_u, mod_ctrl, 'u');
+            setNotice(e, "Your draft was cut. Ctrl+Y brings it back.");
+        },
+        .type => {},
+    }
+    typeLine(e.uid, e.pane, text);
+    return true;
+}
+
+fn slash(e: *Entry, verb: []const u8, arg: []const u8) bool {
+    const text = (control.slashCommand(gpa, verb, arg) catch return false) orelse {
+        setNotice(e, "That value cannot be typed.");
+        return false;
+    };
+    defer gpa.free(text);
+    return typeIntoAgent(e, text);
+}
+
+// Picks from the bar. A pick made while the agent works is queued (control.Pending).
+
+fn workingOf(e: *const Entry) bool {
+    return e.state.isWorking();
+}
+
+pub fn pickModel(e: *Entry, id: []const u8) void {
+    if (e.pending.pick(.model, id, workingOf(e), false)) _ = slash(e, "model", id);
+    redraw(e);
+}
+
+pub fn pickEffort(e: *Entry, level: []const u8) void {
+    if (e.pending.pick(.effort, level, workingOf(e), false)) _ = slash(e, "effort", level);
+    redraw(e);
+}
+
+pub fn toggleRemote(e: *Entry) void {
+    const r = e.reading() orelse return;
+    if (r.provider != .claude or r.remote) return;
+    if (e.pending.pick(.remote, "on", workingOf(e), false)) applyRemote(e);
+    redraw(e);
+}
+
+fn applyRemote(e: *Entry) void {
+    const w = window.byUid(e.uid) orelse return;
+    _ = slash(e, "remote-control", w.model.displayTitle(e.tab));
+}
+
+pub fn pickMode(e: *Entry, target: []const u8) void {
+    const r = e.reading() orelse return;
+    const cur = r.modeId() orelse (if (r.provider == .claude) "default" else "vibe");
+    const action = control.modeAction(r.provider, cur, target);
+    switch (action) {
+        .none => {},
+        .unavailable => |why| setNotice(e, why),
+        .shift_tab => {
+            if (e.pending.pick(.mode, target, workingOf(e), true)) startModeJob(e, target);
+        },
+        .relaunch => {
+            if (e.pending.pick(.mode, target, workingOf(e), false)) startRelaunch(e, target);
+        },
+    }
+    redraw(e);
+}
+
+fn redraw(e: *Entry) void {
+    if (window.byUid(e.uid)) |w| if (on_change) |f| f(w);
+}
+
+fn applyPending(e: *Entry, field: control.Field, v: []const u8) void {
+    switch (field) {
+        .model => _ = slash(e, "model", v),
+        .effort => _ = slash(e, "effort", v),
+        .remote => applyRemote(e),
+        .mode => pickModeNow(e, v),
+    }
+}
+
+fn pickModeNow(e: *Entry, target: []const u8) void {
+    const r = e.reading() orelse return;
+    const cur = r.modeId() orelse (if (r.provider == .claude) "default" else "vibe");
+    switch (control.modeAction(r.provider, cur, target)) {
+        .shift_tab => startModeJob(e, target),
+        .relaunch => startRelaunch(e, target),
+        else => {},
+    }
+}
+
+fn runQueues() void {
+    for (entries.items) |e| {
+        if (e.busy_job) continue;
+        if (e.pending.next(workingOf(e))) |n| {
+            applyPending(e, n.field, n.buf[0..n.len]);
+            redraw(e);
+        }
+    }
+}
+
+// Jobs: a mode change by Shift+Tab (closed loop on the footer) and a restart of the CLI
+
+const ModeJob = struct { uid: u64, pane: ws.Id, target: [24]u8, target_len: u8, left: u32 };
+
+fn startModeJob(e: *Entry, target: []const u8) void {
+    const s = surfaceOf(e) orelse return;
+    if (target.len > 24) return;
+    const job = gpa.create(ModeJob) catch return;
+    job.* = .{ .uid = e.uid, .pane = e.pane, .target = undefined, .target_len = @intCast(target.len), .left = 4 + 3 };
+    @memcpy(job.target[0..target.len], target);
+    e.busy_job = true;
+    s.pressKey(key_tab, mod_shift, 0);
+    job.left -= 1;
+    u.onMainAfter(control.shift_tab_wait_ms, job, modeStep);
+}
+
+fn modeStep(ctx: ?*anyopaque) callconv(.c) void {
+    const job: *ModeJob = @ptrCast(@alignCast(ctx.?));
+    const e = find(job.uid, job.pane);
+    const s = paneSurface(job.uid, job.pane);
+    if (e == null or s == null) return gpa.destroy(job);
+    const target = job.target[0..job.target_len];
+    const screen = s.?.readScreen(gpa);
+    defer if (screen) |sc| gpa.free(sc);
+    const now_mode: ?files.ClaudeMode = if (screen) |sc| files.claudeScreenMode(sc) else null;
+    if (now_mode) |m| if (std.mem.eql(u8, m.id(), target)) {
+        if (std.mem.eql(u8, target, "default") or std.mem.eql(u8, target, "acceptEdits") or std.mem.eql(u8, target, "plan") or std.mem.eql(u8, target, "auto")) rememberClaudeMode(target);
+        e.?.busy_job = false;
+        redraw(e.?);
+        return gpa.destroy(job);
+    };
+    if (job.left == 0) {
+        e.?.busy_job = false;
+        setNotice(e.?, "Could not reach that mode.");
+        return gpa.destroy(job);
+    }
+    job.left -= 1;
+    s.?.pressKey(key_tab, mod_shift, 0);
+    u.onMainAfter(control.shift_tab_wait_ms, job, modeStep);
+}
+
+const RelaunchJob = struct {
+    uid: u64,
+    pane: ws.Id,
+    provider: Provider,
+    id: [64]u8,
+    id_len: u8,
+    kiro_mode: [8]u8,
+    kiro_mode_len: u8,
+    pid: i64,
+    deadline: i64,
+    stage: enum { wait_exit, typed },
+};
+
+/// Kiro mode change (`--mode`) or Reload: leave the CLI with its own exit command, wait for the shell to
+/// have the terminal back, type the resume command. Only when the agent is idle (the queue waits otherwise).
+/// Unverified: that `/quit` (Kiro) and `/exit` (Claude) end the CLI at once in every state.
+fn startRelaunch(e: *Entry, kiro_mode: ?[]const u8) void {
+    const r = e.reading() orelse return;
+    const id = r.sessionId() orelse {
+        setNotice(e, "No session id yet. Try again in a moment.");
+        return;
+    };
+    if (id.len > 64) return;
+    const verb: []const u8 = if (r.provider == .claude) "exit" else "quit";
+    const att = e.state.attach orelse return;
+    if (!slash(e, verb, "")) return;
+    const job = gpa.create(RelaunchJob) catch return;
+    job.* = .{ .uid = e.uid, .pane = e.pane, .provider = r.provider, .id = undefined, .id_len = @intCast(id.len), .kiro_mode = undefined, .kiro_mode_len = 0, .pid = att.pid, .deadline = fsutil.now() + 10, .stage = .wait_exit };
+    @memcpy(job.id[0..id.len], id);
+    if (kiro_mode) |m| if (m.len <= 8) {
+        @memcpy(job.kiro_mode[0..m.len], m);
+        job.kiro_mode_len = @intCast(m.len);
+    };
+    e.busy_job = true;
+    u.onMainAfter(300, job, relaunchStep);
+}
+
+pub fn reload(e: *Entry) void {
+    const r = e.reading() orelse return;
+    if (workingOf(e)) {
+        setNotice(e, "Reload waits until the turn ends.");
+        return;
+    }
+    _ = r;
+    startRelaunch(e, null);
+}
+
+fn relaunchStep(ctx: ?*anyopaque) callconv(.c) void {
+    const job: *RelaunchJob = @ptrCast(@alignCast(ctx.?));
+    const e = find(job.uid, job.pane);
+    if (e == null) return gpa.destroy(job);
+    if (fsutil.alive(job.pid)) {
+        if (fsutil.now() > job.deadline) {
+            e.?.busy_job = false;
+            setNotice(e.?, "The CLI did not exit.");
+            return gpa.destroy(job);
+        }
+        return u.onMainAfter(300, job, relaunchStep);
+    }
+    e.?.busy_job = false;
+    const mode: ?[]const u8 = if (job.kiro_mode_len > 0) job.kiro_mode[0..job.kiro_mode_len] else null;
+    const cmd = control.command(gpa, .{
+        .provider = job.provider,
+        .session_id = job.id[0..job.id_len],
+        .resume_existing = true,
+        .mode = if (job.provider == .claude) claudeStartMode() else null,
+        .kiro_mode = mode,
+    }) catch return gpa.destroy(job);
+    defer gpa.free(cmd);
+    // The shell needs a moment to draw its prompt before the line goes in.
+    const uid = job.uid;
+    const pane = job.pane;
+    gpa.destroy(job);
+    typeLineLater(uid, pane, cmd, 400);
+}
+
+const LaterJob = struct { uid: u64, pane: ws.Id, text: []u8 };
+
+fn typeLineLater(uid: u64, pane: ws.Id, text: []const u8, ms: u64) void {
+    const j = gpa.create(LaterJob) catch return;
+    j.* = .{ .uid = uid, .pane = pane, .text = gpa.dupe(u8, text) catch {
+        gpa.destroy(j);
+        return;
+    } };
+    u.onMainAfter(ms, j, laterCb);
+}
+
+fn laterCb(ctx: ?*anyopaque) callconv(.c) void {
+    const j: *LaterJob = @ptrCast(@alignCast(ctx.?));
+    defer {
+        gpa.free(j.text);
+        gpa.destroy(j);
+    }
+    typeLine(j.uid, j.pane, j.text);
+}
+
+/// Stop (⌘.): Escape for Claude, Ctrl+C for Kiro. Unverified against the live CLIs.
+pub fn stop(e: *Entry) void {
+    const s = surfaceOf(e) orelse return;
+    const r = e.reading() orelse return;
+    if (!workingOf(e)) return;
+    switch (control.stopKey(r.provider)) {
+        .escape => s.pressKey(key_escape, 0, 0),
+        .ctrl_c => s.pressKey(key_c, mod_ctrl, 'c'),
+    }
+}
+
+// Launch buttons, history open, copy
+
+var last_claude_mode: [24]u8 = undefined;
+var last_claude_mode_len: u8 = 0;
+
+fn rememberClaudeMode(m: []const u8) void {
+    if (m.len > last_claude_mode.len) return;
+    @memcpy(last_claude_mode[0..m.len], m);
+    last_claude_mode_len = @intCast(m.len);
+    var pb: [600]u8 = undefined;
+    if (supportPath(&pb, "agent-last-mode")) |p| _ = fsutil.writeAtomic(p, m);
+}
+
+/// The mode a new Claude starts in: the key, or the last one used when it says `last`.
+fn claudeStartMode() []const u8 {
+    const m = cfg().agent_claude_mode;
+    if (std.mem.eql(u8, m, "manual")) return "default";
+    if (!std.mem.eql(u8, m, "last")) return m;
+    if (last_claude_mode_len == 0) {
+        var pb: [600]u8 = undefined;
+        if (supportPath(&pb, "agent-last-mode")) |p| if (fsutil.readFile(gpa, p, 64)) |b| {
+            defer gpa.free(b);
+            const t = std.mem.trim(u8, b, " \t\r\n");
+            if (control.safeWord(t) and t.len <= last_claude_mode.len) {
+                @memcpy(last_claude_mode[0..t.len], t);
+                last_claude_mode_len = @intCast(t.len);
+            }
+        };
+    }
+    return if (last_claude_mode_len == 0) "default" else last_claude_mode[0..last_claude_mode_len];
+}
+
+/// The launch options of Settings > Agents for `p`: mode, model, effort and the CLI's own flags.
+/// An empty value leaves the flag out, so the CLI keeps its own default. The caller adds the session.
+pub fn defaultLaunch(p: Provider) control.Launch {
+    const c = cfg();
+    return switch (p) {
+        .claude => .{
+            .provider = .claude,
+            .mode = claudeStartMode(),
+            .model = if (c.agent_claude_model.len > 0) c.agent_claude_model else null,
+            .effort = if (c.agent_claude_effort.len > 0) c.agent_claude_effort else null,
+            .extra = c.agent_claude_args,
+        },
+        .kiro => .{
+            .provider = .kiro,
+            .kiro_mode = c.agent_kiro_mode,
+            .model = if (c.agent_kiro_model.len > 0) c.agent_kiro_model else null,
+            .effort = if (c.agent_kiro_effort.len > 0) c.agent_kiro_effort else null,
+            .kiro_agent = if (c.agent_kiro_agent.len > 0) c.agent_kiro_agent else null,
+            .trust_all = c.agent_kiro_trust_all,
+            .trust_workspace = c.agent_kiro_trust_workspace,
+            .extra = c.agent_kiro_args,
+        },
+    };
+}
+
+/// The same for a resume of session `id`. Kiro's `--mode` is not sent: the saved session has its own.
+fn resumeLaunch(p: Provider, id: []const u8) control.Launch {
+    var l = defaultLaunch(p);
+    l.session_id = id;
+    l.resume_existing = true;
+    if (p == .kiro) l.kiro_mode = null;
+    return l;
+}
+
+pub fn enabled(p: Provider) bool {
+    return switch (p) {
+        .claude => cfg().agent_enabled_claude,
+        .kiro => cfg().agent_enabled_kiro,
+    };
+}
+
+var installed_flags = [2]bool{ true, true };
+/// When each CLI was last probed (seconds), so a missing one is not searched for on every redraw of the bar.
+var probed_at = [2]i64{ 0, 0 };
+
+pub fn installed(p: Provider) bool {
+    const i = @intFromEnum(p);
+    if (installed_flags[i]) return true;
+    // A CLI installed after start-up counts within a few seconds: about ten stat calls and a folder listing,
+    // at most once per `control.probe_ttl_s` while the flag says no.
+    const now = fsutil.now();
+    if (!control.probeDue(probed_at[i], now)) return false;
+    probed_at[i] = now;
+    const found = cliExists(if (p == .claude) "claude" else "kiro-cli");
+    if (found) installed_flags[i] = true;
+    return found;
+}
+
+/// Types the start command for `p` into the active pane of `w` (an empty shell prompt). The command
+/// takes the mode, model and effort from the config; Kore's badge ignored them.
+pub fn launch(w: *Win, p: Provider) void {
+    const t = w.model.tab(w.model.active) orelse return;
+    const s = w.surfaces.get(t.active_pane) orelse return;
+    if (entryOfTab(w, w.model.active) != null) return;
+    var uuid: [36]u8 = undefined;
+    var bytes: [16]u8 = undefined;
+    arc4random_buf(&bytes, 16);
+    control.uuidFromBytes(&uuid, bytes);
+    var l = defaultLaunch(p);
+    if (p == .claude) {
+        l.session_id = &uuid;
+        l.name = if (t.user_title) |n| n else null;
+    }
+    const cmd = control.command(gpa, l) catch return;
+    defer gpa.free(cmd);
+    if (p == .claude) recordLaunch(w.uid, t.active_pane, .claude, &uuid);
+    _ = s;
+    typeLine(w.uid, t.active_pane, cmd);
+}
+
+extern "c" fn arc4random_buf(buf: *anyopaque, n: usize) void;
+
+/// Opens a history row: focus the tab already running it, else a new tab in its folder that types the resume command.
+pub fn openSession(w: *Win, s: history.Summary) void {
+    _ = openSessionIn(w, s);
+}
+
+fn openSessionIn(w: *Win, s: history.Summary) ?ws.Created {
+    for (entries.items) |e| {
+        if (e.uid != w.uid) continue;
+        const r = e.reading() orelse continue;
+        if (r.provider != s.provider) continue;
+        if (r.sessionId()) |id| if (std.mem.eql(u8, id, s.id)) {
+            w.model.select(e.tab);
+            window.changed(w);
+            return .{ .tab = e.tab, .pane = e.pane };
+        };
+    }
+    if (!control.safeWord(s.id)) return null;
+    const folder: ?[]const u8 = if (s.folder.len > 0 and fsutil.exists(pathZStack(s.folder))) s.folder else (w.model.folder orelse runtime.defaultFolder());
+    const created = w.model.newTab(.{ .cwd = folder, .focus = true }) catch return null;
+    window.changed(w);
+    var rl = resumeLaunch(s.provider, s.id);
+    // "Last used" keeps the mode the session had.
+    if (std.mem.eql(u8, cfg().agent_claude_mode, "last")) rl.mode = null;
+    const cmd = control.command(gpa, rl) catch return created;
+    defer gpa.free(cmd);
+    if (s.provider == .claude) recordLaunch(w.uid, created.pane, .claude, s.id);
+    typeLineLater(w.uid, created.pane, cmd, 450);
+    return created;
+}
+
+const LaunchJob = struct { uid: u64, tab: ws.Id, provider: Provider };
+
+fn launchLaterCb(ctx: ?*anyopaque) callconv(.c) void {
+    const j: *LaunchJob = @ptrCast(@alignCast(ctx.?));
+    defer gpa.destroy(j);
+    const w = window.byUid(j.uid) orelse return;
+    if (w.model.active != j.tab) return;
+    launch(w, j.provider);
+}
+
+/// `meow agent claude|kiro [--resume ID]`: a new tab that starts the agent, or resumes a session.
+/// The folder is `cwd`, else the window's folder, else the default folder.
+pub fn startInNewTab(w: *Win, p: Provider, cwd: ?[]const u8, resume_id: ?[]const u8) !ws.Created {
+    if (resume_id) |id| {
+        var folder: []const u8 = cwd orelse "";
+        if (cwd == null) for (sessions()) |s| if (s.provider == p and std.mem.eql(u8, s.id, id)) {
+            folder = s.folder;
+        };
+        return openSessionIn(w, .{ .provider = p, .id = id, .title = "", .folder = folder }) orelse error.CannotResume;
+    }
+    const folder = cwd orelse w.model.folder orelse runtime.defaultFolder();
+    const created = try w.model.newTab(.{ .cwd = folder, .focus = true, .where = .end });
+    window.changed(w);
+    const j = try gpa.create(LaunchJob);
+    j.* = .{ .uid = w.uid, .tab = created.tab, .provider = p };
+    u.onMainAfter(450, j, launchLaterCb);
+    return created;
+}
+
+/// The sessions for `meow history`: the last scan when there is one, else a scan of the CLIs' own
+/// files now (no helper process). Newest first, at most 200.
+pub fn historyNow(a: std.mem.Allocator) []history.Summary {
+    var all: std.ArrayList(history.Summary) = .empty;
+    if (current_listing != null) {
+        all.appendSlice(a, sessions()) catch {};
+    } else {
+        all.appendSlice(a, listing.scanClaude(a, null)) catch {};
+        var subs: std.ArrayList([]const u8) = .empty;
+        all.appendSlice(a, listing.scanKiroFiles(a, &subs)) catch {};
+    }
+    std.mem.sort(history.Summary, all.items, {}, newer);
+    return all.items[0..@min(all.items.len, 200)];
+}
+
+fn newer(_: void, x: history.Summary, y: history.Summary) bool {
+    return x.updated > y.updated;
+}
+
+fn pathZStack(s: []const u8) [:0]const u8 {
+    const B = struct {
+        var buf: [1024]u8 = undefined;
+    };
+    return fsutil.pathZ(&B.buf, "{s}", .{s}) orelse "/nonexistent";
+}
+
+/// The text the Copy button puts on the pasteboard: `cd '<folder>' && claude --resume <id>`.
+pub fn copyResume(e: *Entry) void {
+    const r = e.reading() orelse return;
+    const id = r.sessionId() orelse return;
+    const w = window.byUid(e.uid) orelse return;
+    const folder = if (w.model.paneRef(e.pane)) |p| (p.cwd orelse "") else "";
+    const text = control.copyResume(gpa, r.provider, folder, id) catch return;
+    defer gpa.free(text);
+    copyText(text);
+    e.copied_until = fsutil.now() + 2;
+    redraw(e);
+}
+
+/// Kiro's 85 percent checkpoint (optional, off by default): after a turn, once per session.
+fn checkpointIfDue(e: *Entry, s: *Surface) void {
+    if (e.checkpointed) return;
+    const r = e.reading() orelse return;
+    if (r.provider != .kiro) return;
+    const c = r.context orelse return;
+    if (c < 0.85) return;
+    const path = cfg().agent_kiro_checkpoint_prompt;
+    if (path.len == 0) return;
+    var pb: [1100]u8 = undefined;
+    var eb: [1100]u8 = undefined;
+    const exp = @import("../app/config.zig").expandHome(path, fsutil.home(), &eb) orelse return;
+    const pz = fsutil.pathZ(&pb, "{s}", .{exp}) orelse return;
+    const text = fsutil.readFile(gpa, pz, 16 * 1024) orelse return;
+    defer gpa.free(text);
+    const trimmed = std.mem.trim(u8, text, " \t\r\n");
+    if (trimmed.len == 0) return;
+    e.checkpointed = true;
+    _ = s;
+    typeLine(e.uid, e.pane, trimmed);
+}
+
+// The history store and the session list
+
+var store: history.Store = history.Store.init(gpa);
+var store_loaded = false;
+/// Set once when a damaged `history.json` was moved aside; the panel shows one line about it.
+pub var reset_notice = false;
+
+pub fn storePtr() *history.Store {
+    if (!store_loaded) loadStore();
+    return &store;
+}
+
+fn loadStore() void {
+    if (store_loaded) return;
+    store_loaded = true;
+    var pb: [600]u8 = undefined;
+    const p = supportPath(&pb, "history.json") orelse return;
+    const r = history.load(gpa, p, fsutil.now());
+    store.deinit();
+    store = r.store;
+    reset_notice = r.reset;
+}
+
+pub fn saveStore() void {
+    var pb: [600]u8 = undefined;
+    const p = supportPath(&pb, "history.json") orelse return;
+    paths.makeParents(p);
+    if (!history.save(gpa, &store, p)) u.log("history: could not save history.json", .{});
+}
+
+const Listing = struct { arena: std.heap.ArenaAllocator, sums: []history.Summary };
+var current_listing: ?*Listing = null;
+var listing_busy = false;
+
+/// The sessions of the last scan, with `running` set for the ones an agent tab works on right now.
+pub fn sessions() []history.Summary {
+    const l = current_listing orelse return &.{};
+    for (l.sums) |*s| {
+        s.running = false;
+        for (entries.items) |e| {
+            const r = e.reading() orelse continue;
+            if (r.provider != s.provider or !r.working) continue;
+            if (r.sessionId()) |id| if (std.mem.eql(u8, id, s.id)) {
+                s.running = true;
+            };
+        }
+    }
+    return l.sums;
+}
+
+pub fn listingBusy() bool {
+    return listing_busy;
+}
+
+/// Scans Claude's transcripts and Kiro's sessions on a worker thread; `on_history` runs when it is done.
+pub fn refreshListing() void {
+    if (listing_busy) return;
+    listing_busy = true;
+    const t = std.Thread.spawn(.{}, listingWorker, .{}) catch {
+        listing_busy = false;
+        return;
+    };
+    t.detach();
+}
+
+fn shellLine(comptime inner: []const u8) ?[:0]u8 {
+    const sh = fsutil.env("SHELL") orelse "/bin/zsh";
+    var q: std.ArrayList(u8) = .empty;
+    defer q.deinit(gpa);
+    control.quote(&q, gpa, sh) catch return null;
+    // `agent-path` goes in front of PATH inside the login shell, so it wins over what the shell sets.
+    const prefix = control.pathPrefix(gpa, cfg().agent_path) catch return null;
+    defer gpa.free(prefix);
+    var script: std.ArrayList(u8) = .empty;
+    defer script.deinit(gpa);
+    if (loginPath()) |lp| {
+        script.appendSlice(gpa, "export PATH=") catch return null;
+        control.quote(&script, gpa, lp) catch return null;
+        script.appendSlice(gpa, "; ") catch return null;
+    }
+    script.appendSlice(gpa, prefix) catch return null;
+    script.appendSlice(gpa, inner) catch return null;
+    var qs: std.ArrayList(u8) = .empty;
+    defer qs.deinit(gpa);
+    control.quote(&qs, gpa, script.items) catch return null;
+    return std.fmt.allocPrintSentinel(gpa, "{s} -lc {s} 2>/dev/null", .{ q.items, qs.items }, 0) catch null;
+}
+
+fn listingWorker() void {
+    var l = gpa.create(Listing) catch {
+        u.onMain(null, listingDone);
+        return;
+    };
+    l.arena = std.heap.ArenaAllocator.init(gpa);
+    const a = l.arena.allocator();
+    var all: std.ArrayList(history.Summary) = .empty;
+    all.appendSlice(a, listing.scanClaude(a, null)) catch {};
+    // Kiro: its own files first, then the CLI's list (newer titles), deduplicated by id.
+    var kiro: std.ArrayList(history.Summary) = .empty;
+    var kiro_subs: std.ArrayList([]const u8) = .empty;
+    kiro.appendSlice(a, listing.scanKiroFiles(a, &kiro_subs)) catch {};
+    if (shellLine("kiro-cli chat --list-sessions --format json")) |cmd| {
+        defer gpa.free(cmd);
+        if (fsutil.runShell(a, cmd, 8 * 1024 * 1024)) |out| {
+            for (listing.kiroFromListSkipping(a, out, kiro_subs.items)) |s| {
+                var found = false;
+                for (kiro.items) |*k| if (std.mem.eql(u8, k.id, s.id)) {
+                    if (s.title.len > 0) k.title = s.title;
+                    if (s.updated > k.updated) k.updated = s.updated;
+                    if (k.folder.len == 0) k.folder = s.folder;
+                    found = true;
+                };
+                if (!found) kiro.append(a, s) catch {};
+            }
+        }
+    }
+    all.appendSlice(a, kiro.items) catch {};
+    l.sums = all.items;
+    u.onMain(l, listingDone);
+}
+
+fn listingDone(ctx: ?*anyopaque) callconv(.c) void {
+    listing_busy = false;
+    const l: *Listing = @ptrCast(@alignCast(ctx orelse return));
+    if (current_listing) |old| {
+        old.arena.deinit();
+        gpa.destroy(old);
+    }
+    current_listing = l;
+    // After the first scan, so each imported id is matched to its provider.
+    autoImportKore();
+    if (on_history) |f| f();
+}
+
+// Edits. Every one is written to history.json at once; the CLI's own files are never touched.
+
+pub fn rename(s: history.Summary, title: []const u8) void {
+    const st_ = storePtr();
+    st_.setTitle(s.provider, s.id, title, fsutil.now()) catch return;
+    saveStore();
+    if (cfg().history_rename_in_cli and s.provider == .claude and title.len > 0) {
+        // Only into an idle, open Claude prompt; otherwise "Renamed in History only".
+        for (entries.items) |e| {
+            const r = e.reading() orelse continue;
+            if (r.provider != .claude or r.working) continue;
+            if (r.sessionId()) |id| {
+                if (std.mem.eql(u8, id, s.id)) _ = slash(e, "rename", title);
+            }
+        }
+    }
+}
+
+pub fn toggleStar(s: history.Summary) void {
+    const st_ = storePtr();
+    st_.setStarred(s.provider, s.id, !st_.isStarred(s.provider, s.id), fsutil.now()) catch return;
+    saveStore();
+}
+
+/// False when the session is running (archive skips it, like Kore).
+pub fn setArchived(s: history.Summary, on: bool) bool {
+    if (on and s.running) return false;
+    storePtr().setArchived(s.provider, s.id, on, fsutil.now()) catch return false;
+    saveStore();
+    return true;
+}
+
+pub fn bulk(sel: *const history.Selection, op: history.BulkOp) history.BulkResult {
+    const r = history.bulk(storePtr(), sessions(), sel, op, fsutil.now());
+    saveStore();
+    return r;
+}
+
+pub fn bulkRename(sel: *const history.Selection, order: []const usize, pattern: []const u8) usize {
+    const n = history.bulkRename(gpa, storePtr(), sessions(), sel, order, pattern, fsutil.now()) catch 0;
+    saveStore();
+    return n;
+}
+
+/// The agents' own files for the selected sessions (second delete confirmation). Owned by `arena`.
+pub fn agentFilesOf(arena: std.mem.Allocator, sel: *const history.Selection) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (sessions()) |s| if (sel.has(s) and !s.running) {
+        out.appendSlice(arena, listing.agentFiles(arena, s)) catch {};
+    };
+    return out.items;
+}
+
+/// Moves files to the Trash (never unlinks them). Returns how many moved.
+pub fn trashFiles(list: []const []const u8) usize {
+    var n: usize = 0;
+    const fm = u.cls("NSFileManager").msgSend(objc.Object, "defaultManager", .{});
+    for (list) |p| {
+        const url = u.cls("NSURL").msgSend(objc.Object, "fileURLWithPath:", .{u.strn(p).value});
+        if (fm.msgSend(bool, "trashItemAtURL:resultingItemURL:error:", .{ url.value, @as(?*anyopaque, null), @as(?*anyopaque, null) })) n += 1;
+    }
+    return n;
+}
+
+/// Settings, Agents, Import from Kore: reads Kore's four files and writes MeowTerm's store.
+pub fn importKoreHistory(buf: []u8) []const u8 {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var dir: [600]u8 = undefined;
+    const base = fsutil.pathZ(&dir, "{s}/Library/Application Support/Kore/usage", .{fsutil.home()}) orelse return "Could not build the path.";
+    const imp = readKore(a, base, "important.json");
+    const del = readKore(a, base, "deleted-sessions.json");
+    const titles = readKore(a, base, "session-titles.json");
+    var archived: ?[]u8 = null;
+    var plist: [600]u8 = undefined;
+    if (fsutil.pathZ(&plist, "{s}/Library/Preferences/dev.kore.Kore.plist", .{fsutil.home()})) |pp| {
+        var q: std.ArrayList(u8) = .empty;
+        if (control.quote(&q, a, pp)) |_| {
+            const cmd = std.fmt.allocPrintSentinel(a, "plutil -extract archivedClaudeSessions json -o - {s} 2>/dev/null", .{q.items}, 0) catch null;
+            if (cmd) |c| archived = fsutil.runShell(a, c, 4 * 1024 * 1024);
+        } else |_| {}
+    }
+    if (imp == null and del == null and titles == null and archived == null) return "No Kore history data was found.";
+    const r = history.importKore(storePtr(), imp, del, titles, archived, sessions());
+    saveStore();
+    if (on_history) |f| f();
+    return std.fmt.bufPrint(buf, "Imported {d} stars, {d} names, {d} archived and {d} deleted entries. Kore's files were not changed.", .{ r.starred, r.renamed, r.archived, r.deleted }) catch "Imported.";
+}
+
+/// First launch: imports Kore's stars, names, archive and delete lists once. A marker file in the
+/// support folder records it, so later launches keep MeowTerm's own edits. Nothing is marked when
+/// Kore left no data, so a later launch can still import.
+pub fn autoImportKore() void {
+    var mb: [600]u8 = undefined;
+    const marker = supportPath(&mb, "kore-import-done") orelse return;
+    if (fsutil.exists(marker)) return;
+    var buf: [256]u8 = undefined;
+    const msg = importKoreHistory(&buf);
+    if (std.mem.startsWith(u8, msg, "Imported")) {
+        paths.makeParents(marker);
+        _ = fsutil.writeAtomic(marker, "1\n");
+    }
+}
+
+fn readKore(a: std.mem.Allocator, base: [:0]const u8, name: []const u8) ?[]u8 {
+    var pb: [800]u8 = undefined;
+    const p = fsutil.pathZ(&pb, "{s}/{s}", .{ base, name }) orelse return null;
+    return fsutil.readFile(a, p, 8 * 1024 * 1024);
+}
+
+// Stay Awake
+
+extern "c" fn IOPSCopyPowerSourcesInfo() ?*anyopaque;
+extern "c" fn IOPSCopyPowerSourcesList(blob: ?*anyopaque) ?*anyopaque;
+extern "c" fn IOPSGetPowerSourceDescription(blob: ?*anyopaque, ps: ?*anyopaque) ?*anyopaque;
+
+const Battery = struct { pct: u8, on_battery: bool };
+
+fn battery() ?Battery {
+    const blob = IOPSCopyPowerSourcesInfo() orelse return null;
+    const list = IOPSCopyPowerSourcesList(blob) orelse return null;
+    const arr = u.obj(@ptrCast(@alignCast(list)));
+    defer {
+        arr.msgSend(void, "release", .{});
+        u.obj(@ptrCast(@alignCast(blob))).msgSend(void, "release", .{});
+    }
+    if (arr.msgSend(u64, "count", .{}) == 0) return null;
+    const ps = arr.msgSend(u.Id, "objectAtIndex:", .{@as(u64, 0)});
+    const d = IOPSGetPowerSourceDescription(blob, @ptrCast(ps)) orelse return null;
+    const dict = u.obj(@ptrCast(@alignCast(d)));
+    const cap = dict.msgSend(u.Id, "objectForKey:", .{u.str("Current Capacity").value});
+    const state = dict.msgSend(u.Id, "objectForKey:", .{u.str("Power Source State").value});
+    if (cap == null) return null;
+    const pct: i64 = u.obj(cap).msgSend(i64, "integerValue", .{});
+    const on_batt = state != null and std.mem.eql(u8, u.utf8(u.obj(state)), "Battery Power");
+    return .{ .pct = @intCast(std.math.clamp(pct, 0, 100)), .on_battery = on_batt };
+}
+
+pub var awake_state: st.AwakeState = .off;
+var awake_token: ?objc.Object = null;
+var awake_mode_seen: st.AwakeMode = .off;
+var awake_timer_until: i64 = 0;
+var battery_cache: ?Battery = null;
+var battery_at: i64 = 0;
+
+pub fn awakeMode() st.AwakeMode {
+    return st.parseAwake(cfg().agent_stay_awake) orelse .off;
+}
+
+fn updateAwake(now: i64) void {
+    const mode = awakeMode();
+    if (mode != awake_mode_seen) {
+        awake_mode_seen = mode;
+        awake_timer_until = st.timerEnd(mode, now);
+    }
+    var last: i64 = 0;
+    for (entries.items) |e| last = @max(last, e.state.last_working);
+    if (now - battery_at >= 30) {
+        battery_cache = battery();
+        battery_at = now;
+    }
+    const b = battery_cache;
+    const s = st.awake(.{
+        .mode = mode,
+        .working = workingCount(),
+        .last_working = last,
+        .now = now,
+        .timer_until = awake_timer_until,
+        .battery_pct = if (b) |x| x.pct else null,
+        .on_battery = if (b) |x| x.on_battery else false,
+    });
+    awake_state = s;
+    const hold = s == .holding;
+    if (hold and awake_token == null) {
+        const info = u.cls("NSProcessInfo").msgSend(objc.Object, "processInfo", .{});
+        const t = info.msgSend(u.Id, "beginActivityWithOptions:reason:", .{ @as(u64, 0x00FFFFFF), u.str("MeowTerm Stay Awake").value });
+        if (t != null) {
+            const tok = u.obj(t);
+            _ = tok.msgSend(objc.Object, "retain", .{});
+            awake_token = tok;
+        }
+    } else if (!hold) if (awake_token) |t| {
+        u.cls("NSProcessInfo").msgSend(objc.Object, "processInfo", .{}).msgSend(void, "endActivity:", .{t.value});
+        t.msgSend(void, "release", .{});
+        awake_token = null;
+    };
+}
+
+// Usage meters
+
+pub var usage_reading: ?usage.Reading = null;
+/// The last read failed and there is no earlier good one: the bar says so instead of waiting.
+pub var usage_failed = false;
+var usage_at: i64 = 0;
+var usage_busy = false;
+
+pub fn usageAt() i64 {
+    return usage_at;
+}
+
+fn refreshUsageIfDue(now: i64) void {
+    if (!cfg().agent_bar or !cfg().agent_bar_meters or !cfg().agent_enabled_claude) return;
+    if (usage_busy or entries.items.len == 0) return;
+    if (now - usage_at < 180) return;
+    usage_busy = true;
+    usage_at = now;
+    const t = std.Thread.spawn(.{}, usageWorker, .{}) catch {
+        usage_busy = false;
+        return;
+    };
+    t.detach();
+}
+
+const UsageResult = struct { reading: ?usage.Reading };
+
+fn usageWorker() void {
+    const res = gpa.create(UsageResult) catch {
+        u.onMain(null, usageDone);
+        return;
+    };
+    res.* = .{ .reading = null };
+    defer u.onMain(res, usageDone);
+    var sp: [600]u8 = undefined;
+    var rp: [600]u8 = undefined;
+    var op: [600]u8 = undefined;
+    const script_p = supportPath(&sp, "usage.sh") orelse return;
+    const req_p = supportPath(&rp, "usage-request.txt") orelse return;
+    const out_p = supportPath(&op, "usage-answer.txt") orelse return;
+    paths.makeParents(script_p);
+    if (!fsutil.writeAtomic(script_p, usage.script) or !fsutil.writeAtomic(req_p, usage.request_file)) return;
+    var q1: std.ArrayList(u8) = .empty;
+    defer q1.deinit(gpa);
+    const prefix = control.pathPrefix(gpa, cfg().agent_path) catch return;
+    defer gpa.free(prefix);
+    const inner = std.fmt.allocPrint(gpa, "{s}sh '{s}' '{s}' '{s}'", .{ prefix, script_p, req_p, out_p }) catch return;
+    defer gpa.free(inner);
+    control.quote(&q1, gpa, inner) catch return;
+    var q2: std.ArrayList(u8) = .empty;
+    defer q2.deinit(gpa);
+    control.quote(&q2, gpa, fsutil.env("SHELL") orelse "/bin/zsh") catch return;
+    const cmd = std.fmt.allocPrintSentinel(gpa, "perl -e 'alarm 30; exec @ARGV' {s} -lc {s} 2>/dev/null", .{ q2.items, q1.items }, 0) catch return;
+    defer gpa.free(cmd);
+    const out = fsutil.runShell(gpa, cmd, 4 * 1024 * 1024) orelse return;
+    defer gpa.free(out);
+    res.reading = usage.parse(gpa, out);
+}
+
+fn usageDone(ctx: ?*anyopaque) callconv(.c) void {
+    usage_busy = false;
+    const res: *UsageResult = @ptrCast(@alignCast(ctx orelse return));
+    defer gpa.destroy(res);
+    // A failed read keeps the last good one (Kore does the same) and is tried again in a minute.
+    if (res.reading) |r| {
+        usage_reading = r;
+        usage_failed = false;
+        usage_at = fsutil.now();
+    } else {
+        usage_failed = usage_reading == null;
+        usage_at = fsutil.now() - 120;
+    }
+    for (window.wins.items) |w| if (on_change) |f| f(w);
+}
+
+// Kiro's model list (`kiro-cli chat --list-models --format json`), once per run
+
+var kiro_arena: ?std.heap.ArenaAllocator = null;
+var kiro_models: []const control.ModelEntry = &.{};
+var kiro_models_state: enum { none, loading, done } = .none;
+
+pub fn kiroModels() []const control.ModelEntry {
+    if (kiro_models_state == .none) {
+        kiro_models_state = .loading;
+        if (std.Thread.spawn(.{}, kiroModelsWorker, .{})) |t| t.detach() else |_| kiro_models_state = .done;
+    }
+    return kiro_models;
+}
+
+const ModelsResult = struct { arena: std.heap.ArenaAllocator, list: []const control.ModelEntry };
+
+fn kiroModelsWorker() void {
+    const res = gpa.create(ModelsResult) catch return;
+    res.arena = std.heap.ArenaAllocator.init(gpa);
+    res.list = &.{};
+    if (shellLine("kiro-cli chat --list-models --format json")) |cmd| {
+        defer gpa.free(cmd);
+        if (fsutil.runShell(res.arena.allocator(), cmd, 1024 * 1024)) |out| res.list = control.kiroModels(res.arena.allocator(), out);
+    }
+    u.onMain(res, kiroModelsDone);
+}
+
+fn kiroModelsDone(ctx: ?*anyopaque) callconv(.c) void {
+    const res: *ModelsResult = @ptrCast(@alignCast(ctx orelse return));
+    if (kiro_arena) |*old| old.deinit();
+    kiro_arena = res.arena;
+    kiro_models = res.list;
+    kiro_models_state = .done;
+    gpa.destroy(res);
+}
+
+/// Claude's `/model` picker lists a default and the aliases; the CLI offers no list to read.
+pub const claude_models = [_]control.ModelEntry{
+    .{ .id = "default", .name = "Default (recommended)" },
+    .{ .id = "opus", .name = "Opus" },
+    .{ .id = "sonnet", .name = "Sonnet" },
+    .{ .id = "haiku", .name = "Haiku" },
+};
+
+// Is each CLI installed? Asked once through the login shell, like Terminal would.
+
+pub fn checkInstalled() void {
+    const t = std.Thread.spawn(.{}, installedWorker, .{}) catch return;
+    t.detach();
+}
+
+extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
+
+fn isExecutable(path: [:0]const u8) bool {
+    return access(path.ptr, 1) == 0;
+}
+
+/// The PATH of the user's interactive login shell, read once by `installedWorker`. nvm and friends
+/// put their folders on PATH from `.zshrc`, which a non-interactive login shell never reads (Kore's
+/// `CLIExecutable.loginShellPATH` runs `-ilc` for the same reason).
+var login_path_buf: [8192]u8 = undefined;
+var login_path_len = std.atomic.Value(usize).init(0);
+
+fn loginPath() ?[]const u8 {
+    const n = login_path_len.load(.acquire);
+    return if (n == 0) null else login_path_buf[0..n];
+}
+
+fn readLoginPath() void {
+    // Read once: a second call would overwrite the buffer a reader on the main thread may be looking at.
+    if (login_path_len.load(.acquire) != 0) return;
+    var q: std.ArrayList(u8) = .empty;
+    defer q.deinit(gpa);
+    control.quote(&q, gpa, fsutil.env("SHELL") orelse "/bin/zsh") catch return;
+    // 10 s ceiling (Kore: 5 to 10) so a broken rc file cannot hang; no stdin, so -i never waits on a terminal.
+    const cmd = std.fmt.allocPrintSentinel(gpa, "perl -e 'alarm 10; exec @ARGV' {s} -ilc 'printf \"{s}%s{s}\" \"$PATH\"' </dev/null 2>/dev/null", .{ q.items, control.path_marker, control.path_marker }, 0) catch return;
+    defer gpa.free(cmd);
+    const out = fsutil.runShell(gpa, cmd, 64 * 1024) orelse return;
+    defer gpa.free(out);
+    const p = control.markedPath(out) orelse return;
+    if (p.len > login_path_buf.len) return;
+    @memcpy(login_path_buf[0..p.len], p);
+    login_path_len.store(p.len, .release);
+}
+
+/// Whether `name` sits in the shell's PATH, the app's own PATH, or a folder installers use.
+fn cliExists(name: []const u8) bool {
+    if (loginPath()) |p| if (control.pathHas(p, name, isExecutable)) return true;
+    if (fsutil.env("PATH")) |p| if (control.pathHas(p, name, isExecutable)) return true;
+    const home = fsutil.home();
+    var db: [700]u8 = undefined;
+    const usual = [_][]const u8{ "/opt/homebrew/bin", "/usr/local/bin", "{h}/.local/bin", "{h}/.claude/local", "{h}/.bun/bin", "{h}/.npm-global/bin", "{h}/.volta/bin", "{h}/.kiro/bin" };
+    for (usual) |d| {
+        const dir = if (std.mem.startsWith(u8, d, "{h}")) (std.fmt.bufPrint(&db, "{s}{s}", .{ home, d[3..] }) catch continue) else d;
+        if (control.pathHas(dir, name, isExecutable)) return true;
+    }
+    var nb: [700]u8 = undefined;
+    if (fsutil.pathZ(&nb, "{s}/.nvm/versions/node", .{home})) |nvm| {
+        var vs = fsutil.listDir(gpa, nvm);
+        defer fsutil.freeNames(gpa, &vs);
+        for (vs.items) |v| {
+            const dir = std.fmt.bufPrint(&db, "{s}/{s}/bin", .{ nvm, v }) catch continue;
+            if (control.pathHas(dir, name, isExecutable)) return true;
+        }
+    }
+    return false;
+}
+
+fn installedWorker() void {
+    readLoginPath();
+    // A shell that never answered tells nothing: assume installed, so a launch that would work is never blocked.
+    const known = loginPath() != null;
+    const now = fsutil.now();
+    probed_at = .{ now, now };
+    installed_flags = .{ !known or cliExists("claude"), !known or cliExists("kiro-cli") };
+    u.onMain(null, installedDone);
+}
+
+fn installedDone(_: ?*anyopaque) callconv(.c) void {
+    for (window.wins.items) |w| if (on_change) |f| f(w);
+    // The shell's PATH is known now, so the first scan can find `kiro-cli` too.
+    refreshListing();
+}
+
+/// Types a bare line (such as `/model`) into the agent, with the same screen checks as any other.
+pub fn typeBare(e: *Entry, text: []const u8) void {
+    _ = typeIntoAgent(e, text);
+}
+
+pub fn copyText(text: []const u8) void {
+    const pb = u.cls("NSPasteboard").msgSend(objc.Object, "generalPasteboard", .{});
+    pb.msgSend(void, "clearContents", .{});
+    _ = pb.msgSend(bool, "setString:forType:", .{ u.strn(text).value, u.str("public.utf8-plain-text").value });
+}
+
+/// The mode a click turns Stay Awake on in: the last one picked, a timer only while it runs (Kore `StayAwake.mode`).
+var awake_last: st.AwakeMode = .agents;
+
+/// The title-row cup and ⌥⌘A (Kore `StayAwake.toggle`): on in the last mode, or off. Written to the config.
+pub fn cycleAwake() void {
+    const cur = awakeMode();
+    if (cur != .off) {
+        if (cur == .agents or cur == .always) awake_last = cur;
+        return @import("../ui/settings.zig").commit("agent-stay-awake", "off");
+    }
+    @import("../ui/settings.zig").commit("agent-stay-awake", st.awakeName(awake_last));
+}
+
+/// The cup's tooltip (Kore `StayAwake.line`).
+pub fn awakeLine(buf: []u8) []const u8 {
+    const now = fsutil.now();
+    const mode = awakeMode();
+    var last: i64 = 0;
+    for (entries.items) |e| last = @max(last, e.state.last_working);
+    return st.awakeLine(buf, awake_state, mode, workingCount(), awake_timer_until - now, last + st.grace_s - now, if (battery_cache) |b| b.pct else null);
+}
+
+/// Seconds a running timer mode has left, or null when the mode is no timer.
+pub fn awakeTimerLeft() ?i64 {
+    return switch (awakeMode()) {
+        .hour1, .hour4 => awake_timer_until - fsutil.now(),
+        else => null,
+    };
+}
+
+// Agent tabs across a restart (KORE-AGENT F7). Kore forgets them; MeowTerm records for each agent tab
+// its window number, its place in the tab order, the provider and the session id, in `agent-tabs.json`.
+// After the windows are back, `agent-restore = resume` (the default since fix round S) types
+// the resume command and Return once the tab's shell shows its prompt, `ask` types it without Return (the
+// user presses it), `off` does nothing. Ids are not kept across a restart, so the tab order and folder are
+// the key (`restore_match`): a tab whose folder does not match gets nothing.
+
+const Rec = struct { win: usize, tab: usize, provider: Provider, id: [64]u8, id_len: u8, cwd: [300]u8 = undefined, cwd_len: u16 = 0, wfolder: [300]u8 = undefined, wfolder_len: u16 = 0 };
+var restore_recs: std.ArrayList(Rec) = .empty;
+var restore_done = false;
+var last_saved: [16384]u8 = undefined;
+var last_saved_len: usize = 0;
+
+fn flatIndex(w: *Win, tab: ws.Id) ?usize {
+    var n: usize = 0;
+    for (w.model.items.items) |it| switch (it) {
+        .tab => |t| {
+            if (t.id == tab) return n;
+            n += 1;
+        },
+        .group => |g| for (g.tabs.items) |t| {
+            if (t.id == tab) return n;
+            n += 1;
+        },
+    };
+    return null;
+}
+
+fn tabAtFlat(w: *Win, idx: usize) ?*ws.Tab {
+    var n: usize = 0;
+    for (w.model.items.items) |*it| switch (it.*) {
+        .tab => |*t| {
+            if (n == idx) return t;
+            n += 1;
+        },
+        .group => |*g| for (g.tabs.items) |*t| {
+            if (n == idx) return t;
+            n += 1;
+        },
+    };
+    return null;
+}
+
+fn loadRestore() void {
+    var pb: [600]u8 = undefined;
+    const p = supportPath(&pb, "agent-tabs.json") orelse return;
+    const bytes = fsutil.readFile(gpa, p, 256 * 1024) orelse return;
+    defer gpa.free(bytes);
+    const parsed = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{}) catch return;
+    defer parsed.deinit();
+    const arr = switch (parsed.value) {
+        .array => |a| a,
+        else => return,
+    };
+    for (arr.items) |item| {
+        if (item != .object) continue;
+        const o = item.object;
+        const win = switch (o.get("window") orelse continue) {
+            .integer => |i| i,
+            else => continue,
+        };
+        const tab = switch (o.get("tab") orelse continue) {
+            .integer => |i| i,
+            else => continue,
+        };
+        const prov = switch (o.get("provider") orelse continue) {
+            .string => |s| std.meta.stringToEnum(Provider, s) orelse continue,
+            else => continue,
+        };
+        const id = switch (o.get("session") orelse continue) {
+            .string => |s| s,
+            else => continue,
+        };
+        if (win < 0 or tab < 0 or id.len == 0 or id.len > 64 or !control.safeWord(id)) continue;
+        var r = Rec{ .win = @intCast(win), .tab = @intCast(tab), .provider = prov, .id = undefined, .id_len = @intCast(id.len) };
+        @memcpy(r.id[0..id.len], id);
+        if (o.get("cwd")) |v| if (v == .string and v.string.len <= r.cwd.len) {
+            @memcpy(r.cwd[0..v.string.len], v.string);
+            r.cwd_len = @intCast(v.string.len);
+        };
+        if (o.get("wfolder")) |v| if (v == .string and v.string.len <= r.wfolder.len) {
+            @memcpy(r.wfolder[0..v.string.len], v.string);
+            r.wfolder_len = @intCast(v.string.len);
+        };
+        restore_recs.append(gpa, r) catch {};
+    }
+}
+
+fn restoreCb(_: ?*anyopaque) callconv(.c) void {
+    defer {
+        restore_done = true;
+        restore_recs.clearAndFree(gpa);
+    }
+    const mode = cfg().agent_restore;
+    if (mode == .off) return;
+    // Tabs that took a command in this pass, per window uid and pane, so two records never share one.
+    var claimed: std.ArrayList(ws.Id) = .empty;
+    defer claimed.deinit(gpa);
+    for (restore_recs.items) |r| {
+        const w = restoreWindow(r) orelse continue;
+        const t = restoreTab(w, r, claimed.items) orelse {
+            u.log("agent restore: no safe tab for a {s} session, nothing typed", .{@tagName(r.provider)});
+            continue;
+        };
+        claimed.append(gpa, t.active_pane) catch {};
+        // A restart keeps each tab's own model and effort: only the mode and the CLI's flags are added.
+        var rl = resumeLaunch(r.provider, r.id[0..r.id_len]);
+        rl.model = null;
+        rl.effort = null;
+        const cmd = control.command(gpa, rl) catch continue;
+        defer gpa.free(cmd);
+        if (r.provider == .claude) recordLaunch(w.uid, t.active_pane, .claude, r.id[0..r.id_len]);
+        if (mode == .resume_) typeWhenReady(w.uid, t.active_pane, cmd) else if (paneSurface(w.uid, t.active_pane)) |s| s.sendText(cmd);
+    }
+}
+
+/// A restored pane's resume command, waiting for the shell: every tab's shell starts at launch, so a
+/// fixed delay can land before the prompt. The command and Return go in once the screen shows text
+/// (the prompt), checked every `control.ready_poll_ms`; after `control.ready_wait_ms` they go in anyway,
+/// since the terminal keeps typed input until the shell reads it. Each job types once, then is freed.
+const ReadyJob = struct { uid: u64, pane: ws.Id, text: []u8, waited: u64 = 0 };
+
+fn typeWhenReady(uid: u64, pane: ws.Id, text: []const u8) void {
+    const j = gpa.create(ReadyJob) catch return;
+    j.* = .{ .uid = uid, .pane = pane, .text = gpa.dupe(u8, text) catch {
+        gpa.destroy(j);
+        return;
+    } };
+    u.onMainAfter(control.ready_poll_ms, j, readyCb);
+}
+
+fn readyCb(ctx: ?*anyopaque) callconv(.c) void {
+    const j: *ReadyJob = @ptrCast(@alignCast(ctx.?));
+    const s = paneSurface(j.uid, j.pane);
+    const alive = if (s) |sf| !sf.processExited() else false;
+    if (alive) {
+        const screen = s.?.readScreen(gpa);
+        defer if (screen) |sc| gpa.free(sc);
+        const ready = if (screen) |sc| control.shellReady(sc) else false;
+        if (!ready and j.waited < control.ready_wait_ms) {
+            j.waited += control.ready_poll_ms;
+            u.onMainAfter(control.ready_poll_ms, j, readyCb);
+            return;
+        }
+        typeLine(j.uid, j.pane, j.text);
+    }
+    gpa.free(j.text);
+    gpa.destroy(j);
+}
+
+/// The window of a record: the one with the saved folder, else the one at the saved place.
+fn restoreWindow(r: Rec) ?*Win {
+    if (r.wfolder_len > 0) {
+        for (window.wins.items) |w| if (w.model.folder) |f| if (std.mem.eql(u8, f, r.wfolder[0..r.wfolder_len])) return w;
+        return null;
+    }
+    return if (r.win < window.wins.items.len) window.wins.items[r.win] else null;
+}
+
+fn restoreTab(w: *Win, r: Rec, claimed: []const ws.Id) ?*ws.Tab {
+    var cands: [64]restore_match.Candidate = undefined;
+    var n: usize = 0;
+    var idx: usize = 0;
+    while (tabAtFlat(w, idx)) |t| : (idx += 1) {
+        if (n >= cands.len) return null;
+        cands[n] = .{
+            .cwd = if (w.model.paneRef(t.active_pane)) |p| p.cwd else null,
+            .taken = find(w.uid, t.active_pane) != null or std.mem.indexOfScalar(ws.Id, claimed, t.active_pane) != null,
+        };
+        n += 1;
+    }
+    return switch (restore_match.pick(r.tab, r.cwd[0..r.cwd_len], cands[0..n])) {
+        .tab => |i| tabAtFlat(w, i),
+        .none => null,
+    };
+}
+
+/// `,"name":"<value>"` with the JSON escapes; nothing for a missing value.
+fn appendField(out: *std.ArrayList(u8), name: []const u8, value: ?[]const u8) void {
+    const v = value orelse return;
+    var o = proto.Out.init(gpa);
+    defer o.deinit();
+    o.raw(",") catch return;
+    o.str(name) catch return;
+    o.raw(":") catch return;
+    o.str(v) catch return;
+    out.appendSlice(gpa, o.bytes()) catch {};
+}
+
+fn saveAgentTabs() void {
+    if (!restore_done) return;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    out.append(gpa, '[') catch return;
+    var first = true;
+    for (entries.items) |e| {
+        const r = e.reading() orelse continue;
+        const id = r.sessionId() orelse continue;
+        const w = window.byUid(e.uid) orelse continue;
+        const wi = std.mem.indexOfScalar(*Win, window.wins.items, w) orelse continue;
+        const ti = flatIndex(w, e.tab) orelse continue;
+        if (!first) out.append(gpa, ',') catch return;
+        first = false;
+        out.print(gpa, "{{\"window\":{d},\"tab\":{d},\"provider\":\"{s}\",\"session\":\"{s}\"", .{ wi, ti, @tagName(r.provider), id }) catch return;
+        const cwd: ?[]const u8 = if (w.model.paneRef(e.pane)) |p| p.cwd else null;
+        appendField(&out, "cwd", cwd);
+        appendField(&out, "wfolder", w.model.folder);
+        out.append(gpa, '}') catch return;
+    }
+    out.append(gpa, ']') catch return;
+    if (out.items.len <= last_saved.len and std.mem.eql(u8, out.items, last_saved[0..last_saved_len])) return;
+    var pb: [600]u8 = undefined;
+    const p = supportPath(&pb, "agent-tabs.json") orelse return;
+    paths.makeParents(p);
+    if (fsutil.writeAtomic(p, out.items) and out.items.len <= last_saved.len) {
+        @memcpy(last_saved[0..out.items.len], out.items);
+        last_saved_len = out.items.len;
+    }
+}

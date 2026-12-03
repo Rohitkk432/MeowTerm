@@ -1,0 +1,996 @@
+//! The settings window: 900 x 620, not resizable, a 200 wide page list at the left (a coloured tile per page, as in
+//! System Settings), the page at the right and a Save bar under it. Pages and controls come from model/settings.zig,
+//! so the table, the config keys and the round trip are tested without a window. Every control is MeowTerm's own
+//! (ui/setctl.zig): a switch, a segmented control for a short fixed set, a slider, a pop-up, a field and buttons.
+//! A control writes its key to the MeowTerm config at once and reloads, except the theme, which previews and waits
+//! for Save (ui/themes.zig). A page's rarely used keys sit in a collapsed Advanced group. Cmd+, and Opt+Cmd+, open
+//! the window; the cog in the title row too.
+const std = @import("std");
+const u = @import("../app/objc_util.zig");
+const objc = u.objc;
+const look = @import("look.zig");
+const draw = @import("draw.zig");
+const theme = @import("theme.zig");
+const model = @import("../model/settings.zig");
+const zoom_model = @import("../model/zoom.zig");
+const config = @import("../app/config.zig");
+const paths = @import("../app/paths.zig");
+const keys = @import("keys.zig");
+const themes = @import("themes.zig");
+const overlay = @import("overlay.zig");
+const agents = @import("../agent/manager.zig");
+const zoom = @import("zoom.zig");
+const notify = @import("../app/notify.zig");
+const runtime = @import("../ghostty/runtime.zig");
+const wnd = @import("window.zig");
+const setctl = @import("setctl.zig");
+const Page = model.Page;
+const L = look.settings;
+const gpa = std.heap.c_allocator;
+
+var win: ?objc.Object = null;
+var root: objc.Object = undefined;
+var list_view: objc.Object = undefined;
+var bar_view: objc.Object = undefined;
+var save_btn: objc.Object = undefined;
+var revert_btn: objc.Object = undefined;
+var restore_btn: objc.Object = undefined;
+var delegate: objc.Object = undefined;
+var current: Page = .appearance;
+var page_views: [model.pages.len]?objc.Object = @splat(null);
+var built_for: ?theme.Color = null;
+/// Whether each page's Advanced group is open. Not saved: it closes with the app.
+var adv_open: [model.pages.len]bool = @splat(false);
+
+/// Controls by item index, for enabling and for slider value labels.
+var ctl: [model.items.len]?objc.Object = @splat(null);
+/// The NSTextField inside a text control, by item index.
+var ctl_inner: [model.items.len]?objc.Object = @splat(null);
+var slider_label: [model.items.len]?objc.Object = @splat(null);
+var folder_field: ?objc.Object = null;
+var zoom_label: ?objc.Object = null;
+var sample_fields: [3]?objc.Object = @splat(null);
+var font_names: std.ArrayList([]u8) = .empty;
+
+const bar_h = L.bar_h;
+const detail_x = L.list_w;
+const detail_w = L.w - L.list_w;
+const detail_h = L.h - bar_h;
+
+/// The tile behind a page's symbol: 22 in the list, 36 on the page.
+const tile_list: f64 = 22;
+const tile_head: f64 = 36;
+/// A card title with a description under it.
+const card_head_note_h: f64 = 40;
+const disclosure_h: f64 = 36;
+const preview_h: f64 = 104;
+
+// Views
+
+var flip_class: ?objc.Class = null;
+var list_class: ?objc.Class = null;
+var bar_class: ?objc.Class = null;
+var disc_class: ?objc.Class = null;
+
+fn isFlipped(_: u.Id, _: u.Sel) callconv(.c) bool {
+    return true;
+}
+
+fn flipView(frame: u.Rect) objc.Object {
+    return flip_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{frame});
+}
+
+/// Cmd+W closes the window; Cmd+S saves the theme.
+fn rootKey(self: u.Id, sel: u.Sel, ev: u.Id) callconv(.c) bool {
+    if (u.closeOnCmdW(self, sel, ev)) return true;
+    const e = u.obj(ev);
+    if (e.getProperty(u64, "type") != 10) return false;
+    const flags = e.getProperty(u64, "modifierFlags") & ((1 << 17) | (1 << 18) | (1 << 19) | (1 << 20));
+    if (flags != (1 << 20) or e.getProperty(u16, "keyCode") != 1) return false;
+    if (themes.unsaved()) themes.save();
+    return true;
+}
+
+fn defineClasses() void {
+    if (flip_class != null) return;
+    flip_class = u.defineClass("NSView", "MTSettingsFlip", null, .{ .{ "isFlipped", isFlipped }, .{ "performKeyEquivalent:", rootKey } }, null);
+    list_class = u.defineClass("NSView", "MTSettingsList", null, .{
+        .{ "isFlipped", isFlipped },
+        .{ "drawRect:", listDraw },
+        .{ "mouseDown:", listMouse },
+        .{ "mouseMoved:", listMoved },
+        .{ "mouseExited:", listExited },
+        .{ "acceptsFirstMouse:", acceptsFirst },
+    }, null);
+    bar_class = u.defineClass("NSView", "MTSettingsBar", null, .{
+        .{ "isFlipped", isFlipped },
+        .{ "drawRect:", barDraw },
+    }, null);
+    disc_class = u.defineClass("NSView", "MTSettingsDisclosure", null, .{
+        .{ "isFlipped", isFlipped },
+        .{ "drawRect:", discDraw },
+        .{ "mouseDown:", discDown },
+        .{ "mouseEntered:", discHover },
+        .{ "mouseExited:", discHover },
+        .{ "acceptsFirstMouse:", acceptsFirst },
+    }, null);
+    delegate = u.defineClass("NSObject", "MTSettingsDelegate", null, .{
+        .{ "mtText:", onText },
+        .{ "windowWillClose:", windowWillClose },
+    }, null).msgSend(objc.Object, "new", .{});
+}
+
+fn acceptsFirst(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) bool {
+    return true;
+}
+
+fn rgb(hex: u32) theme.Color {
+    return theme.Color.rgb(@intCast(hex >> 16 & 0xFF), @intCast(hex >> 8 & 0xFF), @intCast(hex & 0xFF));
+}
+
+/// A rounded square in the page's colour with its symbol in white.
+fn drawTile(p: Page, cx: f64, cy: f64, d: f64) void {
+    draw.fillRound(.{ .x = cx - d / 2, .y = cy - d / 2, .w = d, .h = d }, d * 0.28, rgb(p.tile()), 1);
+    draw.symbolAt(p.symbol(), cx, cy, d * 0.55, look.weight.medium, .{ .r = 1, .g = 1, .b = 1 }, 1);
+}
+
+// The page list
+
+var list_hover: ?usize = null;
+
+fn listDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
+    const pal = wnd.palette;
+    const b = u.obj(self).getProperty(u.Rect, "bounds");
+    draw.fillRect(b, pal.surface, 1);
+    draw.fillRect(.{ .x = b.w - look.stroke.hairline, .y = 0, .w = look.stroke.hairline, .h = b.h }, pal.text, look.alpha.border);
+    for (model.pages, 0..) |p, i| {
+        const y = rowY(i);
+        const sel = p == current;
+        const row = u.Rect{ .x = look.space.lg, .y = y, .w = b.w - 2 * look.space.lg, .h = L.list_row_h };
+        if (sel) {
+            // Kore's page list is a SwiftUI sidebar `List`: the selected row is the system accent, its text white.
+            u.cls("NSColor").msgSend(objc.Object, "controlAccentColor", .{}).msgSend(void, "setFill", .{});
+            u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithRoundedRect:xRadius:yRadius:", .{ row, look.radius.control, look.radius.control }).msgSend(void, "fill", .{});
+        } else if (list_hover == i) draw.fillRound(row, look.radius.control, pal.surface_hover, 0.6);
+        const c = if (sel) theme.Color{ .r = 1, .g = 1, .b = 1 } else pal.text;
+        drawTile(p, row.x + 8 + tile_list / 2, y + L.list_row_h / 2, tile_list);
+        draw.textMid(p.title(), row.x + 8 + tile_list + 10, y + L.list_row_h / 2, row.w - tile_list - 26, look.font.body, c, .regular);
+    }
+}
+
+fn rowY(i: usize) f64 {
+    return look.space.lg + @as(f64, @floatFromInt(i)) * (L.list_row_h + 2);
+}
+
+fn listRowAt(v: objc.Object, ev: u.Id) ?usize {
+    const p = v.msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
+    for (model.pages, 0..) |_, i| {
+        const y = rowY(i);
+        if (p.y >= y and p.y < y + L.list_row_h) return i;
+    }
+    return null;
+}
+
+fn listMouse(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    if (listRowAt(u.obj(self), ev)) |i| select(model.pages[i]);
+}
+
+fn listMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const h = listRowAt(u.obj(self), ev);
+    if (h != list_hover) {
+        list_hover = h;
+        u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+    }
+}
+
+fn listExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    list_hover = null;
+    u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+}
+
+// The Save bar
+
+fn barDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
+    const pal = wnd.palette;
+    const b = u.obj(self).getProperty(u.Rect, "bounds");
+    draw.fillRect(b, pal.surface, 1);
+    draw.fillRect(.{ .x = 0, .y = 0, .w = b.w, .h = look.stroke.hairline }, pal.text, look.alpha.border);
+    const unsaved = themes.unsaved();
+    const cy = b.h / 2;
+    if (unsaved) draw.symbolAt("circle.fill", L.bar_pad_x + 6, cy, 8, look.weight.regular, pal.accent, 1) else draw.symbolAt("checkmark.circle", L.bar_pad_x + 6, cy, 13, look.weight.regular, pal.secondary, 1);
+    var buf: [320]u8 = undefined;
+    const text: []const u8 = if (unsaved) (std.fmt.bufPrint(&buf, "{s}", .{themes.statusText()}) catch "Not saved") else "All changes saved";
+    draw.textMid(text, L.bar_pad_x + 20, cy, b.w - 2 * L.bar_pad_x - 200, look.font.label, pal.secondary, .regular);
+}
+
+/// The theme module's status line changed.
+pub fn statusChanged() void {
+    if (win == null) return;
+    bar_view.msgSend(void, "setNeedsDisplay:", .{true});
+    const un = themes.unsaved();
+    setctl.setEnabled(save_btn, un);
+    setctl.setEnabled(revert_btn, un);
+}
+
+// Building controls
+
+fn font(size: f64, w: f64) objc.Object {
+    return u.cls("NSFont").msgSend(objc.Object, "systemFontOfSize:weight:", .{ size, w });
+}
+
+fn label(parent: objc.Object, s: []const u8, x: f64, y: f64, w: f64, size: f64, wt: f64, c: theme.Color) objc.Object {
+    const t = u.cls("NSTextField").msgSend(objc.Object, "labelWithString:", .{u.strn(s).value});
+    t.msgSend(void, "setFont:", .{font(size, wt).value});
+    t.msgSend(void, "setTextColor:", .{draw.col(c, 1).value});
+    t.msgSend(void, "setLineBreakMode:", .{@as(u64, 4)});
+    t.msgSend(void, "setFrame:", .{u.Rect{ .x = x, .y = y, .w = w, .h = size + 5 }});
+    parent.msgSend(void, "addSubview:", .{t.value});
+    return t;
+}
+
+fn cgColor(c: theme.Color, a: f64) ?*anyopaque {
+    return draw.col(c, a).getProperty(?*anyopaque, "CGColor");
+}
+
+/// A card: surface fill, hairline border, radius 12 (Kore's `Card`).
+fn card(parent: objc.Object, frame: u.Rect) objc.Object {
+    const pal = wnd.palette;
+    const v = flipView(frame);
+    v.msgSend(void, "setWantsLayer:", .{true});
+    const layer = v.getProperty(objc.Object, "layer");
+    layer.msgSend(void, "setBackgroundColor:", .{cgColor(pal.surface, 1)});
+    layer.msgSend(void, "setBorderColor:", .{cgColor(pal.text, look.alpha.border)});
+    layer.msgSend(void, "setBorderWidth:", .{look.stroke.hairline});
+    layer.msgSend(void, "setCornerRadius:", .{L.card_radius});
+    parent.msgSend(void, "addSubview:", .{v.value});
+    return v;
+}
+
+fn hairline(parent: objc.Object, x: f64, y: f64, w: f64) void {
+    const v = flipView(.{ .x = x, .y = y, .w = w, .h = look.stroke.hairline });
+    v.msgSend(void, "setWantsLayer:", .{true});
+    v.getProperty(objc.Object, "layer").msgSend(void, "setBackgroundColor:", .{cgColor(wnd.palette.text, look.alpha.border)});
+    parent.msgSend(void, "addSubview:", .{v.value});
+}
+
+fn ctxOf(idx: usize) ?*anyopaque {
+    return @ptrFromInt(idx + 1);
+}
+
+fn itemOfCtx(ctx: ?*anyopaque) model.Item {
+    return model.items[@intFromPtr(ctx.?) - 1];
+}
+
+fn idxOfCtx(ctx: ?*anyopaque) usize {
+    return @intFromPtr(ctx.?) - 1;
+}
+
+/// The width a row's control takes at its right edge.
+fn controlW(kind: model.Kind) f64 {
+    return switch (kind) {
+        .popup => |p| if (p.seg) setctl.segmentedWidth(p.labels) else L.control_w,
+        .toggle => setctl.switch_w,
+        .action => L.action_w + 40,
+        else => model.controlWidth(kind, L.control_w, L.toggle_w, L.action_w, L.folder_extra),
+    };
+}
+
+fn rowHeight(note: []const u8) f64 {
+    return if (note.len > 0) L.note_row_h else L.row_h;
+}
+
+/// Title and note at the left of a row, a hairline under it unless it is the last.
+fn rowText(cd: objc.Object, cw: f64, y: f64, h: f64, title: []const u8, note: []const u8, last: bool, ctl_w: f64) void {
+    const pal = wnd.palette;
+    const room = cw - 2 * L.row_pad_x - ctl_w - L.row_gap;
+    if (note.len > 0) {
+        _ = label(cd, title, L.row_pad_x, y + L.row_pad_y, room, look.font.body, look.weight.regular, pal.text);
+        _ = label(cd, note, L.row_pad_x, y + L.row_pad_y + 18, room, look.font.caption, look.weight.regular, pal.secondary);
+    } else {
+        _ = label(cd, title, L.row_pad_x, y + (h - 18) / 2, room, look.font.body, look.weight.regular, pal.text);
+    }
+    if (!last) hairline(cd, L.row_pad_x, y + h - look.stroke.hairline, cw - L.row_pad_x);
+}
+
+fn addControl(cd: objc.Object, cw: f64, y: f64, h: f64, idx: usize, it: model.Item) void {
+    var vb: [32]u8 = undefined;
+    const cur = model.valueOf(&runtime.settings, it.key, &vb);
+    const right = cw - L.row_pad_x;
+    switch (it.kind) {
+        .toggle => {
+            const sw = setctl.toggle(.{ .x = right - setctl.switch_w, .y = y + (h - setctl.switch_h) / 2, .w = setctl.switch_w, .h = setctl.switch_h }, std.mem.eql(u8, cur, "true"), ctxOf(idx), cbToggle);
+            cd.msgSend(void, "addSubview:", .{sw.value});
+            ctl[idx] = sw;
+        },
+        .popup => |p| {
+            if (p.seg) {
+                const w = setctl.segmentedWidth(p.labels);
+                const sg = setctl.segmented(.{ .x = right - w, .y = y + (h - setctl.seg_h) / 2, .w = w, .h = setctl.seg_h }, p.labels, model.popupIndex(p.values, cur), ctxOf(idx), cbSeg);
+                cd.msgSend(void, "addSubview:", .{sg.value});
+                ctl[idx] = sg;
+            } else {
+                const pb = overlay.makePopupButton(.{ .x = right - L.control_w, .y = y + (h - 24) / 2, .w = L.control_w, .h = 24 }, p.labels, model.popupIndex(p.values, cur), ctxOf(idx), onPopup);
+                cd.msgSend(void, "addSubview:", .{pb.value});
+                ctl[idx] = pb;
+            }
+        },
+        .text => {
+            var inner: objc.Object = undefined;
+            const placeholder = if (std.mem.startsWith(u8, it.key, "agent-icon")) "Logo" else "CLI default";
+            const fv = setctl.field(.{ .x = right - L.control_w, .y = y + (h - 24) / 2, .w = L.control_w, .h = 24 }, cur, placeholder, &inner);
+            inner.msgSend(void, "setTarget:", .{delegate.value});
+            inner.msgSend(void, "setAction:", .{objc.sel("mtText:").value});
+            inner.msgSend(void, "setTag:", .{@as(i64, @intCast(idx))});
+            cd.msgSend(void, "addSubview:", .{fv.value});
+            ctl[idx] = fv;
+            ctl_inner[idx] = inner;
+        },
+        .slider => |k| {
+            const sw = L.control_w - 64;
+            const sl = setctl.slider(.{ .x = right - L.control_w, .y = y + (h - 20) / 2, .w = sw, .h = 20 }, k.min, k.max, k.step, std.fmt.parseFloat(f64, cur) catch k.min, ctxOf(idx), cbSlide);
+            cd.msgSend(void, "addSubview:", .{sl.value});
+            ctl[idx] = sl;
+            var tb: [32]u8 = undefined;
+            const t = std.fmt.bufPrint(&tb, "{s}{s}", .{ cur, k.unit }) catch cur;
+            const lab = label(cd, t, right - 58, y + (h - 18) / 2, 58, look.font.label, look.weight.regular, wnd.palette.secondary);
+            lab.msgSend(void, "setAlignment:", .{@as(i64, 2)}); // right
+            slider_label[idx] = lab;
+        },
+        .action => |label_text| {
+            const w = L.action_w + 40;
+            const btn = setctl.button(.{ .x = right - w, .y = y + (h - L.button_h) / 2, .w = w, .h = L.button_h }, label_text, .normal, ctxOf(idx), cbAction);
+            cd.msgSend(void, "addSubview:", .{btn.value});
+            ctl[idx] = btn;
+        },
+        .folder => {
+            const fieldw = L.control_w - 70;
+            const tf = u.cls("NSTextField").msgSend(objc.Object, "labelWithString:", .{u.strn(if (cur.len == 0) "Not set (home)" else cur).value});
+            tf.msgSend(void, "setFont:", .{font(look.font.label, look.weight.regular).value});
+            tf.msgSend(void, "setTextColor:", .{draw.col(if (cur.len == 0) wnd.palette.tertiary else wnd.palette.secondary, 1).value});
+            tf.msgSend(void, "setLineBreakMode:", .{@as(u64, 5)}); // truncate middle
+            tf.msgSend(void, "setAlignment:", .{@as(i64, 1)}); // right
+            const clear_w: f64 = if (cur.len > 0) 56 else 0;
+            tf.msgSend(void, "setFrame:", .{u.Rect{ .x = right - L.control_w - 40 - clear_w, .y = y + (h - 18) / 2, .w = fieldw + 40, .h = 18 }});
+            cd.msgSend(void, "addSubview:", .{tf.value});
+            folder_field = tf;
+            const choose = setctl.button(.{ .x = right - L.choose_w - 8, .y = y + (h - L.button_h) / 2, .w = L.choose_w + 8, .h = L.button_h }, "Choose…", .normal, null, cbChooseFolder);
+            cd.msgSend(void, "addSubview:", .{choose.value});
+            if (cur.len > 0) {
+                const clear = setctl.button(.{ .x = right - L.choose_w - 8 - 8 - 48, .y = y + (h - L.button_h) / 2, .w = 48, .h = L.button_h }, "Clear", .normal, null, cbClearFolder);
+                cd.msgSend(void, "addSubview:", .{clear.value});
+            }
+            ctl[idx] = tf;
+        },
+    }
+}
+
+/// A card's title with its one-line description under it; returns the next y.
+fn cardHead(doc: objc.Object, y: f64, width: f64, title: []const u8) f64 {
+    if (title.len == 0) return y;
+    const pal = wnd.palette;
+    _ = label(doc, title, L.detail_pad + 2, y, width, look.font.body, look.weight.semibold, pal.text);
+    const note = model.cardNote(title);
+    if (note.len == 0) return y + L.card_title_h + 2;
+    _ = label(doc, note, L.detail_pad + 2, y + 19, width, look.font.caption, look.weight.regular, pal.secondary);
+    return y + card_head_note_h;
+}
+
+/// Rows of one card from the table; returns the next y.
+fn buildCard(doc: objc.Object, y_in: f64, width: f64, page_items: []const model.Item, first: usize, count: usize, title: []const u8) f64 {
+    const y = cardHead(doc, y_in, width, title);
+    var total: f64 = 0;
+    for (page_items[first .. first + count]) |it| total += rowHeight(it.note);
+    const cd = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = total });
+    var ry: f64 = 0;
+    for (page_items[first .. first + count], 0..) |it, i| {
+        const h = rowHeight(it.note);
+        rowText(cd, width, ry, h, it.title, it.note, i == count - 1, controlW(it.kind));
+        addControl(cd, width, ry, h, itemIndex(it.key), it);
+        ry += h;
+    }
+    return y + total + L.detail_gap;
+}
+
+fn itemIndex(key: []const u8) usize {
+    for (model.items, 0..) |it, i| if (std.mem.eql(u8, it.key, key)) return i;
+    return 0;
+}
+
+/// A card of read-only text rows (Kore's Groups card).
+fn textCard(doc: objc.Object, y: f64, width: f64, rows: []const [2][]const u8) f64 {
+    var total: f64 = 0;
+    for (rows) |_| total += L.note_row_h;
+    const cd = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = total });
+    var ry: f64 = 0;
+    for (rows, 0..) |r, i| {
+        const pal = wnd.palette;
+        _ = label(cd, r[0], L.row_pad_x, ry + L.row_pad_y, width - 2 * L.row_pad_x, look.font.body, look.weight.regular, pal.text);
+        _ = label(cd, r[1], L.row_pad_x, ry + L.row_pad_y + 18, width - 2 * L.row_pad_x, look.font.caption, look.weight.regular, pal.secondary);
+        if (i + 1 < rows.len) hairline(cd, L.row_pad_x, ry + L.note_row_h - look.stroke.hairline, width - L.row_pad_x);
+        ry += L.note_row_h;
+    }
+    return y + total + L.detail_gap;
+}
+
+/// The page's tile, title and one-line summary.
+fn header(doc: objc.Object, p: Page, width: f64) f64 {
+    const pal = wnd.palette;
+    const tv = tile_class().msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = L.detail_pad, .y = L.detail_pad - 2, .w = tile_head, .h = tile_head }});
+    tv.setInstanceVariable("mt_page", objc.Object.fromId(@as(u.Id, @ptrFromInt(model.pageTag(p)))));
+    doc.msgSend(void, "addSubview:", .{tv.value});
+    _ = label(doc, p.title(), L.detail_pad + tile_head + 12, L.detail_pad - 1, width - tile_head - 12, look.font.title2, look.weight.semibold, pal.text);
+    _ = label(doc, p.summary(), L.detail_pad + tile_head + 12, L.detail_pad + 21, width - tile_head - 12, look.font.body, look.weight.regular, pal.secondary);
+    return L.detail_pad + L.header_h + 8;
+}
+
+var tile_cls: ?objc.Class = null;
+
+fn tile_class() objc.Class {
+    return tile_cls orelse blk: {
+        tile_cls = u.defineClass("NSView", "MTSettingsTile", "mt_page", .{ .{ "isFlipped", isFlipped }, .{ "drawRect:", tileDraw } }, null);
+        break :blk tile_cls.?;
+    };
+}
+
+fn tileDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
+    const p = model.pageOfTag(@intFromPtr(u.obj(self).getInstanceVariable("mt_page").value)) orelse return;
+    const b = u.obj(self).getProperty(u.Rect, "bounds");
+    drawTile(p, b.w / 2, b.h / 2, b.w);
+}
+
+/// Cards for `all` items of the page, grouped by card, in table order.
+fn cardsOf(doc: objc.Object, y_in: f64, width: f64, all: []const model.Item) f64 {
+    var y = y_in;
+    var i: usize = 0;
+    while (i < all.len) {
+        var j = i + 1;
+        while (j < all.len and std.mem.eql(u8, all[j].card, all[i].card)) j += 1;
+        y = buildCard(doc, y, width, all, i, j - i, all[i].card);
+        i = j;
+    }
+    return y;
+}
+
+/// The page's plain cards, then (when it has any) a disclosure row and the Advanced cards under it.
+fn buildItemsPage(p: Page, doc: objc.Object, width: f64) f64 {
+    var y = header(doc, p, width);
+    var buf: [40]model.Item = undefined;
+    const its = model.itemsOf(p, &buf);
+    var plain: [40]model.Item = undefined;
+    var adv: [40]model.Item = undefined;
+    var np: usize = 0;
+    var na: usize = 0;
+    for (its) |it| {
+        if (it.advanced) {
+            adv[na] = it;
+            na += 1;
+        } else {
+            plain[np] = it;
+            np += 1;
+        }
+    }
+    y = cardsOf(doc, y, width, plain[0..np]);
+    if (na == 0) return y;
+    y = disclosure(doc, y, width, na);
+    if (adv_open[@intFromEnum(p)]) {
+        y = cardsOf(doc, y, width, adv[0..na]);
+        if (p == .agents) y = buildHistoryData(doc, y, width);
+    }
+    return y;
+}
+
+fn buildTabs(doc: objc.Object, width: f64) f64 {
+    var y = buildItemsPage(.tabs, doc, width);
+    _ = label(doc, "Groups", L.detail_pad + 2, y, width, look.font.body, look.weight.semibold, wnd.palette.text);
+    y += L.card_title_h + 2;
+    y = textCard(doc, y, width, &.{
+        .{ "Make a group", "Right-click a tab \u{25B8} Add Tab to Group, or hold a dragged tab on another tab's middle." },
+        .{ "Edit a group", "Right-click its header (or its chip in the top row): name, colour and icon." },
+    });
+    return y;
+}
+
+// The Advanced disclosure row
+
+fn discDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
+    const pal = wnd.palette;
+    const b = u.obj(self).getProperty(u.Rect, "bounds");
+    const open = adv_open[@intFromEnum(current)];
+    const hot = disc_hot;
+    if (hot) draw.fillRound(b, look.radius.control, pal.surface_hover, 0.6);
+    draw.symbolAt(if (open) "chevron.down" else "chevron.right", 16, b.h / 2, 11, look.weight.semibold, if (hot) pal.text else pal.secondary, 1);
+    draw.textMid("Advanced", 32, b.h / 2, 140, look.font.body, pal.text, .semibold);
+    draw.textMid(if (open) "Rarely used. Click to hide." else "Extra flags and niche toggles.", 112, b.h / 2, b.w - 120, look.font.caption, pal.secondary, .regular);
+}
+
+var disc_hot = false;
+
+fn discHover(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const e = u.obj(ev);
+    disc_hot = e.getProperty(u64, "type") == 8; // mouse entered
+    u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+}
+
+fn discDown(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    const i = @intFromEnum(current);
+    adv_open[i] = !adv_open[i];
+    disc_hot = false;
+    // Rebuilt after this click returns: the row being clicked is part of the page.
+    u.onMain(null, rebuildCb);
+}
+
+fn disclosure(doc: objc.Object, y: f64, width: f64, count: usize) f64 {
+    _ = count;
+    const v = disc_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = L.detail_pad, .y = y, .w = width, .h = disclosure_h }});
+    const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
+        .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x80 | 0x200), v.value, @as(?*anyopaque, null) });
+    v.msgSend(void, "addTrackingArea:", .{area.value});
+    doc.msgSend(void, "addSubview:", .{v.value});
+    return y + disclosure_h + L.detail_gap - 4;
+}
+
+fn buildHistoryData(doc: objc.Object, y_in: f64, width: f64) f64 {
+    // History data: the one-time import of Kore's stars, names, archive and delete lists.
+    const y = cardHead(doc, y_in, width, "History data");
+    const cd = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = L.note_row_h });
+    rowText(cd, width, 0, L.note_row_h, "Import from Kore", "Reads Kore's stars, names, archive and delete lists. Kore's files are not changed.", true, 90);
+    const b = setctl.button(.{ .x = width - L.row_pad_x - 90, .y = (L.note_row_h - 24) / 2, .w = 90, .h = 24 }, "Import…", .normal, null, cbImportKore);
+    cd.msgSend(void, "addSubview:", .{b.value});
+    return y + L.note_row_h + L.detail_gap;
+}
+
+// Text
+
+fn buildText(doc: objc.Object, width: f64) f64 {
+    const pal = wnd.palette;
+    var y = header(doc, .text, width);
+    // Live preview: the terminal font at the interface's size, on the theme's own colours.
+    y = cardHead(doc, y, width, "Preview");
+    const pv = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = preview_h });
+    pv.getProperty(objc.Object, "layer").msgSend(void, "setBackgroundColor:", .{cgColor(pal.background, 1)});
+    const size = @min(look.font.body * look.scale, 22);
+    const lines = [3][]const u8{ "~/Developer/meowterm  main", "\u{276F} zig build", "Build Summary: 8/8 steps succeeded" };
+    const colors = [3]theme.Color{ pal.secondary, pal.accent, pal.success };
+    for (lines, 0..) |ln, i| {
+        const tf = label(pv, ln, 18, 16 + @as(f64, @floatFromInt(i)) * (size + 12), width - 36, size, look.weight.regular, colors[i]);
+        sample_fields[i] = tf;
+    }
+    y += preview_h + L.detail_gap;
+    // Text size: the whole-UI zoom of this display.
+    y = cardHead(doc, y, width, "Size and font");
+    const cd = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = L.note_row_h });
+    rowText(cd, width, 0, L.note_row_h, "Text size", "The whole interface. Same as ⌘= and ⌘-.", true, L.control_w);
+    const sl = setctl.slider(.{ .x = width - L.row_pad_x - L.control_w, .y = (L.note_row_h - 20) / 2, .w = L.control_w - 64, .h = 20 }, 60, 250, 10, @floatFromInt(zoom_model.percent(look.scale)), null, cbZoom);
+    cd.msgSend(void, "addSubview:", .{sl.value});
+    var tb: [16]u8 = undefined;
+    zoom_label = label(cd, std.fmt.bufPrint(&tb, "{d}%", .{zoom_model.percent(look.scale)}) catch "100%", width - L.row_pad_x - 58, (L.note_row_h - 18) / 2, 58, look.font.label, look.weight.regular, pal.secondary);
+    zoom_label.?.msgSend(void, "setAlignment:", .{@as(i64, 2)});
+    y += L.note_row_h + L.detail_gap;
+    // Code font: the fixed-pitch families that are installed.
+    const cf = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = L.note_row_h });
+    rowText(cf, width, 0, L.note_row_h, "Code font", "Code, the editor and the terminal. New text changes at once.", true, L.control_w);
+    loadFonts();
+    const cur = runtime.settings.font_family orelse "";
+    var labels: std.ArrayList([]const u8) = .empty;
+    defer labels.deinit(gpa);
+    labels.append(gpa, "Ghostty's font") catch {};
+    var sel: usize = 0;
+    for (font_names.items, 0..) |n, i| {
+        labels.append(gpa, n) catch {};
+        if (std.mem.eql(u8, n, cur)) sel = i + 1;
+    }
+    const pb = overlay.makePopupButton(.{ .x = width - L.row_pad_x - L.control_w, .y = (L.note_row_h - 24) / 2, .w = L.control_w, .h = 24 }, labels.items, sel, null, onFont);
+    cf.msgSend(void, "addSubview:", .{pb.value});
+    setSampleFont(cur);
+    y += L.note_row_h + L.detail_gap;
+    // "Redraw everything" (Kore `SettingsView:479`).
+    var rb: [4]model.Item = undefined;
+    const rs = model.itemsOf(.text, &rb);
+    if (rs.len > 0) y = buildCard(doc, y, width, rs, 0, rs.len, rs[0].card);
+    return y;
+}
+
+fn loadFonts() void {
+    for (font_names.items) |n| gpa.free(n);
+    font_names.clearRetainingCapacity();
+    const fm = u.cls("NSFontManager").msgSend(objc.Object, "sharedFontManager", .{});
+    const fams = fm.getProperty(objc.Object, "availableFontFamilies");
+    const n = fams.msgSend(u64, "count", .{});
+    var i: u64 = 0;
+    while (i < n) : (i += 1) {
+        const fam = fams.msgSend(objc.Object, "objectAtIndex:", .{i});
+        const f = fm.msgSend(u.Id, "fontWithFamily:traits:weight:size:", .{ fam.value, @as(u64, 0), @as(i64, 5), @as(f64, 12) });
+        if (f == null) continue;
+        if (!u.obj(f).getProperty(bool, "isFixedPitch")) continue;
+        const name = gpa.dupe(u8, u.utf8(fam)) catch continue;
+        font_names.append(gpa, name) catch gpa.free(name);
+    }
+}
+
+fn setSampleFont(family: []const u8) void {
+    const size = @min(look.font.body * look.scale, 22);
+    var f: u.Id = null;
+    if (family.len > 0) {
+        const fm = u.cls("NSFontManager").msgSend(objc.Object, "sharedFontManager", .{});
+        f = fm.msgSend(u.Id, "fontWithFamily:traits:weight:size:", .{ u.strn(family).value, @as(u64, 0), @as(i64, 5), size });
+    }
+    if (f == null) f = u.cls("NSFont").msgSend(u.Id, "monospacedSystemFontOfSize:weight:", .{ size, @as(f64, 0) });
+    for (sample_fields) |maybe| if (maybe) |sf| sf.msgSend(void, "setFont:", .{f});
+}
+
+// Shortcuts and About
+
+fn buildShortcuts(doc: objc.Object, width: f64) f64 {
+    const pal = wnd.palette;
+    var y = header(doc, .shortcuts, width);
+    const all = keys.entries();
+    var count: usize = 0;
+    for (all) |e| if (e.action != .none) {
+        count += 1;
+    };
+    const row_h: f64 = L.shortcut_row_h;
+    const lines = model.twoLine(row_h, look.font.body + 5, look.font.caption + 5);
+    const cd = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = @as(f64, @floatFromInt(count)) * row_h });
+    var ry: f64 = 0;
+    var n: usize = 0;
+    for (all) |e| {
+        if (e.action == .none) continue;
+        n += 1;
+        var tb: [48]u8 = undefined;
+        var kb: [48]u8 = undefined;
+        _ = label(cd, keys.actionTitle(e.action, &tb), L.row_pad_x, ry + lines[0], width - L.control_w, look.font.body, look.weight.regular, pal.text);
+        _ = label(cd, if (keys.isDefault(e)) "MeowTerm default" else "MeowTerm config", L.row_pad_x, ry + lines[1], width - L.control_w, look.font.caption, look.weight.regular, pal.secondary);
+        const k = label(cd, keys.formatTrigger(e.trigger, &kb), width - L.row_pad_x - L.shortcut_key_w, ry + @floor((row_h - (look.font.label + 5)) / 2), L.shortcut_key_w, look.font.label, look.weight.regular, pal.secondary);
+        k.msgSend(void, "setAlignment:", .{@as(i64, 2)});
+        k.msgSend(void, "setFont:", .{u.cls("NSFont").msgSend(objc.Object, "monospacedDigitSystemFontOfSize:weight:", .{ look.font.label, @as(f64, 0) }).value});
+        if (n < count) hairline(cd, L.row_pad_x, ry + row_h - look.stroke.hairline, width - L.row_pad_x);
+        ry += row_h;
+    }
+    y += ry + L.detail_gap;
+    const ac = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = L.note_row_h });
+    rowText(ac, width, 0, L.note_row_h, "App Shortcuts", "macOS can rebind menu items for MeowTerm.", true, L.control_w);
+    const b = setctl.button(.{ .x = width - L.row_pad_x - L.control_w, .y = (L.note_row_h - 24) / 2, .w = L.control_w, .h = 24 }, "Open Keyboard Settings…", .normal, null, cbKeyboard);
+    ac.msgSend(void, "addSubview:", .{b.value});
+    return y + L.note_row_h + L.detail_gap;
+}
+
+fn buildAbout(doc: objc.Object, width: f64) f64 {
+    const pal = wnd.palette;
+    var y = header(doc, .about, width);
+    const cd = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = 150 });
+    const logo = logoView(.{ .x = L.row_pad_x + 4, .y = 24, .w = L.logo, .h = L.logo });
+    cd.msgSend(void, "addSubview:", .{logo.value});
+    _ = label(cd, "MeowTerm", L.row_pad_x + L.logo + 20, 30, 300, look.font.display, look.weight.semibold, pal.text);
+    _ = label(cd, "Version 0.1. A terminal workspace in Zig on libghostty.", L.row_pad_x + L.logo + 20, 76, width - 120, look.font.body, look.weight.regular, pal.secondary);
+    _ = label(cd, "Uses the Ghostty terminal engine (MIT).", L.row_pad_x + L.logo + 20, 98, width - 120, look.font.caption, look.weight.regular, pal.tertiary);
+    y += 150 + L.detail_gap;
+    return y;
+}
+
+var image_class: ?objc.Class = null;
+
+fn logoDraw(_: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
+    draw.appIcon(.{ .x = 0, .y = 0, .w = L.logo, .h = L.logo });
+}
+
+fn logoView(frame: u.Rect) objc.Object {
+    const cls = image_class orelse blk: {
+        image_class = u.defineClass("NSView", "MTLogoView", null, .{ .{ "isFlipped", isFlipped }, .{ "drawRect:", logoDraw } }, null);
+        break :blk image_class.?;
+    };
+    return cls.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{frame});
+}
+
+fn buildPage(p: Page) objc.Object {
+    const width = detail_w - 2 * L.detail_pad;
+    const sv = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = detail_w, .h = detail_h }});
+    const doc = flipView(.{ .x = 0, .y = 0, .w = detail_w, .h = 100 });
+    const end = switch (p) {
+        .tabs => buildTabs(doc, width),
+        .text => buildText(doc, width),
+        .shortcuts => buildShortcuts(doc, width),
+        .about => buildAbout(doc, width),
+        else => buildItemsPage(p, doc, width),
+    };
+    doc.msgSend(void, "setFrame:", .{u.Rect{ .x = 0, .y = 0, .w = detail_w, .h = @max(end + L.detail_pad, detail_h) }});
+    sv.msgSend(void, "setDocumentView:", .{doc.value});
+    sv.msgSend(void, "setHasVerticalScroller:", .{true});
+    sv.msgSend(void, "setDrawsBackground:", .{false});
+    sv.msgSend(void, "setAutohidesScrollers:", .{true});
+    updateEnabled();
+    return sv;
+}
+
+/// A control whose `needs` key is off is dimmed and ignores clicks.
+fn updateEnabled() void {
+    for (model.items, 0..) |it, i| {
+        const c = ctl[i] orelse continue;
+        if (it.needs.len == 0) continue;
+        var vb: [32]u8 = undefined;
+        const on = std.mem.eql(u8, model.valueOf(&runtime.settings, it.needs, &vb), "true");
+        if (ctl_inner[i]) |inner| inner.msgSend(void, "setEnabled:", .{on});
+        setctl.setEnabled(c, on);
+    }
+}
+
+fn clearRefs() void {
+    ctl = @splat(null);
+    ctl_inner = @splat(null);
+    slider_label = @splat(null);
+    folder_field = null;
+    zoom_label = null;
+    sample_fields = @splat(null);
+}
+
+/// Shows `p`. Pages are built when first shown and rebuilt when the palette changes.
+fn select(p: Page) void {
+    current = p;
+    const idx: usize = @intFromEnum(p);
+    for (page_views, 0..) |maybe, i| if (maybe) |v| v.msgSend(void, "setHidden:", .{i != idx});
+    if (page_views[idx] == null) {
+        if (p == .appearance) {
+            page_views[idx] = themes.attach(root, .{ .x = detail_x, .y = 0, .w = detail_w, .h = detail_h }, win.?);
+        } else {
+            clearRefs();
+            const v = buildPage(p);
+            v.msgSend(void, "setFrame:", .{u.Rect{ .x = detail_x, .y = 0, .w = detail_w, .h = detail_h }});
+            root.msgSend(void, "addSubview:", .{v.value});
+            page_views[idx] = v;
+        }
+    } else if (p == .appearance) themes.shown_again();
+    list_view.msgSend(void, "setNeedsDisplay:", .{true});
+    statusChanged();
+}
+
+// Actions
+
+/// Writes `key = value` (or removes the key), reloads and lets every window follow.
+pub fn commit(key: []const u8, value: ?[]const u8) void {
+    var pb: [600]u8 = undefined;
+    const p = paths.meowtermConfig(&pb) orelse return;
+    const old: []u8 = paths.readAll(gpa, p) orelse (gpa.alloc(u8, 0) catch return);
+    defer gpa.free(old);
+    const fresh = config.setKey(gpa, old, key, value) catch return;
+    defer gpa.free(fresh);
+    if (!paths.writeAll(p, fresh)) return u.log("settings: could not write the MeowTerm config", .{});
+    runtime.reload();
+    // Only a sidebar key moves the sidebars: any other key used to reset every window's sidebar to the file's values.
+    if (model.movesSidebar(key)) wnd.applySettings();
+    updateEnabled();
+}
+
+fn cbAction(ctx: ?*anyopaque, _: f64, _: bool) void {
+    if (std.mem.eql(u8, itemOfCtx(ctx).key, "relaunch")) @import("commands.zig").relaunch();
+}
+
+fn cbToggle(ctx: ?*anyopaque, v: f64, _: bool) void {
+    commit(itemOfCtx(ctx).key, if (v > 0.5) "true" else "false");
+}
+
+fn cbSeg(ctx: ?*anyopaque, v: f64, _: bool) void {
+    onPopup(ctx, @intFromFloat(v));
+}
+
+/// A pop-up or segmented control of the page table was picked: `ctx` is the item index plus one.
+fn onPopup(ctx: ?*anyopaque, i: usize) void {
+    const it = itemOfCtx(ctx);
+    const p = it.kind.popup;
+    if (i >= p.values.len) return;
+    // An empty value leaves the CLI's own default. When the key has a default of its own (Claude: auto,
+    // opus, high) the key is written empty, so the saved choice survives; else it is removed.
+    commit(it.key, if (p.values[i].len == 0 and it.default.len == 0) null else p.values[i]);
+    // A sound plays when it is picked (Kore).
+    if (std.mem.endsWith(u8, it.key, "-sound") and i > 0) _ = notify.playSound(p.values[i]);
+}
+
+fn onText(_: u.Id, _: u.Sel, sender: u.Id) callconv(.c) void {
+    const s = u.obj(sender);
+    const it = model.items[@intCast(s.getProperty(i64, "tag"))];
+    const text = std.mem.trim(u8, u.utf8(s.msgSend(objc.Object, "stringValue", .{})), " \t");
+    commit(it.key, if (text.len == 0 and it.default.len == 0) null else text);
+}
+
+fn cbSlide(ctx: ?*anyopaque, v: f64, final: bool) void {
+    const idx = idxOfCtx(ctx);
+    const it = model.items[idx];
+    const k = it.kind.slider;
+    var vb: [32]u8 = undefined;
+    const text = model.sliderValue(k, v, &vb);
+    if (slider_label[idx]) |l| {
+        var tb: [48]u8 = undefined;
+        l.msgSend(void, "setStringValue:", .{u.strn(std.fmt.bufPrint(&tb, "{s}{s}", .{ text, k.unit }) catch text).value});
+    }
+    if (final) commit(it.key, text);
+}
+
+fn cbZoom(_: ?*anyopaque, v: f64, final: bool) void {
+    const pct = @round(v / 10) * 10;
+    if (zoom_label) |l| {
+        var tb: [16]u8 = undefined;
+        l.msgSend(void, "setStringValue:", .{u.strn(std.fmt.bufPrint(&tb, "{d}%", .{@as(u32, @intFromFloat(pct))}) catch "").value});
+    }
+    if (final) zoom.set(zoom_model.fromPercent(pct));
+}
+
+fn onFont(_: ?*anyopaque, i: usize) void {
+    if (i == 0) {
+        setSampleFont("");
+        return commit("font-family", null);
+    }
+    if (i - 1 >= font_names.items.len) return;
+    setSampleFont(font_names.items[i - 1]);
+    commit("font-family", font_names.items[i - 1]);
+}
+
+fn cbChooseFolder(_: ?*anyopaque, _: f64, _: bool) void {
+    const dlg = u.cls("NSOpenPanel").msgSend(objc.Object, "openPanel", .{});
+    dlg.msgSend(void, "setCanChooseFiles:", .{false});
+    dlg.msgSend(void, "setCanChooseDirectories:", .{true});
+    dlg.msgSend(void, "setCanCreateDirectories:", .{true});
+    dlg.msgSend(void, "setAllowsMultipleSelection:", .{false});
+    dlg.msgSend(void, "setPrompt:", .{u.str("Choose").value});
+    if (dlg.msgSend(i64, "runModal", .{}) != 1) return;
+    const url = dlg.getProperty(u.Id, "URL");
+    if (url == null) return;
+    const path = u.utf8(u.obj(url).getProperty(objc.Object, "path"));
+    commit("default-folder", path);
+    u.onMain(null, rebuildCb);
+}
+
+fn cbClearFolder(_: ?*anyopaque, _: f64, _: bool) void {
+    commit("default-folder", null);
+    u.onMain(null, rebuildCb);
+}
+
+fn cbKeyboard(_: ?*anyopaque, _: f64, _: bool) void {
+    const url = u.cls("NSURL").msgSend(objc.Object, "URLWithString:", .{u.str("x-apple.systempreferences:com.apple.Keyboard-Settings.extension").value});
+    _ = u.cls("NSWorkspace").msgSend(objc.Object, "sharedWorkspace", .{}).msgSend(bool, "openURL:", .{url.value});
+}
+
+fn cbImportKore(_: ?*anyopaque, _: f64, _: bool) void {
+    var buf: [256]u8 = undefined;
+    const msg = agents.importKoreHistory(&buf);
+    overlay.alert(win.?, "Import from Kore", msg);
+}
+
+fn cbSave(_: ?*anyopaque, _: f64, _: bool) void {
+    themes.save();
+}
+
+fn cbRevert(_: ?*anyopaque, _: f64, _: bool) void {
+    themes.revert();
+}
+
+fn cbRestore(_: ?*anyopaque, _: f64, _: bool) void {
+    const t = model.alert_text;
+    overlay.confirm(win.?, t.title, t.body, t.button, true, null, restoreConfirmed, null);
+}
+
+fn restoreConfirmed(_: ?*anyopaque) void {
+    var pb: [600]u8 = undefined;
+    const p = paths.meowtermConfig(&pb) orelse return;
+    const old: []u8 = paths.readAll(gpa, p) orelse (gpa.alloc(u8, 0) catch return);
+    defer gpa.free(old);
+    const fresh = model.restoreDefaults(gpa, old) catch return;
+    defer gpa.free(fresh);
+    if (!paths.writeAll(p, fresh)) return;
+    zoom.reset();
+    runtime.reload();
+    wnd.applySettings();
+    rebuildCurrent();
+}
+
+fn windowWillClose(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    if (win) |w| overlay.forget(w);
+    themes.windowClosed();
+}
+
+/// Drops every cached page except the theme grid and shows the current one again, at the scroll it had.
+fn rebuildCurrent() void {
+    var keep_y: f64 = 0;
+    if (page_views[@intFromEnum(current)]) |sv| keep_y = sv.getProperty(objc.Object, "contentView").getProperty(u.Rect, "bounds").y;
+    for (&page_views, 0..) |*maybe, i| {
+        if (i == @intFromEnum(Page.appearance)) continue;
+        if (maybe.*) |v| {
+            v.msgSend(void, "removeFromSuperview", .{});
+            maybe.* = null;
+        }
+    }
+    select(current);
+    if (current == .appearance) return;
+    if (page_views[@intFromEnum(current)]) |sv| {
+        const clip = sv.getProperty(objc.Object, "contentView");
+        clip.msgSend(void, "scrollToPoint:", .{u.Point{ .x = 0, .y = keep_y }});
+        sv.msgSend(void, "reflectScrolledClipView:", .{clip.value});
+    }
+}
+
+fn rebuildCb(_: ?*anyopaque) callconv(.c) void {
+    if (win == null) return;
+    rebuildCurrent();
+}
+
+/// The palette changed: colours are baked into the cards, so pages are built again, after the call
+/// that changed it returns.
+pub fn refresh() void {
+    const w = win orelse return;
+    const pal = wnd.palette;
+    const ap = u.cls("NSAppearance").msgSend(objc.Object, "appearanceNamed:", .{u.str(if (pal.is_light) "NSAppearanceNameAqua" else "NSAppearanceNameDarkAqua").value});
+    w.msgSend(void, "setAppearance:", .{ap.value});
+    w.msgSend(void, "setBackgroundColor:", .{draw.col(pal.background, 1).value});
+    list_view.msgSend(void, "setNeedsDisplay:", .{true});
+    bar_view.msgSend(void, "setNeedsDisplay:", .{true});
+    themes.refresh();
+    if (built_for) |b| if (b.r == pal.background.r and b.g == pal.background.g and b.b == pal.background.b) return;
+    built_for = pal.background;
+    u.onMain(null, rebuildCb);
+}
+
+/// The whole-UI zoom changed: the window follows.
+pub fn rezoom() void {
+    if (win) |w| zoom.fitWindow(w, L.w, L.h);
+}
+
+/// A label centred across the title bar, in `titleBarFontOfSize:` and the label colour.
+fn centredTitle(w: objc.Object, text: [:0]const u8) void {
+    const close = w.msgSend(u.Id, "standardWindowButton:", .{@as(u64, 0)});
+    if (close == null) return;
+    const bar = u.obj(close).getProperty(u.Id, "superview");
+    if (bar == null) return;
+    const bb = u.obj(bar).getProperty(u.Rect, "bounds");
+    const f = u.cls("NSTextField").msgSend(objc.Object, "labelWithString:", .{u.str(text).value});
+    f.msgSend(void, "setFont:", .{u.cls("NSFont").msgSend(objc.Object, "titleBarFontOfSize:", .{@as(f64, 0)}).value});
+    f.msgSend(void, "setAlignment:", .{@as(i64, 2)});
+    f.msgSend(void, "sizeToFit", .{});
+    // Its own width only, so it never covers the traffic lights; it stays centred as the bar resizes.
+    const fr = f.getProperty(u.Rect, "frame");
+    f.msgSend(void, "setFrame:", .{u.Rect{ .x = @floor((bb.w - fr.w) / 2), .y = @floor((bb.h - fr.h) / 2), .w = fr.w, .h = fr.h }});
+    f.msgSend(void, "setAutoresizingMask:", .{@as(u64, 1 | 4 | 8 | 32)});
+    u.obj(bar).msgSend(void, "addSubview:", .{f.value});
+}
+
+/// Opens the settings window, or brings it forward. `page` null keeps the page that was open.
+pub fn show(page: ?Page) void {
+    defineClasses();
+    if (win == null) {
+        const frame = u.Rect{ .x = 0, .y = 0, .w = L.w, .h = L.h };
+        // titled | closable | miniaturizable: the window is not resizable.
+        const w = u.cls("NSWindow").msgSend(objc.Object, "alloc", .{})
+            .msgSend(objc.Object, "initWithContentRect:styleMask:backing:defer:", .{ frame, @as(u64, 1 | 2 | 4), @as(u64, 2), false });
+        w.msgSend(void, "setTitle:", .{u.str("Settings").value});
+        // Kore: the title sits centred in the title bar, in the system's small title font. AppKit puts it at the
+        // leading edge here, so the system title is hidden and a centred label takes its place.
+        w.msgSend(void, "setTitleVisibility:", .{@as(i64, 1)});
+        centredTitle(w, "Settings");
+        w.msgSend(void, "setReleasedWhenClosed:", .{false});
+        w.msgSend(void, "setDelegate:", .{delegate.value});
+        root = flipView(frame);
+        w.msgSend(void, "setContentView:", .{root.value});
+        win = w;
+        list_view = list_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = L.list_w, .h = L.h }});
+        // mouseEnteredAndExited | mouseMoved | activeAlways | inVisibleRect
+        const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
+            .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), list_view.value, @as(?*anyopaque, null) });
+        list_view.msgSend(void, "addTrackingArea:", .{area.value});
+        root.msgSend(void, "addSubview:", .{list_view.value});
+        // Restore Defaults under the list, full width.
+        restore_btn = setctl.button(.{ .x = look.space.lg, .y = L.h - look.space.lg - L.restore_h, .w = L.list_w - 2 * look.space.lg, .h = L.restore_h }, "Restore Defaults", .normal, null, cbRestore);
+        root.msgSend(void, "addSubview:", .{restore_btn.value});
+        // The Save bar.
+        bar_view = bar_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = detail_x, .y = detail_h, .w = detail_w, .h = bar_h }});
+        root.msgSend(void, "addSubview:", .{bar_view.value});
+        revert_btn = setctl.button(.{ .x = detail_w - L.bar_pad_x - 2 * L.button_w - look.space.md, .y = (bar_h - L.button_h) / 2, .w = L.button_w, .h = L.button_h }, "Revert", .normal, null, cbRevert);
+        save_btn = setctl.button(.{ .x = detail_w - L.bar_pad_x - L.button_w, .y = (bar_h - L.button_h) / 2, .w = L.button_w, .h = L.button_h }, "Save", .primary, null, cbSave);
+        bar_view.msgSend(void, "addSubview:", .{revert_btn.value});
+        bar_view.msgSend(void, "addSubview:", .{save_btn.value});
+        themes.on_status = statusChanged;
+        zoom.fitWindow(w, L.w, L.h);
+        w.msgSend(void, "center", .{});
+        built_for = wnd.palette.background;
+        refresh();
+    }
+    select(page orelse current);
+    zoom.fitWindow(win.?, L.w, L.h);
+    win.?.msgSend(void, "makeKeyAndOrderFront:", .{@as(?*anyopaque, null)});
+    u.activate();
+}

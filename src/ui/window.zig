@@ -1,0 +1,1287 @@
+//! One NSWindow per model window: sidebar on the left, one container on the right that holds every
+//! surface of the window for the surface's whole life (B2). The model is the only source of truth:
+//! `changed` makes surfaces, layout, sidebar, focus and the session file follow it.
+const std = @import("std");
+const c = @import("ghostty_c");
+const u = @import("../app/objc_util.zig");
+const objc = u.objc;
+const ws = @import("../model/workspace.zig");
+const panes = @import("../model/panes.zig");
+const persist = @import("../model/persist.zig");
+const surface_view = @import("../ghostty/surface_view.zig");
+const Surface = surface_view.Surface;
+const sidebar = @import("sidebar.zig");
+const focus = @import("focus.zig");
+const runtime = @import("../ghostty/runtime.zig");
+const session = @import("session.zig");
+const theme = @import("theme.zig");
+const overlay = @import("overlay.zig");
+const agentbar = @import("agentbar.zig");
+const agents = @import("../agent/manager.zig");
+const geometry = @import("geometry.zig");
+const look = @import("look.zig");
+const themes = @import("themes.zig");
+const titlerow = @import("titlerow.zig");
+const zoom = @import("zoom.zig");
+const draw = @import("draw.zig");
+const settings_ui = @import("settings.zig");
+const selftest = @import("../testing/selftest.zig");
+const panel = @import("panel.zig");
+const bridge = @import("../ipc/app_host.zig");
+const fileview = @import("fileview.zig");
+const files_ui = @import("files.zig");
+const boardui = @import("boardui.zig");
+const boardlayout = @import("../model/boardlayout.zig");
+const tabstrip = @import("tabstrip.zig");
+const recents = @import("../model/recents.zig");
+const paths = @import("../app/paths.zig");
+const gpa = std.heap.c_allocator;
+
+pub const min_sidebar = look.sidebar.min_width;
+pub const max_sidebar = look.sidebar.max_width;
+pub const collapsed_width = look.sidebar.collapsed_width;
+
+pub const Win = struct {
+    /// Unique in the process; what `meow` calls the window.
+    uid: u64 = 0,
+    ns: objc.Object,
+    /// The window's content view: the title row on top, the split view below it.
+    root: objc.Object = undefined,
+    title_view: objc.Object = undefined,
+    title_state: titlerow.State = .{},
+    split: objc.Object,
+    side: objc.Object,
+    /// The right side of the split: the tab container above, the bottom panel below (R3).
+    column: objc.Object = undefined,
+    container: objc.Object,
+    panel_view: objc.Object = undefined,
+    /// How far the terminal panel's shell list is scrolled.
+    panel_scroll: f64 = 0,
+    /// The 28 point strip under the terminal: launch buttons, or the agent bar (ui/agentbar.zig).
+    agent_view: objc.Object = undefined,
+    agent_height: f64 = 0,
+    panel_focus: bool = false,
+    panel_drag: bool = false,
+    /// Shell command lines for panes whose surface does not exist yet (`meow tab new -- cmd`).
+    pending: std.AutoHashMapUnmanaged(ws.Id, []u8) = .empty,
+    model: ws.Window,
+    surfaces: std.AutoHashMapUnmanaged(ws.Id, *Surface) = .empty,
+    rows: std.ArrayList(ws.Row) = .empty,
+    sidebar_visible: bool = true,
+    sidebar_width: f64 = 220,
+    collapsed: bool = false,
+    side_state: sidebar.State = .{},
+    adjusting: bool = false,
+    empty_close: bool = false,
+    dead: bool = false,
+    /// Full screen (M3): the macOS title bar slides in over the top; the title row moves down by `reveal`.
+    fullscreen: bool = false,
+    reveal: f64 = 0,
+    /// Draggable split dividers: a pool of overlay views, the first `div_used` placed for the active tab.
+    dividers: std.ArrayList(*DivState) = .empty,
+    div_used: usize = 0,
+    /// R5: the file panes' views, by pane id, .
+    files: std.AutoHashMapUnmanaged(ws.Id, *fileview.FileView) = .empty,
+    /// Files shown in this window, newest first (Go to File lists them while nothing is typed).
+    recent_files: std.ArrayList([]u8) = .empty,
+    /// R6: the overlay with the sections' and tiles' headers of the active board.
+    board: ?*boardui.Ui = null,
+    /// The unsaved-files question was answered for this window's close.
+    files_guarded: bool = false,
+
+    pub fn activePane(self: *const Win) ?ws.Id {
+        const t = self.model.tab(self.model.active) orelse return null;
+        return t.active_pane;
+    }
+
+    pub fn currentWidth(self: *const Win) f64 {
+        return if (self.collapsed) look.z(collapsed_width) else self.sidebar_width;
+    }
+};
+
+/// One divider overlay: the split it moves and the geometry of the last layout.
+pub const DivState = struct {
+    win: *Win,
+    view: objc.Object,
+    div: panes.Divider,
+    dragging: bool = false,
+    snapped: bool = false,
+    /// Side a's length when a board drag began (for the snap label).
+    start_a: f64 = 0,
+    /// Under the pointer: 0 nothing, 1 the line, 2 the grip of a tile divider.
+    over: u8 = 0,
+    /// A grip being pulled: where it started along the axis, and how far it is now.
+    room: bool = false,
+    room_from: f64 = 0,
+    room_delta: f64 = 0,
+};
+
+pub var wins: std.ArrayList(*Win) = .empty;
+var next_uid: u64 = 1;
+pub var palette: theme.Palette = undefined;
+pub var quitting = false;
+
+var delegate_class: ?objc.Class = null;
+var container_class: ?objc.Class = null;
+var divider_class: ?objc.Class = null;
+var split_class: ?objc.Class = null;
+
+pub fn winOf(s: *Surface) ?*Win {
+    const w: *Win = @ptrCast(@alignCast(s.owner orelse return null));
+    return if (w.dead) null else w;
+}
+
+fn fromNs(ns: u.Id) ?*Win {
+    for (wins.items) |w| if (w.ns.value == ns) return w;
+    return null;
+}
+
+/// The window commands act on: the key window, else the main one, else the newest.
+pub fn current() ?*Win {
+    const app = u.app();
+    inline for (.{ "keyWindow", "mainWindow" }) |name| {
+        const ns = app.getProperty(u.Id, name);
+        if (ns != null) if (fromNs(ns)) |w| return w;
+    }
+    return if (wins.items.len > 0) wins.items[wins.items.len - 1] else null;
+}
+
+// Following the model
+
+fn eachTab(w: *Win, comptime f: anytype, ctx: anytype) void {
+    for (w.model.items.items) |*it| switch (it.*) {
+        .tab => |*t| f(w, t, ctx),
+        .group => |*g| for (g.tabs.items) |*t| f(w, t, ctx),
+    };
+}
+
+/// A surface for pane `pid` inside `parent`. `cwd` and a pending command (`meow tab new -- cmd`) are used once.
+fn createSurface(w: *Win, pid: ws.Id, tab_id: ws.Id, cwd_in: ?[]const u8, parent: objc.Object) void {
+    const cwd: ?[:0]u8 = if (cwd_in) |d| gpa.dupeSentinel(u8, d, 0) catch null else null;
+    defer if (cwd) |d| gpa.free(d);
+    var cmd: ?[:0]u8 = null;
+    if (w.pending.fetchRemove(pid)) |kv| {
+        defer gpa.free(kv.value);
+        cmd = gpa.dupeSentinel(u8, kv.value, 0) catch null;
+    }
+    defer if (cmd) |cz| gpa.free(cz);
+    const s = surface_view.create(.{
+        .cwd = cwd,
+        .command = cmd,
+        .pane = pid,
+        .tab = tab_id,
+        .owner = w,
+        .context = if (w.surfaces.count() == 0) c.GHOSTTY_SURFACE_CONTEXT_WINDOW else c.GHOSTTY_SURFACE_CONTEXT_TAB,
+    }) catch |e| {
+        u.log("surface create failed: {s}", .{@errorName(e)});
+        return;
+    };
+    s.view.msgSend(void, "setFrame:", .{parent.getProperty(u.Rect, "bounds")});
+    s.view.msgSend(void, "setAutoresizingMask:", .{@as(u64, 0)});
+    parent.msgSend(void, "addSubview:", .{s.view.value});
+    s.shown = null;
+    s.setVisible(false);
+    w.surfaces.put(gpa, pid, s) catch {};
+}
+
+fn makeSurfaces(w: *Win, t: *ws.Tab, _: void) void {
+    var leaves: std.ArrayList(ws.Id) = .empty;
+    defer leaves.deinit(gpa);
+    t.panes.leaves(&leaves) catch return;
+    for (leaves.items) |pid| {
+        if (w.surfaces.contains(pid)) continue;
+        const pane = t.panes.find(pid).?;
+        if (pane.kind != .terminal) continue;
+        createSurface(w, pid, t.id, pane.cwd, w.container);
+    }
+}
+
+/// A view for every file pane, and the path of a preview that the next one replaced.
+fn makeFiles(w: *Win, t: *ws.Tab, _: void) void {
+    var leaves: std.ArrayList(ws.Id) = .empty;
+    defer leaves.deinit(gpa);
+    t.panes.leaves(&leaves) catch return;
+    for (leaves.items) |pid| {
+        const pane = t.panes.find(pid).?;
+        if (pane.kind != .file) continue;
+        const path = pane.path orelse continue;
+        if (w.files.get(pid)) |fv| {
+            fileview.setPath(fv, path);
+            continue;
+        }
+        if (fileview.create(w, pid, path, w.container)) |fv| w.files.put(gpa, pid, fv) catch fileview.destroy(fv);
+    }
+}
+
+/// Shell surfaces start when the panel is first shown, then live as long as the shell does.
+fn makeShellSurfaces(w: *Win) void {
+    if (!w.model.panel.visible) return;
+    for (w.model.panel.shells.items) |sh| {
+        if (w.surfaces.contains(sh.pane.id)) continue;
+        createSurface(w, sh.pane.id, 0, sh.pane.cwd, w.column);
+    }
+}
+
+fn sync(w: *Win) void {
+    eachTab(w, makeSurfaces, {});
+    eachTab(w, makeFiles, {});
+    makeShellSurfaces(w);
+    // A surface goes when its pane is gone or became a file or a slot. One that moved to another tab
+    // (a tab attached to a board, a tile that left it) follows its pane and goes on running.
+    var gone: std.ArrayList(ws.Id) = .empty;
+    defer gone.deinit(gpa);
+    var it = w.surfaces.iterator();
+    while (it.next()) |e| {
+        const pid = e.key_ptr.*;
+        if (w.model.panelShell(pid) != null) continue;
+        const pane = w.model.paneRef(pid);
+        const owner = w.model.tabOfPane(pid);
+        if (pane == null or owner == null or pane.?.kind != .terminal) {
+            gone.append(gpa, pid) catch {};
+        } else e.value_ptr.*.tab = owner.?;
+    }
+    for (gone.items) |pid| {
+        if (w.surfaces.fetchRemove(pid)) |kv| kv.value.destroy();
+    }
+    gone.clearRetainingCapacity();
+    var fit = w.files.iterator();
+    while (fit.next()) |e| {
+        const pane = w.model.paneRef(e.key_ptr.*);
+        if (pane == null or pane.?.kind != .file) gone.append(gpa, e.key_ptr.*) catch {};
+    }
+    for (gone.items) |pid| {
+        if (w.files.fetchRemove(pid)) |kv| fileview.destroy(kv.value);
+    }
+}
+
+fn hidePane(w: *Win, pid: ws.Id) void {
+    if (w.surfaces.get(pid)) |s| s.setVisible(false);
+    if (w.files.get(pid)) |fv| fileview.setVisible(fv, false);
+}
+
+fn layoutTab(w: *Win, t: *ws.Tab, _: void) void {
+    const b = w.container.getProperty(u.Rect, "bounds");
+    var placed: std.ArrayList(panes.Placed) = .empty;
+    defer placed.deinit(gpa);
+    var divs: std.ArrayList(panes.Divider) = .empty;
+    defer divs.deinit(gpa);
+    var secs: std.ArrayList(panes.SectionRect) = .empty;
+    defer secs.deinit(gpa);
+    const active = t.id == w.model.active;
+    if (!active) {
+        var leaves: std.ArrayList(ws.Id) = .empty;
+        defer leaves.deinit(gpa);
+        t.panes.leaves(&leaves) catch return;
+        for (leaves.items) |pid| hidePane(w, pid);
+        return;
+    }
+    const area = panes.Rect{ .x = 0, .y = 0, .w = b.w, .h = b.h };
+    t.panes.layoutBoard(area, &placed, &divs, &secs) catch return;
+    const board = t.isBoard();
+    // A zoomed tile fills the tab; the layout under it does not change.
+    if (board) if (boardui.zoomedPane(w)) |zp| if (t.panes.find(zp) != null) {
+        placed.clearRetainingCapacity();
+        divs.clearRetainingCapacity();
+        secs.clearRetainingCapacity();
+        placed.append(gpa, .{ .pane = zp, .rect = area }) catch return;
+    };
+    const tile_h = if (board) look.z(look.board.tile_header) else 0;
+    for (placed.items) |p| {
+        const pane = t.panes.find(p.pane) orelse continue;
+        if (pane.kind == .slot) continue;
+        // A chip (under 64 points tall) is its header alone: the terminal or file waits, hidden.
+        if (board and boardui.isChip(p.rect)) {
+            hidePane(w, p.pane);
+            continue;
+        }
+        const top = if (board) tile_h else 0;
+        const h = @max(p.rect.h - top, 1);
+        const want = u.Rect{ .x = p.rect.x, .y = b.h - (p.rect.y + top) - h, .w = p.rect.w, .h = h };
+        switch (pane.kind) {
+            .terminal => {
+                const s = w.surfaces.get(p.pane) orelse continue;
+                const have = s.view.getProperty(u.Rect, "frame");
+                if (have.x != want.x or have.y != want.y or have.w != want.w or have.h != want.h) s.view.msgSend(void, "setFrame:", .{want});
+                s.setVisible(true);
+            },
+            .file => {
+                const fv = w.files.get(p.pane) orelse continue;
+                // File views are flipped containers placed like the surfaces: bottom-left origin.
+                fileview.setFrame(fv, want);
+                fileview.setVisible(fv, true);
+            },
+            .slot => {},
+        }
+    }
+    // What the layout did not place (under a zoomed tile, a slot) is hidden.
+    var leaves: std.ArrayList(ws.Id) = .empty;
+    defer leaves.deinit(gpa);
+    t.panes.leaves(&leaves) catch return;
+    for (leaves.items) |pid| {
+        var shown = false;
+        for (placed.items) |p| if (p.pane == pid) {
+            shown = (t.panes.find(pid).?.kind != .slot);
+        };
+        if (!shown) hidePane(w, pid);
+    }
+    if (board) boardui.update(w, t.id, secs.items, placed.items) else boardui.clear(w);
+    placeDividers(w, divs.items, b.h);
+}
+
+pub fn layout(w: *Win) void {
+    w.div_used = 0;
+    eachTab(w, layoutTab, {});
+    for (w.dividers.items[@min(w.div_used, w.dividers.items.len)..]) |d| d.view.msgSend(void, "setHidden:", .{true});
+}
+
+// Divider overlays. A divider is 1 pt wide in the layout; the overlay is 7 pt so it can be grabbed.
+
+const grab = look.split.grab;
+
+fn placeDividers(w: *Win, divs: []const panes.Divider, h: f64) void {
+    for (divs) |d| {
+        if (w.div_used == w.dividers.items.len) {
+            const st = makeDivider(w) orelse return;
+            w.dividers.append(gpa, st) catch return;
+        }
+        const st = w.dividers.items[w.div_used];
+        w.div_used += 1;
+        st.div = d;
+        const l = d.line;
+        const frame: u.Rect = switch (d.dir) {
+            .horizontal => .{ .x = l.x - grab, .y = h - l.y - l.h, .w = l.w + 2 * grab, .h = l.h },
+            .vertical => .{ .x = l.x, .y = h - l.y - l.h - grab, .w = l.w, .h = l.h + 2 * grab },
+        };
+        const have = st.view.getProperty(u.Rect, "frame");
+        if (have.x != frame.x or have.y != frame.y or have.w != frame.w or have.h != frame.h) {
+            st.view.msgSend(void, "setFrame:", .{frame});
+            w.ns.msgSend(void, "invalidateCursorRectsForView:", .{st.view.value});
+        }
+        st.view.msgSend(void, "setHidden:", .{false});
+        // Surfaces made later sit above older siblings; the overlay must stay on top.
+        const last = w.container.getProperty(objc.Object, "subviews").msgSend(u.Id, "lastObject", .{});
+        if (last != st.view.value) w.container.msgSend(void, "addSubview:positioned:relativeTo:", .{ st.view.value, @as(i64, 1), @as(?*anyopaque, null) });
+    }
+}
+
+fn makeDivider(w: *Win) ?*DivState {
+    const cls = divider_class orelse return null;
+    const view = cls.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = 1, .h = 1 }});
+    const st = gpa.create(DivState) catch return null;
+    st.* = .{ .win = w, .view = view, .div = undefined };
+    view.setInstanceVariable("mt_win", objc.Object.fromId(@as(u.Id, @ptrCast(st))));
+    const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
+        .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), view.value, @as(?*anyopaque, null) });
+    view.msgSend(void, "addTrackingArea:", .{area.value});
+    w.container.msgSend(void, "addSubview:", .{view.value});
+    return st;
+}
+
+fn divState(self: u.Id) ?*DivState {
+    const p = u.obj(self).getInstanceVariable("mt_win").value;
+    if (p == null) return null;
+    const st: *DivState = @ptrCast(@alignCast(p));
+    return if (st.win.dead) null else st;
+}
+
+fn activeIsBoard(w: *Win) bool {
+    const t = w.model.tab(w.model.active) orelse return false;
+    return t.isBoard();
+}
+
+fn divDragTo(st: *DivState, ev: u.Id) void {
+    const w = st.win;
+    const p = w.container.msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
+    const h = w.container.getProperty(u.Rect, "bounds").h;
+    const along: f64 = if (st.div.dir == .horizontal) p.x else h - p.y;
+    if (st.room) {
+        st.room_delta = along - st.room_from;
+        const r = boardlayout.roomPull(st.div, st.room_delta);
+        boardui.setRoom(w, .{ .rect = r.rect, .opens = r.opens });
+        return;
+    }
+    if (activeIsBoard(w)) {
+        // A board's divider pulls to snap points; ⌘ held drags free (Kore `GutterDrag`).
+        const d = st.div;
+        const pair = (if (d.dir == .vertical) d.area.h else d.area.w) - look.split.gap;
+        var buf: [32]f64 = undefined;
+        var n: usize = 0;
+        for (w.dividers.items[0..@min(w.div_used, w.dividers.items.len)]) |o| {
+            if (o.div.dir != d.dir or o.div.node == d.node or n == buf.len) continue;
+            buf[n] = if (d.dir == .vertical) o.div.line.y + o.div.line.h / 2 else o.div.line.x + o.div.line.w / 2;
+            n += 1;
+        }
+        const free = u.obj(ev).getProperty(u64, "modifierFlags") & (1 << 20) != 0;
+        const sn = boardlayout.snapRatio(d, panes.ratioAt(d, along) * pair, buf[0..n], free);
+        boardlayout.apply(d.node, sn.ratio, sn.pin);
+        boardui.setTick(w, boardlayout.snapTick(d, !panes.Tree.holdsSections(d.node), sn.ratio * pair, st.start_a, sn.kind));
+        if ((sn.kind != .none) != st.snapped) {
+            st.snapped = sn.kind != .none;
+            st.view.msgSend(void, "setNeedsDisplay:", .{true});
+        }
+    } else panes.Tree.setRatio(st.div.node, panes.ratioAt(st.div, along));
+    layout(w);
+}
+
+/// The pointer (container, top-down) is on the grip at a tile divider's middle: its whole grab across, 28 along.
+fn onGrip(st: *const DivState, p: u.Point, h: f64) bool {
+    const d = st.div;
+    const x = p.x;
+    const y = h - p.y;
+    const half = look.z(look.board.grip_along) / 2;
+    const gap = look.split.gap;
+    return switch (d.dir) {
+        .horizontal => x >= d.line.x - grab and x <= d.line.x + gap + grab and @abs(y - (d.area.y + d.area.h / 2)) <= half,
+        .vertical => y >= d.line.y - grab and y <= d.line.y + gap + grab and @abs(x - (d.area.x + d.area.w / 2)) <= half,
+    };
+}
+
+fn isTileDivider(st: *const DivState) bool {
+    return activeIsBoard(st.win) and !panes.Tree.holdsSections(st.div.node);
+}
+
+fn divMouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const st = divState(self) orelse return;
+    st.dragging = true;
+    if (activeIsBoard(st.win)) {
+        const w = st.win;
+        const p = w.container.msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
+        const h = w.container.getProperty(u.Rect, "bounds").h;
+        // A drag from the grip pulls room apart; a slot opens when it is let go (it is its own undo step).
+        if (isTileDivider(st) and u.obj(ev).getProperty(i64, "clickCount") < 2 and onGrip(st, p, h)) {
+            st.room = true;
+            st.room_from = if (st.div.dir == .horizontal) p.x else h - p.y;
+            st.room_delta = 0;
+            st.view.msgSend(void, "setNeedsDisplay:", .{true});
+            return;
+        }
+        w.model.stepBegin(w.model.active);
+        st.start_a = boardlayout.currentLen(st.div);
+        // Double click: both sides equal.
+        if (u.obj(ev).getProperty(i64, "clickCount") >= 2) {
+            panes.Tree.setRatioFree(st.div.node, boardlayout.evenRatio(st.div));
+            layout(w);
+            return;
+        }
+    }
+    divDragTo(st, ev);
+}
+
+var grip_cursors: [2]?objc.Object = .{ null, null };
+
+/// Kore `BoardCursor`: arrows apart from a line (`arrow.left.and.line.vertical.and.arrow.right` across a vertical
+/// divider, its up and down twin across a horizontal one), white with a one point dark edge as the system's cursors
+/// are. The system resize cursor when the symbol is missing.
+fn gripCursor(across_columns: bool) objc.Object {
+    const idx: usize = if (across_columns) 0 else 1;
+    if (grip_cursors[idx]) |kept| return kept;
+    const fallback = u.cls("NSCursor").msgSend(objc.Object, if (across_columns) "resizeLeftRightCursor" else "resizeUpDownCursor", .{});
+    const name: [:0]const u8 = if (across_columns) "arrow.left.and.line.vertical.and.arrow.right" else "arrow.up.and.line.horizontal.and.arrow.down";
+    const base = u.cls("NSImage").msgSend(u.Id, "imageWithSystemSymbolName:accessibilityDescription:", .{ u.str(name).value, @as(?*anyopaque, null) });
+    if (base == null) return fallback;
+    const sc = u.cls("NSImageSymbolConfiguration");
+    const sized = sc.msgSend(objc.Object, "configurationWithPointSize:weight:", .{ @as(f64, 14), @as(f64, 0.4) });
+    const tint = struct {
+        fn f(base_img: u.Id, conf: objc.Object, color: objc.Object) u.Id {
+            const arr = u.cls("NSArray").msgSend(objc.Object, "arrayWithObject:", .{color.value});
+            const palette_conf = u.cls("NSImageSymbolConfiguration").msgSend(objc.Object, "configurationWithPaletteColors:", .{arr.value});
+            const both = conf.msgSend(objc.Object, "configurationByApplyingConfiguration:", .{palette_conf.value});
+            return u.obj(base_img).msgSend(u.Id, "imageWithSymbolConfiguration:", .{both.value});
+        }
+    }.f;
+    const white = tint(base, sized, u.cls("NSColor").msgSend(objc.Object, "whiteColor", .{}));
+    const black = tint(base, sized, u.cls("NSColor").msgSend(objc.Object, "blackColor", .{}));
+    if (white == null or black == null) return fallback;
+    const wsz = u.obj(white).getProperty(u.Size, "size");
+    const edge: f64 = 1;
+    const img = u.cls("NSImage").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithSize:", .{u.Size{ .w = wsz.w + edge * 2, .h = wsz.h + edge * 2 }});
+    img.msgSend(void, "lockFocus", .{});
+    const none = u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 };
+    var dx: f64 = -edge;
+    while (dx <= edge) : (dx += edge) {
+        var dy: f64 = -edge;
+        while (dy <= edge) : (dy += edge) {
+            if (dx == 0 and dy == 0) continue;
+            u.obj(black).msgSend(void, "drawAtPoint:fromRect:operation:fraction:", .{ u.Point{ .x = edge + dx, .y = edge + dy }, none, @as(u64, 2), @as(f64, 1) });
+        }
+    }
+    u.obj(white).msgSend(void, "drawAtPoint:fromRect:operation:fraction:", .{ u.Point{ .x = edge, .y = edge }, none, @as(u64, 2), @as(f64, 1) });
+    img.msgSend(void, "unlockFocus", .{});
+    const cur = u.cls("NSCursor").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithImage:hotSpot:", .{ img.value, u.Point{ .x = (wsz.w + edge * 2) / 2, .y = (wsz.h + edge * 2) / 2 } });
+    grip_cursors[idx] = cur;
+    return cur;
+}
+
+fn lineCursor(st: *const DivState) objc.Object {
+    return u.cls("NSCursor").msgSend(objc.Object, if (st.div.dir == .horizontal) "resizeLeftRightCursor" else "resizeUpDownCursor", .{});
+}
+
+fn divMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const st = divState(self) orelse return;
+    if (!activeIsBoard(st.win)) return;
+    const w = st.win;
+    const p = w.container.msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
+    const h = w.container.getProperty(u.Rect, "bounds").h;
+    const now: u8 = if (isTileDivider(st) and onGrip(st, p, h)) 2 else 1;
+    if (now != st.over) {
+        st.over = now;
+        st.view.msgSend(void, "setNeedsDisplay:", .{true});
+    }
+    (if (now == 2) gripCursor(st.div.dir == .horizontal) else lineCursor(st)).msgSend(void, "set", .{});
+}
+
+fn divExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    const st = divState(self) orelse return;
+    if (st.over != 0) {
+        st.over = 0;
+        st.view.msgSend(void, "setNeedsDisplay:", .{true});
+    }
+}
+
+fn divMouseDragged(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const st = divState(self) orelse return;
+    if (st.dragging) divDragTo(st, ev);
+}
+
+fn divMouseUp(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    const st = divState(self) orelse return;
+    if (!st.dragging) return;
+    st.dragging = false;
+    const w = st.win;
+    if (st.room) {
+        st.room = false;
+        boardui.setRoom(w, null);
+        const r = boardlayout.roomPull(st.div, st.room_delta);
+        if (r.opens) {
+            _ = w.model.openRoom(w.model.active, st.div.node, r.forward, r.ratio) catch |e| u.log("room failed: {s}", .{@errorName(e)});
+            changed(w);
+        }
+        st.view.msgSend(void, "setNeedsDisplay:", .{true});
+        return;
+    }
+    boardui.setTick(w, null);
+    if (st.snapped) st.snapped = false;
+    st.view.msgSend(void, "setNeedsDisplay:", .{true});
+    if (activeIsBoard(w)) w.model.stepEnd(w.model.active);
+    if (st.div.node.* == .split) u.log("divider: released, ratio {d:.3}", .{st.div.node.split.ratio});
+    save();
+}
+
+fn divCursorRects(self: u.Id, _: u.Sel) callconv(.c) void {
+    const st = divState(self) orelse return;
+    const name: [:0]const u8 = if (st.div.dir == .horizontal) "resizeLeftRightCursor" else "resizeUpDownCursor";
+    const cursor = u.cls("NSCursor").msgSend(objc.Object, objc.sel(name), .{});
+    u.obj(self).msgSend(void, "addCursorRect:cursor:", .{ u.obj(self).getProperty(u.Rect, "bounds"), cursor.value });
+}
+
+/// The overlay is wider than the line so it can be grabbed; only the 1 point line in its middle shows.
+fn divDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
+    const st = divState(self) orelse return;
+    const b = u.obj(self).getProperty(u.Rect, "bounds");
+    const line = look.split.gap;
+    const r: u.Rect = switch (st.div.dir) {
+        .horizontal => .{ .x = (b.w - line) / 2, .y = 0, .w = line, .h = b.h },
+        .vertical => .{ .x = 0, .y = (b.h - line) / 2, .w = b.w, .h = line },
+    };
+    const board = activeIsBoard(st.win);
+    // On a board a divider under the pointer or being dragged is accent (Kore `gutterHot`).
+    const hot = st.snapped or (board and (st.dragging or st.over != 0));
+    if (hot) draw.fillRect(r, palette.accent, 1) else draw.fillRect(r, palette.text, look.alpha.border_focused);
+    // The grip of a tile divider: secondary on the line, accent under the pointer or while pulled.
+    if (isTileDivider(st) and (st.over != 0 or st.dragging)) {
+        const along = look.z(look.board.grip_along);
+        const across = look.z(look.board.grip_across);
+        const g: u.Rect = switch (st.div.dir) {
+            .horizontal => .{ .x = (b.w - across) / 2, .y = (b.h - along) / 2, .w = across, .h = along },
+            .vertical => .{ .x = (b.w - along) / 2, .y = (b.h - across) / 2, .w = along, .h = across },
+        };
+        draw.fillRound(g, across / 2, if (st.over == 2 or st.room) palette.accent else palette.secondary, 1);
+    }
+}
+
+fn divAcceptsFirstMouse(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) bool {
+    return true;
+}
+
+/// Window coordinates of the middle of divider `i` of the active tab. For the checks.
+pub fn dividerPoint(w: *Win, i: usize) ?u.Point {
+    if (i >= w.div_used) return null;
+    const v = w.dividers.items[i].view;
+    const f = v.getProperty(u.Rect, "frame");
+    return w.container.msgSend(u.Point, "convertPoint:toView:", .{ u.Point{ .x = f.x + f.w / 2, .y = f.y + f.h / 2 }, @as(?*anyopaque, null) });
+}
+
+/// The ratio of divider `i`, for the checks.
+pub fn dividerRatio(w: *Win, i: usize) ?f32 {
+    if (i >= w.div_used) return null;
+    const n = w.dividers.items[i].div.node;
+    return if (n.* == .split) n.split.ratio else null;
+}
+
+/// Colours, window appearance and sidebar follow the palette after a config reload.
+pub fn refreshTheme() void {
+    // The light or dark look that matches the theme's background, so menus and controls agree.
+    const ap = u.cls("NSAppearance").msgSend(objc.Object, "appearanceNamed:", .{u.str(if (palette.is_light) "NSAppearanceNameAqua" else "NSAppearanceNameDarkAqua").value});
+    for (wins.items) |w| {
+        w.ns.msgSend(void, "setAppearance:", .{ap.value});
+        w.ns.msgSend(void, "setBackgroundColor:", .{draw.col(palette.background, 1).value});
+        titlerow.redraw(w);
+        w.split.msgSend(void, "setNeedsDisplay:", .{true});
+        sidebar.redraw(w);
+        w.side.msgSend(void, "setNeedsDisplay:", .{true});
+        var fi = w.files.valueIterator();
+        while (fi.next()) |fv| fileview.restyle(fv.*);
+        boardui.redraw(w);
+    }
+    themes.refresh();
+    settings_ui.refresh();
+}
+
+/// The title row and the split view take their sizes from the zoom (R4).
+pub fn layoutRoot(w: *Win) void {
+    const b = w.root.getProperty(u.Rect, "bounds");
+    const th = geometry.titleRowH();
+    const r = w.reveal;
+    w.title_view.msgSend(void, "setFrame:", .{u.Rect{ .x = 0, .y = b.h - th - r, .w = b.w, .h = th }});
+    w.split.msgSend(void, "setFrame:", .{u.Rect{ .x = 0, .y = 0, .w = b.w, .h = @max(0, b.h - th - r) }});
+}
+
+/// After a zoom change: every window lays out again at the new scale.
+pub fn relayoutAll() void {
+    for (wins.items) |w| {
+        layoutRoot(w);
+        applySidebar(w);
+        titlerow.redraw(w);
+        panel.layoutColumn(w);
+        layout(w);
+        sidebar.reload(w);
+        var fi = w.files.valueIterator();
+        while (fi.next()) |fv| fileview.restyle(fv.*);
+    }
+}
+
+/// The settings window changed `sidebar-visible`, `sidebar-width` or `sidebar-collapsed`: every window follows.
+pub fn applySettings() void {
+    for (wins.items) |w| {
+        w.sidebar_visible = runtime.settings.sidebar_visible;
+        w.sidebar_width = std.math.clamp(runtime.settings.sidebar_width, min_sidebar, max_sidebar);
+        w.collapsed = runtime.settings.sidebar_collapsed;
+        applySidebar(w);
+        titlerow.redraw(w);
+        tabstrip.reveal(w);
+    }
+    save();
+}
+
+fn updateTitle(w: *Win) void {
+    // A folder window is named after its folder (R1).
+    const folder_name: []const u8 = if (w.model.folder) |f| std.fs.path.basename(f) else "";
+    const t = if (folder_name.len > 0) folder_name else w.model.displayTitle(w.model.active);
+    w.ns.msgSend(void, "setTitle:", .{u.strn(t).value});
+}
+
+pub fn focusActive(w: *Win) void {
+    if (w.side_state.editing != null or w.side_state.kbd) return;
+    if (w.panel_focus and w.model.panel.visible) {
+        if (w.surfaces.get(w.model.panel.active)) |s| return focus.surface(s.view);
+    }
+    const pid = w.activePane() orelse return;
+    if (w.files.get(pid)) |fv| return fileview.focus(fv);
+    const s = w.surfaces.get(pid) orelse return;
+    focus.surface(s.view);
+}
+
+/// A click in a file pane makes it the active pane of its tab.
+pub fn fileFocused(w: *Win, pane: ws.Id) void {
+    w.panel_focus = false;
+    const tid = w.model.tabOfPane(pane) orelse return;
+    const t = w.model.tab(tid) orelse return;
+    if (t.active_pane == pane) return;
+    w.model.setActivePane(tid, pane);
+    chrome(w);
+    boardui.redraw(w);
+}
+
+/// Redraws what the model shows without touching surfaces or focus.
+pub fn chrome(w: *Win) void {
+    updateTitle(w);
+    sidebar.redraw(w);
+    titlerow.redraw(w);
+    boardui.redraw(w);
+    panel.redraw(w);
+    bridge.track(w);
+}
+
+/// Keyboard focus to the active terminal (`focus_pane`).
+pub fn focusPane(w: *Win) void {
+    w.side_state.kbd = false;
+    sidebar.redraw(w);
+    focusActive(w);
+}
+
+/// Call after every model change.
+pub fn changed(w: *Win) void {
+    if (w.dead) return;
+    sync(w);
+    panel.layoutColumn(w);
+    w.rows.clearRetainingCapacity();
+    w.model.rows(&w.rows) catch {};
+    sidebar.reload(w);
+    updateTitle(w);
+    tabstrip.reveal(w);
+    titlerow.redraw(w);
+    focusActive(w);
+    bridge.track(w);
+    save();
+}
+
+fn metaOf(w: *Win) persist.Meta {
+    const f = w.ns.getProperty(u.Rect, "frame");
+    return .{
+        .x = f.x,
+        .y = f.y,
+        .w = f.w,
+        .h = f.h,
+        .sidebar_visible = w.sidebar_visible,
+        .sidebar_width = w.sidebar_width,
+        .collapsed = w.collapsed,
+    };
+}
+
+pub fn save() void {
+    var entries: std.ArrayList(persist.Entry) = .empty;
+    defer entries.deinit(gpa);
+    for (wins.items) |w| entries.append(gpa, .{ .win = &w.model, .meta = metaOf(w) }) catch return;
+    session.write(entries.items);
+}
+
+pub fn setPaneTitle(s: *Surface, title: []const u8) void {
+    const w = winOf(s) orelse return;
+    w.model.setPaneTitle(s.pane, title) catch return;
+    chrome(w);
+}
+
+pub fn setPaneCwd(s: *Surface, cwd: []const u8) void {
+    const w = winOf(s) orelse return;
+    w.model.setPaneCwd(s.pane, cwd) catch return;
+    chrome(w);
+    save();
+}
+
+/// A surface became first responder (click on a split pane, or focus restore).
+pub fn paneFocused(s: *Surface) void {
+    const w = winOf(s) orelse return;
+    if (w.model.panelShell(s.pane) != null) {
+        w.panel_focus = true;
+        if (w.model.panel.active != s.pane) {
+            w.model.panel.active = s.pane;
+            panel.layoutColumn(w);
+        }
+        return;
+    }
+    w.panel_focus = false;
+    const t = w.model.tab(s.tab) orelse return;
+    if (t.active_pane != s.pane) {
+        w.model.setActivePane(s.tab, s.pane);
+        boardui.redraw(w);
+    }
+}
+
+pub fn applySidebar(w: *Win) void {
+    w.adjusting = true;
+    defer w.adjusting = false;
+    // R7: the tabs are in the title row when "Vertical tabs" is off, and the sidebar is not there.
+    const side = w.sidebar_visible and runtime.settings.vertical_tabs;
+    w.side.msgSend(void, "setHidden:", .{!side});
+    if (side) w.split.msgSend(void, "setPosition:ofDividerAtIndex:", .{ w.currentWidth(), @as(i64, 0) });
+    w.split.msgSend(void, "adjustSubviews", .{});
+    panel.layoutColumn(w);
+    sidebar.redraw(w);
+}
+
+// Delegates (one class serves the window, the split view and the container)
+
+fn winFrom(self: u.Id) ?*Win {
+    const p = u.obj(self).getInstanceVariable("mt_win").value;
+    if (p == null) return null;
+    const w: *Win = @ptrCast(@alignCast(p));
+    return if (w.dead) null else w;
+}
+
+fn shouldAdjust(self: u.Id, _: u.Sel, split: u.Id, view: u.Id) callconv(.c) bool {
+    _ = self;
+    const first = u.obj(split).getProperty(objc.Object, "subviews").msgSend(u.Id, "objectAtIndex:", .{@as(u64, 0)});
+    return view != first;
+}
+
+fn constrainMin(self: u.Id, _: u.Sel, _: u.Id, proposed: f64, _: i64) callconv(.c) f64 {
+    const w = winFrom(self) orelse return proposed;
+    return if (w.collapsed) look.z(collapsed_width) else @max(proposed, min_sidebar);
+}
+
+fn constrainMax(self: u.Id, _: u.Sel, _: u.Id, proposed: f64, _: i64) callconv(.c) f64 {
+    const w = winFrom(self) orelse return proposed;
+    return if (w.collapsed) look.z(collapsed_width) else @min(proposed, max_sidebar);
+}
+
+fn didResizeSubviews(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    const w = winFrom(self) orelse return;
+    if (w.adjusting or w.collapsed or !w.sidebar_visible) return;
+    const width = w.side.getProperty(u.Rect, "frame").w;
+    if (width >= min_sidebar and width != w.sidebar_width) {
+        w.sidebar_width = width;
+        sidebar.redraw(w);
+    }
+}
+
+fn containerResize(self: u.Id, _: u.Sel, _: u.Size) callconv(.c) void {
+    if (winFrom(self)) |w| panel.layoutColumn(w);
+}
+
+fn splitThickness(_: u.Id, _: u.Sel) callconv(.c) f64 {
+    return look.sidebar.divider;
+}
+
+fn splitDividerColor(_: u.Id, _: u.Sel) callconv(.c) u.Id {
+    return draw.col(palette.text, look.alpha.border).value;
+}
+
+fn windowDidBecomeKey(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    if (winFrom(self)) |w| {
+        zoom.follow(w);
+        files_ui.checkDisks(w);
+        focusActive(w);
+    }
+}
+
+fn windowDidChangeScreen(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    if (winFrom(self)) |w| zoom.follow(w);
+}
+
+fn windowMoved(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    if (winFrom(self) != null) save();
+}
+
+fn windowShouldClose(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) bool {
+    const w = winFrom(self) orelse return true;
+    if (quitting) return true;
+    // Files with edits not saved: the question comes first, and the close goes on after the answer.
+    if (!w.files_guarded) {
+        var dirty: std.ArrayList(ws.Id) = .empty;
+        defer dirty.deinit(gpa);
+        files_ui.dirtyAll(w, &dirty);
+        if (dirty.items.len > 0 and files_ui.guard(w, dirty.items, @ptrFromInt(w.uid), closeAfterGuard, null)) return false;
+    }
+    var busy = agents.windowWorking(w);
+    var it = w.surfaces.valueIterator();
+    while (it.next()) |s| if (s.*.needsConfirm()) {
+        busy = true;
+    };
+    if (!busy) return true;
+    // The question is drawn inside the window; the close itself follows the answer.
+    overlay.confirm(w.ns, "Close this window?", "A process is still running in it. Closing the window ends the process.", "Close", true, @ptrFromInt(w.uid), closeWindowConfirmed, null);
+    return false;
+}
+
+fn closeAfterGuard(ctx: ?*anyopaque) void {
+    const w = byUid(@intFromPtr(ctx.?)) orelse return;
+    w.files_guarded = true;
+    w.ns.msgSend(void, "performClose:", .{@as(?*anyopaque, null)});
+}
+
+fn closeWindowConfirmed(ctx: ?*anyopaque) void {
+    const w = byUid(@intFromPtr(ctx.?)) orelse return;
+    w.ns.msgSend(void, "close", .{});
+}
+
+/// Keyboard focus goes back to the terminal after an overlay closes (any window; settings has none).
+pub fn focusFor(ns: u.Id) void {
+    if (fromNs(ns)) |w| focusActive(w);
+}
+
+// Full screen (M3, after Kore's `TitleBar` hook, WorkspaceView.swift:1995-2085).
+
+extern fn NSIntersectionRect(a: u.Rect, b: u.Rect) u.Rect;
+
+/// How far the title bar reaches down over the full-screen window, as AppKit has placed it.
+fn measureReach(w: *Win) f64 {
+    const btn = w.ns.msgSend(u.Id, "standardWindowButton:", .{@as(i64, 0)});
+    if (btn == null) return 0;
+    const sv = u.obj(btn).getProperty(u.Id, "superview");
+    if (sv == null) return 0;
+    const cont = u.obj(sv).getProperty(u.Id, "superview");
+    if (cont == null) return 0;
+    const host = u.obj(cont).getProperty(u.Id, "window");
+    if (host == null or host == w.ns.value) return 0;
+    const bounds = u.obj(cont).getProperty(u.Rect, "bounds");
+    const in_win = u.obj(cont).msgSend(u.Rect, "convertRect:toView:", .{ bounds, @as(?*anyopaque, null) });
+    const on_screen = u.obj(host).msgSend(u.Rect, "convertRectToScreen:", .{in_win});
+    const shown = NSIntersectionRect(NSIntersectionRect(on_screen, u.obj(host).getProperty(u.Rect, "frame")), w.ns.getProperty(u.Rect, "frame"));
+    const wf = w.ns.getProperty(u.Rect, "frame");
+    return geometry.titleReach(wf.y + wf.h, shown.y, shown.h);
+}
+
+fn watchReveal(delegate: u.Id, w: *Win, on: bool) void {
+    const nc = u.cls("NSNotificationCenter").msgSend(objc.Object, "defaultCenter", .{});
+    nc.msgSend(void, "removeObserver:", .{delegate});
+    if (!on) return;
+    const btn = w.ns.msgSend(u.Id, "standardWindowButton:", .{@as(i64, 0)});
+    if (btn == null) return;
+    const sv = u.obj(btn).getProperty(u.Id, "superview");
+    if (sv == null) return;
+    const cont = u.obj(sv).getProperty(u.Id, "superview");
+    if (cont == null) return;
+    const host = u.obj(cont).getProperty(u.Id, "window");
+    if (host == null or host == w.ns.value) return;
+    u.obj(cont).msgSend(void, "setPostsFrameChangedNotifications:", .{true});
+    const sel = objc.sel("mtReveal:").value;
+    nc.msgSend(void, "addObserver:selector:name:object:", .{ delegate, sel, u.str("NSViewFrameDidChangeNotification").value, cont });
+    nc.msgSend(void, "addObserver:selector:name:object:", .{ delegate, sel, u.str("NSWindowDidMoveNotification").value, host });
+    nc.msgSend(void, "addObserver:selector:name:object:", .{ delegate, sel, u.str("NSWindowDidResizeNotification").value, host });
+}
+
+fn setReveal(w: *Win, r: f64) void {
+    if (r == w.reveal) return;
+    w.reveal = r;
+    layoutRoot(w);
+    titlerow.redraw(w);
+}
+
+fn fullScreenChanged(self: u.Id, enter: bool) void {
+    const w = winFrom(self) orelse return;
+    w.fullscreen = enter;
+    watchReveal(self, w, enter);
+    setReveal(w, if (enter) measureReach(w) else 0);
+    // The strip starts 10 in, not 82, while the traffic lights are away.
+    tabstrip.reveal(w);
+    titlerow.redraw(w);
+}
+
+fn windowWillEnterFullScreen(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    fullScreenChanged(self, true);
+}
+
+fn windowDidEnterFullScreen(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    fullScreenChanged(self, true);
+}
+
+fn windowDidExitFullScreen(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    fullScreenChanged(self, false);
+}
+
+fn revealMoved(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    const w = winFrom(self) orelse return;
+    if (w.fullscreen) setReveal(w, measureReach(w));
+}
+
+fn windowWillClose(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    const w = winFrom(self) orelse return;
+    watchReveal(self, w, false);
+    u.log("window closing, empty={}", .{w.empty_close});
+    w.dead = true;
+    overlay.forget(w.ns);
+    agents.windowClosed(w);
+    if (!quitting) rememberClosed(w);
+    bridge.windowClosed(w);
+    w.ns.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
+    if (std.mem.indexOfScalar(*Win, wins.items, w)) |i| _ = wins.orderedRemove(i);
+    var it = w.surfaces.valueIterator();
+    while (it.next()) |s| s.*.destroy();
+    w.surfaces.deinit(gpa);
+    var fi = w.files.valueIterator();
+    while (fi.next()) |fv| fileview.destroy(fv.*);
+    w.files.deinit(gpa);
+    for (w.recent_files.items) |p| gpa.free(p);
+    w.recent_files.deinit(gpa);
+    boardui.destroy(w);
+    w.rows.deinit(gpa);
+    var pend = w.pending.valueIterator();
+    while (pend.next()) |v| gpa.free(v.*);
+    w.pending.deinit(gpa);
+    for (w.dividers.items) |d| {
+        d.view.setInstanceVariable("mt_win", objc.Object.fromId(@as(u.Id, null)));
+        gpa.destroy(d);
+    }
+    w.dividers.deinit(gpa);
+    // Closing the last window by hand keeps its tabs in the session, like a quit does. A window
+    // closed because its last shell exited, or one of several windows, leaves the session.
+    if (w.empty_close or (!quitting and wins.items.len > 0)) save();
+    w.model.deinit();
+}
+
+/// Close a window whose last tab has gone.
+pub fn closeEmpty(w: *Win) void {
+    w.empty_close = true;
+    w.ns.msgSend(void, "close", .{});
+}
+
+fn defineClasses() void {
+    if (delegate_class != null) return;
+    delegate_class = u.defineClass("NSObject", "MTWinDelegate", "mt_win", .{
+        .{ "windowShouldClose:", windowShouldClose },
+        .{ "windowWillClose:", windowWillClose },
+        .{ "windowDidBecomeKey:", windowDidBecomeKey },
+        .{ "windowDidChangeScreen:", windowDidChangeScreen },
+        .{ "windowWillEnterFullScreen:", windowWillEnterFullScreen },
+        .{ "windowDidEnterFullScreen:", windowDidEnterFullScreen },
+        .{ "windowDidExitFullScreen:", windowDidExitFullScreen },
+        .{ "mtReveal:", revealMoved },
+        .{ "windowDidMove:", windowMoved },
+        .{ "windowDidResize:", windowMoved },
+        .{ "splitView:shouldAdjustSizeOfSubview:", shouldAdjust },
+        .{ "splitView:constrainMinCoordinate:ofSubviewAt:", constrainMin },
+        .{ "splitView:constrainMaxCoordinate:ofSubviewAt:", constrainMax },
+        .{ "splitViewDidResizeSubviews:", didResizeSubviews },
+    }, null);
+    // The line between the sidebar and the content is the foreground colour at 9 percent (3.4 row 30).
+    split_class = u.defineClass("NSSplitView", "MTSplit", null, .{
+        .{ "dividerColor", splitDividerColor },
+        .{ "dividerThickness", splitThickness },
+    }, null);
+    container_class = u.defineClass("NSView", "MTContainer", "mt_win", .{
+        .{ "resizeSubviewsWithOldSize:", containerResize },
+    }, null);
+    divider_class = u.defineClass("NSView", "MTDivider", "mt_win", .{
+        .{ "drawRect:", divDraw },
+        .{ "mouseDown:", divMouseDown },
+        .{ "mouseDragged:", divMouseDragged },
+        .{ "mouseUp:", divMouseUp },
+        .{ "mouseMoved:", divMoved },
+        .{ "mouseExited:", divExited },
+        .{ "resetCursorRects", divCursorRects },
+        .{ "acceptsFirstMouse:", divAcceptsFirstMouse },
+    }, null);
+}
+
+fn onScreen(f: u.Rect) bool {
+    const screens = u.cls("NSScreen").msgSend(objc.Object, "screens", .{});
+    const n = screens.msgSend(u64, "count", .{});
+    var i: u64 = 0;
+    while (i < n) : (i += 1) {
+        const vf = screens.msgSend(objc.Object, "objectAtIndex:", .{i}).getProperty(u.Rect, "visibleFrame");
+        const cx = f.x + f.w / 2;
+        const cy = f.y + f.h / 2;
+        if (cx >= vf.x and cx <= vf.x + vf.w and cy >= vf.y and cy <= vf.y + vf.h) return true;
+    }
+    return false;
+}
+
+pub fn openFresh() !void {
+    const w = try open(null);
+    _ = w;
+}
+
+pub fn open(restored: ?persist.Restored) !*Win {
+    return openIn(restored, null);
+}
+
+/// A window from a saved session, or a fresh one with a single tab. A fresh window with a
+/// `folder` belongs to that folder: its first tab starts there (R1).
+pub fn openIn(restored: ?persist.Restored, folder: ?[]const u8) !*Win {
+    defineClasses();
+    var meta: persist.Meta = if (restored) |r| r.meta else .{};
+    if (restored == null) {
+        // Config defaults apply to a window that has no saved state of its own.
+        meta.sidebar_visible = runtime.settings.sidebar_visible;
+        meta.collapsed = runtime.settings.sidebar_collapsed;
+        meta.sidebar_width = runtime.settings.sidebar_width;
+        const off: f64 = 28 * @as(f64, @floatFromInt(wins.items.len));
+        meta.x += off;
+        meta.y -= off;
+    }
+    if (meta.w < 360 or meta.h < 300) meta = .{};
+    var frame = u.Rect{ .x = meta.x, .y = meta.y, .w = meta.w, .h = meta.h };
+    if (!onScreen(frame)) frame = .{ .x = 200, .y = 200, .w = look.window.default_w, .h = look.window.default_h };
+
+    // titled | closable | miniaturizable | resizable | full size content view: the title bar is
+    // hidden and the 40 point title row (ui/titlerow.zig) takes its place (M2).
+    const ns = u.cls("NSWindow").msgSend(objc.Object, "alloc", .{})
+        .msgSend(objc.Object, "initWithContentRect:styleMask:backing:defer:", .{ frame, @as(u64, 15 | (1 << 15)), @as(u64, 2), false });
+    ns.msgSend(void, "setTitle:", .{u.str("MeowTerm").value});
+    ns.msgSend(void, "setTitlebarAppearsTransparent:", .{true});
+    ns.msgSend(void, "setTitleVisibility:", .{@as(i64, 1)}); // hidden
+    ns.msgSend(void, "setBackgroundColor:", .{draw.col(palette.background, 1).value});
+    ns.msgSend(void, "setReleasedWhenClosed:", .{false});
+    ns.msgSend(void, "setMinSize:", .{u.Size{ .w = look.window.min_w, .h = look.window.min_h }});
+
+    const root = u.cls("NSView").msgSend(objc.Object, "alloc", .{})
+        .msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = frame.w, .h = frame.h }});
+    const split = split_class.?.msgSend(objc.Object, "alloc", .{})
+        .msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = frame.w, .h = frame.h - geometry.titleRowH() }});
+    split.msgSend(void, "setAutoresizingMask:", .{@as(u64, 2 | 16)});
+    split.msgSend(void, "setVertical:", .{true});
+    split.msgSend(void, "setDividerStyle:", .{@as(i64, 3)}); // thin
+
+    const column = container_class.?.msgSend(objc.Object, "alloc", .{})
+        .msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = frame.w - 220, .h = frame.h }});
+    const container = u.cls("NSView").msgSend(objc.Object, "alloc", .{})
+        .msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = frame.w - 220, .h = frame.h }});
+
+    const w = try gpa.create(Win);
+    w.* = .{
+        .uid = next_uid,
+        .column = column,
+        .ns = ns,
+        .root = root,
+        .split = split,
+        .side = undefined,
+        .container = container,
+        .model = if (restored) |r| r.win else ws.Window.init(gpa),
+        .sidebar_visible = meta.sidebar_visible,
+        .sidebar_width = std.math.clamp(meta.sidebar_width, min_sidebar, max_sidebar),
+        .collapsed = meta.collapsed,
+    };
+    next_uid += 1;
+    if (restored == null) {
+        if (folder) |f| try w.model.setFolder(f);
+        // A window with no folder of its own starts in the default folder, when one is set.
+        const start = folder orelse runtime.defaultFolder();
+        _ = try w.model.newTab(.{ .cwd = start });
+        if (runtime.settings.panel_visible) _ = try w.model.newShell(start);
+    }
+
+    const delegate = delegate_class.?.msgSend(objc.Object, "new", .{});
+    delegate.setInstanceVariable("mt_win", objc.Object.fromId(@as(u.Id, @ptrCast(w))));
+    column.setInstanceVariable("mt_win", objc.Object.fromId(@as(u.Id, @ptrCast(w))));
+    ns.msgSend(void, "setDelegate:", .{delegate.value});
+    split.msgSend(void, "setDelegate:", .{delegate.value});
+
+    w.side = sidebar.create(w, w.currentWidth(), frame.h);
+    split.msgSend(void, "addSubview:", .{w.side.value});
+    column.msgSend(void, "addSubview:", .{container.value});
+    w.panel_view = panel.create(w);
+    column.msgSend(void, "addSubview:", .{w.panel_view.value});
+    w.agent_view = agentbar.create(w);
+    column.msgSend(void, "addSubview:", .{w.agent_view.value});
+    split.msgSend(void, "addSubview:", .{column.value});
+    w.title_view = titlerow.create(w, frame.w);
+    root.msgSend(void, "addSubview:", .{split.value});
+    root.msgSend(void, "addSubview:", .{w.title_view.value});
+    ns.msgSend(void, "setContentView:", .{root.value});
+    layoutRoot(w);
+    try wins.append(gpa, w);
+
+    applySidebar(w);
+    ns.msgSend(void, "makeKeyAndOrderFront:", .{@as(?*anyopaque, null)});
+    w.panel_focus = w.model.panel.visible and runtime.settings.panel_visible and restored == null;
+    zoom.follow(w);
+    changed(w);
+    selftest.windowOpened(w);
+    return w;
+}
+
+// Folder windows (R1) and reopening a closed window (W6)
+
+pub fn byUid(uid: u64) ?*Win {
+    for (wins.items) |w| if (w.uid == uid) return w;
+    return null;
+}
+
+fn findFolder(path: []const u8) ?*Win {
+    for (wins.items) |w| if (w.model.folder) |f| if (std.mem.eql(u8, f, path)) return w;
+    return null;
+}
+
+pub fn bringFront(w: *Win) void {
+    w.ns.msgSend(void, "makeKeyAndOrderFront:", .{@as(?*anyopaque, null)});
+    u.activate();
+}
+
+pub const Opened = struct { win: *Win, tab: u64 = 0, created: bool = false };
+
+fn readState(name: []const u8) ?[]u8 {
+    var db: [600]u8 = undefined;
+    var pb: [700]u8 = undefined;
+    const d = paths.supportDir(&db) orelse return null;
+    const p = std.fmt.bufPrintSentinel(&pb, "{s}/{s}", .{ d, name }, 0) catch return null;
+    return paths.readAll(gpa, p);
+}
+
+fn writeState(name: []const u8, bytes: []const u8) void {
+    var db: [600]u8 = undefined;
+    var pb: [700]u8 = undefined;
+    const d = paths.supportDir(&db) orelse return;
+    const p = std.fmt.bufPrintSentinel(&pb, "{s}/{s}", .{ d, name }, 0) catch return;
+    _ = paths.writeAll(p, bytes);
+}
+
+fn recordRecent(path: []const u8) void {
+    const old = readState("state.json");
+    defer if (old) |o| gpa.free(o);
+    const fresh = recents.add(gpa, old orelse "", path) catch return;
+    defer gpa.free(fresh);
+    writeState("state.json", fresh);
+}
+
+/// File > Open Recent > Clear Menu.
+pub fn clearRecents() void {
+    const empty = recents.clear(gpa) catch return;
+    defer gpa.free(empty);
+    writeState("state.json", empty);
+}
+
+/// Opens a folder: its window comes to the front, or is made, with the tabs it had when it was
+/// last closed. With `window-binding = plain` the folder is a new tab of the current window.
+pub fn openFolder(path: []const u8) !Opened {
+    recordRecent(path);
+    if (runtime.settings.window_binding == .plain) {
+        const w = current() orelse try open(null);
+        const made = try w.model.newTab(.{ .cwd = path });
+        changed(w);
+        bringFront(w);
+        return .{ .win = w, .tab = made.tab };
+    }
+    if (findFolder(path)) |w| {
+        bringFront(w);
+        return .{ .win = w };
+    }
+    const stored = readState("folders.json");
+    defer if (stored) |t| gpa.free(t);
+    if (stored) |text| {
+        if (persist.takeFolder(gpa, text, path) catch null) |taken| {
+            defer gpa.free(taken.rest);
+            writeState("folders.json", taken.rest);
+            const w = try openIn(taken.restored, null);
+            bringFront(w);
+            return .{ .win = w, .created = true };
+        }
+    }
+    const w = try openIn(null, path);
+    bringFront(w);
+    return .{ .win = w, .created = true };
+}
+
+var last_closed: ?[]u8 = null;
+
+/// A window that closes is kept: the last one for Reopen, and a folder window under its folder.
+fn rememberClosed(w: *Win) void {
+    if (w.model.tabCount() == 0) return;
+    const entry = persist.Entry{ .win = &w.model, .meta = metaOf(w) };
+    if (persist.serialize(gpa, &.{entry})) |bytes| {
+        if (last_closed) |old| gpa.free(old);
+        last_closed = bytes;
+    } else |_| {}
+    if (w.model.folder == null) return;
+    const old = readState("folders.json");
+    defer if (old) |o| gpa.free(o);
+    const fresh = persist.storeFolder(gpa, old orelse "", entry) catch return;
+    defer gpa.free(fresh);
+    writeState("folders.json", fresh);
+}
+
+/// File > Reopen Closed Tab with no closed tab left: the last closed window comes back.
+pub fn reopenWindow() void {
+    const bytes = last_closed orelse return;
+    last_closed = null;
+    defer gpa.free(bytes);
+    const list = persist.parse(gpa, bytes) catch return;
+    defer gpa.free(list);
+    for (list, 0..) |r, i| {
+        if (i > 0) {
+            var dead = r;
+            dead.win.deinit();
+            continue;
+        }
+        _ = open(r) catch |e| u.log("reopen window failed: {s}", .{@errorName(e)});
+    }
+}

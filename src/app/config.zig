@@ -1,0 +1,582 @@
+//! The MeowTerm config file (`~/.config/meowterm/config`): `key = value` lines, `#` comments, the
+//! same syntax as Ghostty's. It is separate from Ghostty's file because Ghostty reports unknown
+//! keys, so `meowterm-*` keys in its file would show errors in Ghostty.app (DESIGN section 6).
+//! Pure Zig: a bad line is a diagnostic, never an error, and the rest of the file still applies.
+const std = @import("std");
+const keys = @import("../ui/keys.zig");
+const control = @import("../agent/control.zig");
+
+pub const TabTitle = enum { terminal, cwd, command };
+pub const NewTabPosition = enum { end, after_current };
+pub const NewTabCwd = enum { inherit, home };
+pub const CloseConfirm = enum { ghostty, always, never };
+pub const SidebarTheme = enum { terminal, system };
+pub const WindowBinding = enum { folder, plain };
+pub const AgentLaunch = enum { buttons, menu };
+pub const AgentRestore = enum { ask, resume_, off };
+pub const HistoryScope = enum { folder, all };
+pub const HistorySort = enum { updated, created, title, starred };
+
+/// The Dock and About icon. `id()` is the config value and the file name under `Resources/icons/`.
+pub const AppIcon = enum {
+    tuxedo_teal,
+    tuxedo_apricot,
+    aussie_slate,
+    aussie_plum,
+
+    pub const all = [_]AppIcon{ .tuxedo_teal, .tuxedo_apricot, .aussie_slate, .aussie_plum };
+
+    pub fn id(self: AppIcon) []const u8 {
+        return switch (self) {
+            .tuxedo_teal => "tuxedo-teal",
+            .tuxedo_apricot => "tuxedo-apricot",
+            .aussie_slate => "aussie-slate",
+            .aussie_plum => "aussie-plum",
+        };
+    }
+
+    pub fn label(self: AppIcon) []const u8 {
+        return switch (self) {
+            .tuxedo_teal => "Tuxedo, teal",
+            .tuxedo_apricot => "Tuxedo, apricot",
+            .aussie_slate => "Merle, slate",
+            .aussie_plum => "Merle, plum",
+        };
+    }
+
+    pub fn parse(v: []const u8) ?AppIcon {
+        for (all) |i| if (std.mem.eql(u8, v, i.id())) return i;
+        return null;
+    }
+};
+
+pub const Diag = struct { line: usize, message: []const u8 };
+
+pub const Config = struct {
+    arena: std.heap.ArenaAllocator,
+    theme: ?[]const u8 = null,
+    sidebar_visible: bool = true,
+    sidebar_width: f64 = 220,
+    sidebar_theme: SidebarTheme = .terminal,
+    tab_title: TabTitle = .terminal,
+    /// Kore marks a tab with the `terminal` symbol; numbers are an option (KORE-LOOK 3.4 row 13).
+    tab_numbering: bool = false,
+    /// The icons-only sidebar (Kore keeps it in `kore.verticalTabsCollapsed`).
+    sidebar_collapsed: bool = false,
+    new_tab_position: NewTabPosition = .after_current,
+    new_tab_cwd: NewTabCwd = .inherit,
+    close_confirm: CloseConfirm = .ghostty,
+    /// A name from /System/Library/Sounds, or null for `none`. Kore keeps one pair per event:
+    /// "A command finishes" and "A terminal sends a notification" (the bell included).
+    notify_finished_sound: ?[]const u8 = null,
+    notify_finished_bounce: bool = false,
+    notify_alert_sound: ?[]const u8 = null,
+    notify_alert_bounce: bool = false,
+    notify_approval_sound_set: bool = false,
+    notify_approval_sound: ?[]const u8 = null,
+    notify_approval_bounce: ?bool = null,
+    /// R2: File, New Window and the first launch show the Welcome window instead of a shell.
+    welcome_at_launch: bool = false,
+    /// The app icon shown in the Dock and on the About page.
+    app_icon: AppIcon = .tuxedo_teal,
+    /// Where new windows and new tabs start, as written (`~` allowed). Null: the usual rules.
+    default_folder: ?[]const u8 = null,
+    /// The terminal font family; null leaves Ghostty's own `font-family`.
+    font_family: ?[]const u8 = null,
+    restore_session: bool = true,
+    /// R1: `folder` gives each folder its own window; `plain` opens a folder as a tab of the current window.
+    window_binding: WindowBinding = .folder,
+    /// R3: bottom panel height in points, 0 for automatic.
+    panel_height: f64 = 0,
+    /// R3: a new window without saved state opens with its bottom panel shown.
+    panel_visible: bool = false,
+    /// R7: tabs in the sidebar (true) or in a row across the top (false, Kore's own default).
+    vertical_tabs: bool = true,
+    /// R5: files save by themselves 750 ms after the last edit (Kore `FileAutoSave`, on by default).
+    auto_save: bool = true,
+    resources_dir: ?[]const u8 = null,
+    // Agents (KORE-AGENT 5.2). Strings are borrowed from the config arena.
+    agent_launch: AgentLaunch = .buttons,
+    agent_enabled_claude: bool = true,
+    agent_enabled_kiro: bool = true,
+    /// `manual`, `acceptEdits`, `plan`, `auto` or `last`.
+    agent_claude_mode: []const u8 = "auto",
+    /// `opus` is the CLI's alias for its newest Opus (`claude --help`, `--model`).
+    agent_claude_model: []const u8 = "opus",
+    agent_claude_effort: []const u8 = "high",
+    /// Extra flags typed after the others (`control.safeExtra`).
+    agent_claude_args: []const u8 = "",
+    /// `default` or `spec`.
+    agent_kiro_mode: []const u8 = "default",
+    agent_kiro_model: []const u8 = "",
+    agent_kiro_effort: []const u8 = "",
+    /// `--agent`, `--trust-all-tools`, `--trust-workspace` and extra flags of `kiro-cli chat`.
+    agent_kiro_agent: []const u8 = "",
+    agent_kiro_trust_all: bool = false,
+    agent_kiro_trust_workspace: bool = false,
+    agent_kiro_args: []const u8 = "",
+    /// An emoji in place of the provider's logo on its agent tabs; empty keeps the logo (Kore `providerIcons`).
+    agent_icon_claude: []const u8 = "",
+    agent_icon_kiro: []const u8 = "",
+    agent_path: []const u8 = "",
+    agent_restore: AgentRestore = .resume_,
+    agent_bar: bool = true,
+    agent_bar_meters: bool = true,
+    agent_sidebar_detail: bool = true,
+    agent_kiro_checkpoint: bool = false,
+    agent_kiro_checkpoint_prompt: []const u8 = "",
+    /// `off`, `agents`, `always`, `1h` or `4h`.
+    agent_stay_awake: []const u8 = "off",
+    history_rename_in_cli: bool = false,
+    history_scope: HistoryScope = .folder,
+    history_sort: HistorySort = .updated,
+    history_search_extra: bool = true,
+    binds: []const keys.Bind = &.{},
+    diags: []const Diag = &.{},
+
+    pub fn deinit(self: *Config) void {
+        self.arena.deinit();
+    }
+};
+
+fn parseBool(v: []const u8) ?bool {
+    if (std.mem.eql(u8, v, "true")) return true;
+    if (std.mem.eql(u8, v, "false")) return false;
+    return null;
+}
+
+fn unquote(v: []const u8) []const u8 {
+    if (v.len >= 2 and v[0] == '"' and v[v.len - 1] == '"') return v[1 .. v.len - 1];
+    return v;
+}
+
+pub fn parse(gpa: std.mem.Allocator, text: []const u8) !Config {
+    var cfg = Config{ .arena = std.heap.ArenaAllocator.init(gpa) };
+    errdefer cfg.arena.deinit();
+    const a = cfg.arena.allocator();
+    var binds: std.ArrayList(keys.Bind) = .empty;
+    var diags: std.ArrayList(Diag) = .empty;
+
+    var line_no: usize = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        line_no += 1;
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len == 0 or line[0] == '#') continue;
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse {
+            try diags.append(a, .{ .line = line_no, .message = "expected key = value" });
+            continue;
+        };
+        const key = std.mem.trim(u8, line[0..eq], " \t");
+        const value = unquote(std.mem.trim(u8, line[eq + 1 ..], " \t"));
+        if (applyKey(&cfg, a, &binds, key, value)) |msg| {
+            try diags.append(a, .{ .line = line_no, .message = try std.fmt.allocPrint(a, "{s}: {s}", .{ key, msg }) });
+        }
+    }
+    cfg.binds = try binds.toOwnedSlice(a);
+    cfg.diags = try diags.toOwnedSlice(a);
+    return cfg;
+}
+
+/// Applies one line. Returns the problem as text, or null when the line was good.
+fn applyKey(cfg: *Config, a: std.mem.Allocator, binds: *std.ArrayList(keys.Bind), key: []const u8, value: []const u8) ?[]const u8 {
+    const eql = std.mem.eql;
+    if (eql(u8, key, "theme")) {
+        cfg.theme = if (value.len == 0) null else a.dupe(u8, value) catch return "out of memory";
+    } else if (eql(u8, key, "sidebar-visible")) {
+        cfg.sidebar_visible = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "sidebar-width")) {
+        const w = std.fmt.parseFloat(f64, value) catch return "expected a number of points";
+        if (w < 160 or w > 360) return "must be between 160 and 360";
+        cfg.sidebar_width = w;
+    } else if (eql(u8, key, "sidebar-position")) {
+        if (!eql(u8, value, "left")) return "only left is supported";
+    } else if (eql(u8, key, "sidebar-theme")) {
+        cfg.sidebar_theme = std.meta.stringToEnum(SidebarTheme, value) orelse return "expected terminal or system";
+    } else if (eql(u8, key, "tab-title")) {
+        cfg.tab_title = std.meta.stringToEnum(TabTitle, value) orelse return "expected terminal, cwd or command";
+    } else if (eql(u8, key, "tab-numbering")) {
+        cfg.tab_numbering = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "new-tab-position")) {
+        cfg.new_tab_position = if (eql(u8, value, "end")) .end else if (eql(u8, value, "after-current")) .after_current else return "expected end or after-current";
+    } else if (eql(u8, key, "new-tab-cwd")) {
+        cfg.new_tab_cwd = std.meta.stringToEnum(NewTabCwd, value) orelse return "expected inherit or home";
+    } else if (eql(u8, key, "close-confirm")) {
+        cfg.close_confirm = std.meta.stringToEnum(CloseConfirm, value) orelse return "expected ghostty, always or never";
+    } else if (eql(u8, key, "sidebar-collapsed")) {
+        cfg.sidebar_collapsed = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "notify-finished-sound") or eql(u8, key, "notify-alert-sound") or eql(u8, key, "notify-sound")) {
+        const v: ?[]const u8 = if (std.ascii.eqlIgnoreCase(value, "none") or value.len == 0) null else a.dupe(u8, value) catch return "out of memory";
+        // `notify-sound` is the older single key: it sets both events.
+        if (!eql(u8, key, "notify-alert-sound")) cfg.notify_finished_sound = v;
+        if (!eql(u8, key, "notify-finished-sound")) cfg.notify_alert_sound = v;
+    } else if (eql(u8, key, "notify-finished-bounce") or eql(u8, key, "notify-alert-bounce") or eql(u8, key, "notify-dock-bounce")) {
+        const v = parseBool(value) orelse return "expected true or false";
+        if (!eql(u8, key, "notify-alert-bounce")) cfg.notify_finished_bounce = v;
+        if (!eql(u8, key, "notify-finished-bounce")) cfg.notify_alert_bounce = v;
+    } else if (eql(u8, key, "notify-approval-sound")) {
+        cfg.notify_approval_sound = if (std.ascii.eqlIgnoreCase(value, "none") or value.len == 0) null else a.dupe(u8, value) catch return "out of memory";
+        cfg.notify_approval_sound_set = true;
+    } else if (eql(u8, key, "notify-approval-bounce")) {
+        cfg.notify_approval_bounce = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "app-icon")) {
+        cfg.app_icon = AppIcon.parse(value) orelse return "expected tuxedo-teal, tuxedo-apricot, aussie-slate or aussie-plum";
+    } else if (eql(u8, key, "welcome-at-launch")) {
+        cfg.welcome_at_launch = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "default-folder")) {
+        if (value.len == 0) {
+            cfg.default_folder = null;
+        } else {
+            if (value[0] != '/' and !(value[0] == '~' and (value.len == 1 or value[1] == '/'))) return "expected an absolute path or one starting with ~/";
+            cfg.default_folder = a.dupe(u8, value) catch return "out of memory";
+        }
+    } else if (eql(u8, key, "font-family")) {
+        cfg.font_family = if (value.len == 0) null else a.dupe(u8, value) catch return "out of memory";
+    } else if (eql(u8, key, "restore-session")) {
+        cfg.restore_session = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "window-binding")) {
+        cfg.window_binding = std.meta.stringToEnum(WindowBinding, value) orelse return "expected folder or plain";
+    } else if (eql(u8, key, "panel-height")) {
+        const h = std.fmt.parseFloat(f64, value) catch return "expected a number of points, 0 for automatic";
+        if (h != 0 and h < 120) return "must be 0 or at least 120";
+        cfg.panel_height = h;
+    } else if (eql(u8, key, "panel-visible")) {
+        cfg.panel_visible = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "vertical-tabs")) {
+        cfg.vertical_tabs = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "auto-save")) {
+        cfg.auto_save = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "resources-dir")) {
+        cfg.resources_dir = if (value.len == 0) null else a.dupe(u8, value) catch return "out of memory";
+    } else if (eql(u8, key, "keybind")) {
+        const b = keys.parseBind(value) catch |e| return switch (e) {
+            error.BadTrigger => "bad trigger, expected like cmd+shift+t=new_tab",
+            error.BadAction => "unknown action",
+        };
+        binds.append(a, b) catch return "out of memory";
+    } else if (std.mem.startsWith(u8, key, "agent-") or std.mem.startsWith(u8, key, "history-")) {
+        return applyAgentKey(cfg, a, key, value);
+    } else if (eql(u8, key, "tab-icon") or eql(u8, key, "tab-color") or eql(u8, key, "group-colors")) {
+        // Icons and colours belong to a tab, so they live in session.json, set from the row menu.
+        return "not a config key in this build";
+    } else return "unknown key";
+    return null;
+}
+
+fn applyAgentKey(cfg: *Config, a: std.mem.Allocator, key: []const u8, value: []const u8) ?[]const u8 {
+    const eql = std.mem.eql;
+    if (eql(u8, key, "agent-launch")) {
+        cfg.agent_launch = std.meta.stringToEnum(AgentLaunch, value) orelse return "expected buttons or menu";
+    } else if (eql(u8, key, "agent-enabled-claude")) {
+        cfg.agent_enabled_claude = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-enabled-kiro")) {
+        cfg.agent_enabled_kiro = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-claude-mode")) {
+        const ok = for ([_][]const u8{ "manual", "acceptEdits", "plan", "auto", "last" }) |m| {
+            if (eql(u8, value, m)) break true;
+        } else false;
+        if (!ok) return "expected manual, acceptEdits, plan, auto or last";
+        cfg.agent_claude_mode = a.dupe(u8, value) catch return "out of memory";
+    } else if (eql(u8, key, "agent-kiro-mode")) {
+        if (!eql(u8, value, "default") and !eql(u8, value, "spec")) return "expected default or spec";
+        cfg.agent_kiro_mode = a.dupe(u8, value) catch return "out of memory";
+    } else if (eql(u8, key, "agent-claude-model") or eql(u8, key, "agent-claude-effort") or eql(u8, key, "agent-kiro-model") or eql(u8, key, "agent-kiro-effort")) {
+        // These reach a shell line: a name with a space or a quote is refused here.
+        if (value.len > 0 and !control.safeWord(value)) return "expected a name with no spaces or quotes";
+        const v = a.dupe(u8, value) catch return "out of memory";
+        if (eql(u8, key, "agent-claude-model")) cfg.agent_claude_model = v else if (eql(u8, key, "agent-claude-effort")) cfg.agent_claude_effort = v else if (eql(u8, key, "agent-kiro-model")) cfg.agent_kiro_model = v else cfg.agent_kiro_effort = v;
+    } else if (eql(u8, key, "agent-kiro-agent")) {
+        if (value.len > 0 and !control.safeWord(value)) return "expected a name with no spaces or quotes";
+        cfg.agent_kiro_agent = a.dupe(u8, value) catch return "out of memory";
+    } else if (eql(u8, key, "agent-claude-args") or eql(u8, key, "agent-kiro-args")) {
+        if (!control.safeExtra(value)) return "expected flags with no ; & | < > ` $ \\ ( ) or line breaks";
+        const v = a.dupe(u8, value) catch return "out of memory";
+        if (eql(u8, key, "agent-claude-args")) cfg.agent_claude_args = v else cfg.agent_kiro_args = v;
+    } else if (eql(u8, key, "agent-kiro-trust-all")) {
+        cfg.agent_kiro_trust_all = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-kiro-trust-workspace")) {
+        cfg.agent_kiro_trust_workspace = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-icon-claude") or eql(u8, key, "agent-icon-kiro")) {
+        if (value.len > 16) return "expected one emoji";
+        const v = a.dupe(u8, value) catch return "out of memory";
+        if (eql(u8, key, "agent-icon-claude")) cfg.agent_icon_claude = v else cfg.agent_icon_kiro = v;
+    } else if (eql(u8, key, "agent-path")) {
+        cfg.agent_path = a.dupe(u8, value) catch return "out of memory";
+    } else if (eql(u8, key, "agent-restore")) {
+        cfg.agent_restore = if (eql(u8, value, "ask")) .ask else if (eql(u8, value, "resume")) .resume_ else if (eql(u8, value, "off")) .off else return "expected ask, resume or off";
+    } else if (eql(u8, key, "agent-bar")) {
+        cfg.agent_bar = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-bar-meters")) {
+        cfg.agent_bar_meters = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-sidebar-detail")) {
+        cfg.agent_sidebar_detail = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-kiro-checkpoint")) {
+        cfg.agent_kiro_checkpoint = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-kiro-checkpoint-prompt")) {
+        cfg.agent_kiro_checkpoint_prompt = a.dupe(u8, value) catch return "out of memory";
+    } else if (eql(u8, key, "agent-stay-awake")) {
+        const ok = for ([_][]const u8{ "off", "agents", "always", "1h", "4h" }) |m| {
+            if (eql(u8, value, m)) break true;
+        } else false;
+        if (!ok) return "expected off, agents, always, 1h or 4h";
+        cfg.agent_stay_awake = a.dupe(u8, value) catch return "out of memory";
+    } else if (eql(u8, key, "history-rename-in-cli")) {
+        cfg.history_rename_in_cli = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "history-scope")) {
+        cfg.history_scope = std.meta.stringToEnum(HistoryScope, value) orelse return "expected folder or all";
+    } else if (eql(u8, key, "history-sort")) {
+        cfg.history_sort = std.meta.stringToEnum(HistorySort, value) orelse return "expected updated, created, title or starred";
+    } else if (eql(u8, key, "history-search-extra")) {
+        cfg.history_search_extra = parseBool(value) orelse return "expected true or false";
+    } else return "unknown key";
+    return null;
+}
+
+/// `~` and `~/x` in `path` become the home folder. The result lives in `buf`.
+pub fn expandHome(path: []const u8, home: []const u8, buf: []u8) ?[]const u8 {
+    if (path.len == 0) return null;
+    if (path[0] != '~') return if (path.len <= buf.len) blk: {
+        @memcpy(buf[0..path.len], path);
+        break :blk buf[0..path.len];
+    } else null;
+    return std.fmt.bufPrint(buf, "{s}{s}", .{ home, path[1..] }) catch null;
+}
+
+/// `text` with `key = value` set: the first line for that key is replaced, else one is appended.
+/// A null value removes the key. All other lines, comments included, are kept as they are.
+pub fn setKey(gpa: std.mem.Allocator, text: []const u8, key: []const u8, value: ?[]const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var done = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        const is_key = blk: {
+            if (line.len == 0 or line[0] == '#') break :blk false;
+            const eq = std.mem.indexOfScalar(u8, line, '=') orelse break :blk false;
+            break :blk std.mem.eql(u8, std.mem.trim(u8, line[0..eq], " \t"), key);
+        };
+        if (is_key) {
+            if (done or value == null) continue;
+            try out.print(gpa, "{s} = {s}\n", .{ key, value.? });
+            done = true;
+            continue;
+        }
+        // The final empty piece after a trailing newline is not a line.
+        if (lines.peek() == null and raw.len == 0) break;
+        try out.appendSlice(gpa, raw);
+        try out.append(gpa, '\n');
+    }
+    if (!done) if (value) |v| try out.print(gpa, "{s} = {s}\n", .{ key, v });
+    return out.toOwnedSlice(gpa);
+}
+
+test "defaults are DESIGN section 6" {
+    var c = try parse(std.testing.allocator, "");
+    defer c.deinit();
+    try std.testing.expect(c.sidebar_visible);
+    try std.testing.expectEqual(@as(f64, 220), c.sidebar_width);
+    try std.testing.expectEqual(NewTabPosition.after_current, c.new_tab_position);
+    try std.testing.expect(c.notify_finished_sound == null and c.notify_alert_sound == null);
+    try std.testing.expect(!c.notify_finished_bounce and !c.notify_alert_bounce);
+    try std.testing.expect(!c.notify_approval_sound_set and c.notify_approval_bounce == null);
+    try std.testing.expect(c.restore_session and !c.tab_numbering and !c.sidebar_collapsed and !c.welcome_at_launch);
+    try std.testing.expectEqual(@as(usize, 0), c.diags.len);
+}
+
+test "every key, comments and quotes" {
+    const text =
+        \\# a comment
+        \\theme = "Dracula"
+        \\sidebar-visible = false
+        \\sidebar-width = 260
+        \\sidebar-theme = system
+        \\tab-title = cwd
+        \\tab-numbering = true
+        \\new-tab-position = end
+        \\new-tab-cwd = home
+        \\close-confirm = never
+        \\notify-sound = none
+        \\notify-dock-bounce = false
+        \\notify-finished-sound = Hero
+        \\notify-alert-bounce = true
+        \\notify-approval-sound = Glass
+        \\notify-approval-bounce = true
+        \\sidebar-collapsed = true
+        \\welcome-at-launch = true
+        \\font-family = Menlo
+        \\restore-session = false
+        \\window-binding = plain
+        \\panel-height = 300
+        \\panel-visible = true
+        \\resources-dir = /opt/ghostty
+        \\keybind = cmd+y=new_tab
+        \\keybind = cmd+shift+t=unbind
+        \\
+    ;
+    var c = try parse(std.testing.allocator, text);
+    defer c.deinit();
+    try std.testing.expectEqual(@as(usize, 0), c.diags.len);
+    try std.testing.expectEqualStrings("Dracula", c.theme.?);
+    try std.testing.expect(!c.sidebar_visible);
+    try std.testing.expectEqual(@as(f64, 260), c.sidebar_width);
+    try std.testing.expectEqual(SidebarTheme.system, c.sidebar_theme);
+    try std.testing.expectEqual(TabTitle.cwd, c.tab_title);
+    try std.testing.expectEqual(NewTabPosition.end, c.new_tab_position);
+    try std.testing.expectEqual(NewTabCwd.home, c.new_tab_cwd);
+    try std.testing.expectEqual(CloseConfirm.never, c.close_confirm);
+    try std.testing.expectEqualStrings("Hero", c.notify_finished_sound.?);
+    try std.testing.expect(c.notify_alert_sound == null);
+    try std.testing.expect(!c.notify_finished_bounce and c.notify_alert_bounce and !c.restore_session);
+    try std.testing.expect(c.notify_approval_sound_set and c.notify_approval_bounce.?);
+    try std.testing.expectEqualStrings("Glass", c.notify_approval_sound.?);
+    try std.testing.expect(c.sidebar_collapsed and c.welcome_at_launch);
+    try std.testing.expectEqualStrings("Menlo", c.font_family.?);
+    try std.testing.expectEqualStrings("/opt/ghostty", c.resources_dir.?);
+    try std.testing.expectEqual(WindowBinding.plain, c.window_binding);
+    try std.testing.expectEqual(@as(f64, 300), c.panel_height);
+    try std.testing.expect(c.panel_visible);
+    try std.testing.expectEqual(@as(usize, 2), c.binds.len);
+}
+
+test "a bad line is a diagnostic and the rest still applies" {
+    const text = "sidebar-width = abc\nbogus = 1\ngarbage line\nkeybind = cmd+q=explode\nsidebar-width = 999\ntab-title = cwd\n";
+    var c = try parse(std.testing.allocator, text);
+    defer c.deinit();
+    try std.testing.expectEqual(@as(usize, 5), c.diags.len);
+    try std.testing.expectEqual(@as(usize, 1), c.diags[0].line);
+    try std.testing.expectEqualStrings("bogus: unknown key", c.diags[1].message);
+    try std.testing.expectEqual(@as(f64, 220), c.sidebar_width);
+    try std.testing.expectEqual(TabTitle.cwd, c.tab_title);
+}
+
+test "default-folder: absolute or ~, expanded on use" {
+    var c = try parse(std.testing.allocator, "default-folder = ~/Developer\n");
+    defer c.deinit();
+    try std.testing.expectEqualStrings("~/Developer", c.default_folder.?);
+    var b: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("/Users/x/Developer", expandHome(c.default_folder.?, "/Users/x", &b).?);
+    try std.testing.expectEqualStrings("/Users/x", expandHome("~", "/Users/x", &b).?);
+    try std.testing.expectEqualStrings("/opt/p", expandHome("/opt/p", "/Users/x", &b).?);
+    var bad = try parse(std.testing.allocator, "default-folder = Developer\ndefault-folder = \n");
+    defer bad.deinit();
+    try std.testing.expectEqual(@as(usize, 1), bad.diags.len);
+    try std.testing.expect(bad.default_folder == null);
+}
+
+test "setKey replaces, appends and removes" {
+    const gpa = std.testing.allocator;
+    const a = try setKey(gpa, "# top\ntheme = Old\ntab-title = cwd\n", "theme", "New");
+    defer gpa.free(a);
+    try std.testing.expectEqualStrings("# top\ntheme = New\ntab-title = cwd\n", a);
+    const b = try setKey(gpa, "tab-title = cwd", "theme", "New");
+    defer gpa.free(b);
+    try std.testing.expectEqualStrings("tab-title = cwd\ntheme = New\n", b);
+    const c = try setKey(gpa, "", "theme", "X");
+    defer gpa.free(c);
+    try std.testing.expectEqualStrings("theme = X\n", c);
+    const d = try setKey(gpa, "theme = A\ntheme = B\nx = 1\n", "theme", null);
+    defer gpa.free(d);
+    try std.testing.expectEqualStrings("x = 1\n", d);
+}
+
+test "agent and history keys: defaults, values, and refusal of words that would break a shell line" {
+    const gpa = std.testing.allocator;
+    var d = try parse(gpa, "");
+    defer d.deinit();
+    try std.testing.expectEqual(AgentLaunch.buttons, d.agent_launch);
+    try std.testing.expect(d.agent_enabled_claude and d.agent_enabled_kiro and d.agent_bar and d.agent_bar_meters and d.agent_sidebar_detail);
+    try std.testing.expect(!d.agent_kiro_checkpoint and !d.history_rename_in_cli and d.history_search_extra);
+    try std.testing.expectEqualStrings("auto", d.agent_claude_mode);
+    try std.testing.expectEqualStrings("opus", d.agent_claude_model);
+    try std.testing.expectEqualStrings("high", d.agent_claude_effort);
+    try std.testing.expectEqualStrings("", d.agent_kiro_model);
+    try std.testing.expect(!d.agent_kiro_trust_all and !d.agent_kiro_trust_workspace);
+    try std.testing.expectEqualStrings("off", d.agent_stay_awake);
+    try std.testing.expectEqual(HistoryScope.folder, d.history_scope);
+    var c = try parse(gpa,
+        \\agent-launch = menu
+        \\agent-claude-mode = plan
+        \\agent-claude-model = opus
+        \\agent-kiro-mode = spec
+        \\agent-restore = resume
+        \\agent-stay-awake = 4h
+        \\history-sort = starred
+        \\history-scope = all
+        \\agent-claude-model = bad; rm -rf
+        \\agent-kiro-mode = plan
+        \\agent-stay-awake = 2h
+        \\history-sort = random
+    );
+    defer c.deinit();
+    try std.testing.expectEqual(AgentLaunch.menu, c.agent_launch);
+    try std.testing.expectEqualStrings("plan", c.agent_claude_mode);
+    // The bad model line left the earlier good value alone.
+    try std.testing.expectEqualStrings("opus", c.agent_claude_model);
+    try std.testing.expectEqualStrings("spec", c.agent_kiro_mode);
+    try std.testing.expectEqual(AgentRestore.resume_, c.agent_restore);
+    try std.testing.expectEqualStrings("4h", c.agent_stay_awake);
+    try std.testing.expectEqual(HistorySort.starred, c.history_sort);
+    try std.testing.expectEqual(HistoryScope.all, c.history_scope);
+    try std.testing.expectEqual(@as(usize, 4), c.diags.len);
+}
+
+test "per-agent launch keys: values kept, empty clears, unsafe flags refused" {
+    var c = try parse(std.testing.allocator,
+        \\agent-claude-model =
+        \\agent-claude-effort = max
+        \\agent-claude-args = --chrome
+        \\agent-kiro-agent = dev
+        \\agent-kiro-trust-all = true
+        \\agent-kiro-args = --tui; rm x
+        \\agent-kiro-trust-workspace = maybe
+    );
+    defer c.deinit();
+    try std.testing.expectEqualStrings("", c.agent_claude_model);
+    try std.testing.expectEqualStrings("max", c.agent_claude_effort);
+    try std.testing.expectEqualStrings("--chrome", c.agent_claude_args);
+    try std.testing.expectEqualStrings("dev", c.agent_kiro_agent);
+    try std.testing.expect(c.agent_kiro_trust_all and !c.agent_kiro_trust_workspace);
+    try std.testing.expectEqualStrings("", c.agent_kiro_args);
+    try std.testing.expectEqual(@as(usize, 2), c.diags.len);
+}
+
+test "provider tab icons: empty by default, an emoji is kept, a long value is refused" {
+    var d = try parse(std.testing.allocator, "");
+    defer d.deinit();
+    try std.testing.expectEqualStrings("", d.agent_icon_claude);
+    var c = try parse(std.testing.allocator, "agent-icon-claude = 🤖\nagent-icon-kiro = this is far too long for one emoji\n");
+    defer c.deinit();
+    try std.testing.expectEqualStrings("🤖", c.agent_icon_claude);
+    try std.testing.expectEqualStrings("", c.agent_icon_kiro);
+    try std.testing.expectEqual(@as(usize, 1), c.diags.len);
+}
+
+test "vertical tabs and auto save: defaults, parse and the settings round trip" {
+    var d = try parse(std.testing.allocator, "");
+    defer d.deinit();
+    try std.testing.expect(d.vertical_tabs and d.auto_save);
+    var c = try parse(std.testing.allocator, "vertical-tabs = false\nauto-save = false\n");
+    defer c.deinit();
+    try std.testing.expect(!c.vertical_tabs and !c.auto_save);
+    try std.testing.expectEqual(@as(usize, 0), c.diags.len);
+    var bad = try parse(std.testing.allocator, "vertical-tabs = maybe\n");
+    defer bad.deinit();
+    try std.testing.expectEqual(@as(usize, 1), bad.diags.len);
+    var buf: [8]u8 = undefined;
+    try std.testing.expectEqualStrings("false", @import("../model/settings.zig").valueOf(&c, "vertical-tabs", &buf));
+}
+
+test "app-icon parses its four values, defaults to tuxedo-teal and rejects others" {
+    var d = try parse(std.testing.allocator, "");
+    defer d.deinit();
+    try std.testing.expectEqual(AppIcon.tuxedo_teal, d.app_icon);
+    var c = try parse(std.testing.allocator, "app-icon = aussie-plum\n");
+    defer c.deinit();
+    try std.testing.expectEqual(AppIcon.aussie_plum, c.app_icon);
+    try std.testing.expectEqual(@as(usize, 0), c.diags.len);
+    var bad = try parse(std.testing.allocator, "app-icon = nope\n");
+    defer bad.deinit();
+    try std.testing.expectEqual(AppIcon.tuxedo_teal, bad.app_icon);
+    try std.testing.expectEqual(@as(usize, 1), bad.diags.len);
+}
