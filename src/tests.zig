@@ -1,4 +1,9 @@
 test {
+    _ = @import("model/semver.zig");
+    _ = @import("model/updsig.zig");
+    _ = @import("model/update.zig");
+    _ = @import("model/download.zig");
+    _ = @import("model/quitconfirm.zig");
     _ = @import("model/statusrow.zig");
     _ = @import("ui/render/kept.zig");
     _ = @import("ui/theme.zig");

@@ -68,6 +68,12 @@ pub const Config = struct {
     pane_captions: PaneCaptions = .splits,
     /// Also the number of the branch's pull request, read with `gh` (needs its sign-in and a network).
     tab_git_pr: bool = false,
+    /// The updater (app/updater.zig): `automatic`, `manual` or `off`; the hours between checks; pre-releases too.
+    update_mode: []const u8 = "automatic",
+    update_interval_h: u32 = 6,
+    update_prereleases: bool = false,
+    /// Cmd+Q asks first (model/quitconfirm.zig).
+    quit_confirm: bool = true,
     /// The icons-only sidebar.
     sidebar_collapsed: bool = false,
     new_tab_position: NewTabPosition = .after_current,
@@ -329,6 +335,18 @@ fn applyAgentKey(cfg: *Config, a: std.mem.Allocator, key: []const u8, value: []c
         cfg.tab_git = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "tab-git-pr")) {
         cfg.tab_git_pr = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "quit-confirm")) {
+        cfg.quit_confirm = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "update-mode")) {
+        cfg.update_mode = for ([_][]const u8{ "automatic", "manual", "off" }) |m| {
+            if (eql(u8, value, m)) break m;
+        } else return "expected automatic, manual or off";
+    } else if (eql(u8, key, "update-interval")) {
+        cfg.update_interval_h = for ([_]u32{ 1, 6, 12, 24 }) |h| {
+            if (std.fmt.parseInt(u32, value, 10) catch 0 == h) break h;
+        } else return "expected 1, 6, 12 or 24 (hours)";
+    } else if (eql(u8, key, "update-prereleases")) {
+        cfg.update_prereleases = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "notify-history")) {
         cfg.notify_history = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "agent-row-compact")) {

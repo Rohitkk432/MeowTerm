@@ -5,7 +5,7 @@
 <img src="https://img.shields.io/badge/platform-macOS%2015%2B-lightgrey" alt="Platform: macOS 15 or later">
 <img src="https://img.shields.io/badge/architecture-Apple%20silicon-lightgrey" alt="Architecture: Apple silicon">
 <img src="https://img.shields.io/badge/Zig-0.17.0%2B-orange" alt="Zig 0.17.0 or later">
-<a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.2.0-green" alt="Version 0.2.0"></a>
+<a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.3.0-green" alt="Version 0.3.0"></a>
 </p>
 
 # MeowTerm
@@ -55,6 +55,10 @@ open zig-out/MeowTerm.app
 
 `GHOSTTY_SRC=/path/to/clone` makes the script use an existing Ghostty clone. `zig build` produces an ad-hoc signed `zig-out/MeowTerm.app` and a `zig-out/bin/meow` symlink. `scripts/release.sh` builds the release disk image `dist/MeowTerm-<version>.dmg`; it is ad-hoc signed, not notarised. The version is set once, in `build.zig.zon`.
 
+## Install
+
+Download `MeowTerm-<version>.dmg` from the releases page and drag the app to Applications. The app is ad-hoc signed and not notarised. On macOS 15, open System Settings > Privacy & Security and choose Open Anyway for MeowTerm, or run `xattr -dr com.apple.quarantine /Applications/MeowTerm.app`.
+
 ## Configuration
 
 The config file is `~/.config/meowterm/config`, or `$XDG_CONFIG_HOME/meowterm/config`. It uses `key = value` lines. Terminal settings are read from the normal Ghostty config. Edits are reloaded while the app runs (`meow reload` forces it).
@@ -100,7 +104,7 @@ Run `meow` without arguments for the full usage text.
 
 ## Status
 
-Early development (version 0.2.0; see [CHANGELOG.md](CHANGELOG.md)). The application works day to day on the author's machine; expect rough edges. Apple silicon and macOS 15 are the only tested targets.
+Early development (version 0.3.0; see [CHANGELOG.md](CHANGELOG.md)). The application works day to day on the author's machine; expect rough edges. Apple silicon and macOS 15 are the only tested targets.
 
 ## Documentation
 

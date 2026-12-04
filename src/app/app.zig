@@ -14,6 +14,10 @@ const session = @import("../ui/session.zig");
 const notify = @import("notify.zig");
 const bridge = @import("../ipc/app_host.zig");
 const welcome = @import("../ui/welcome.zig");
+const updater = @import("updater.zig");
+const quitconfirm = @import("../model/quitconfirm.zig");
+const downloader = @import("downloader.zig");
+const update_ui = @import("../ui/update_ui.zig");
 const c = @import("ghostty_c");
 const sys = @import("../ipc/sys.zig");
 const objc = u.objc;
@@ -63,6 +67,8 @@ fn finishedLaunching(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     runtime.setFocus(true);
     runtime.startWatching();
     refreshMenu();
+    update_ui.install();
+    updater.start();
 }
 
 /// A folder dropped on the Dock icon, or `open -a MeowTerm DIR`. Before launch has finished it waits.
@@ -158,14 +164,30 @@ fn lastWindowClosed(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) bool {
 /// is drawn inside the window, so this answers "cancel" and terminates again when the user says yes.
 fn shouldTerminate(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) i64 {
     if (window.quitting) return 1;
-    // Files with edits not saved come first (R5); the quit goes on after the answer.
+    // Restart now (an update) was clicked in the banner and, with agents working, confirmed there.
+    const by_update = updater.takeQuitConfirmed();
+    const after = after_prompts;
+    after_prompts = false;
+    // 1. MeowTerm's own question, first; 2. the Save prompts for unsaved files (R5); 3. the quit.
+    if (quitconfirm.needed(.{ .setting_on = runtime.settings.quit_confirm, .confirmed_by_update = by_update, .after_prompts = after })) {
+        const w = window.current() orelse {
+            window.quitting = true;
+            return 1;
+        };
+        if (!confirm_open) {
+            confirm_open = true;
+            askQuit(w);
+        }
+        return 0;
+    }
     if (files.guardQuit(quitAfterFiles)) return 0;
-    const agent_work = agents.workingCount();
-    const busy = agent_work > 0 or switch (runtime.settings.close_confirm) {
+    const agent_work = if (by_update) 0 else agents.workingCount();
+    // With the question on, it has just been answered: no second question about running work.
+    const busy = !by_update and !runtime.settings.quit_confirm and (agent_work > 0 or switch (runtime.settings.close_confirm) {
         .ghostty => if (runtime.app) |a| c.ghostty_app_needs_confirm_quit(a) else false,
         .always => true,
         .never => false,
-    };
+    });
     if (!busy) {
         window.quitting = true;
         return 1;
@@ -179,8 +201,45 @@ fn shouldTerminate(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) i64 {
     return 0;
 }
 
+/// Set once the quit question was answered Quit: the next pass skips it and goes on to the Save prompts.
+var after_prompts = false;
+var confirm_open = false;
+
+/// "Quit MeowTerm?" in the window's own dialog, with what would end and a "Don't ask again" box.
+fn askQuit(w: *window.Win) void {
+    var unsaved: usize = 0;
+    var terms: usize = 0;
+    for (window.wins.items) |x| {
+        var dirty: std.ArrayList(@import("../model/workspace.zig").Id) = .empty;
+        defer dirty.deinit(std.heap.c_allocator);
+        files.dirtyAll(x, &dirty);
+        unsaved += dirty.items.len;
+        var it = x.surfaces.valueIterator();
+        while (it.next()) |s| if (s.*.needsConfirm()) {
+            terms += 1;
+        };
+    }
+    var bb: [360]u8 = undefined;
+    const body = quitconfirm.body(&bb, agents.entryCount(), terms, unsaved);
+    overlay.dialog(w.ns, .{
+        .title = "Quit MeowTerm?",
+        .body = body,
+        .buttons = &.{ .{ .label = "Cancel" }, .{ .label = "Quit", .role = .default } },
+        .checkbox = "Don't ask again",
+    }, null, quitAnswered);
+}
+
+fn quitAnswered(_: ?*anyopaque, button: usize, text: []const u8) void {
+    confirm_open = false;
+    if (button != 1) return;
+    if (std.mem.eql(u8, text, "apply")) settings_ui.commit("quit-confirm", "false");
+    after_prompts = true;
+    u.app().msgSend(void, "terminate:", .{@as(?*anyopaque, null)});
+}
+
 fn quitAfterFiles(_: ?*anyopaque) void {
     files.quit_ok = true;
+    after_prompts = true;
     u.app().msgSend(void, "terminate:", .{@as(?*anyopaque, null)});
 }
 
@@ -191,7 +250,9 @@ fn quitConfirmed(_: ?*anyopaque) void {
 
 fn willTerminate(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     bridge.stop();
-    commands.afterQuit();
+    downloader.shutdown();
+    // A staged update swaps in after this process has gone; the swap also reopens the app when a relaunch was asked for.
+    if (!updater.afterQuit(commands.relaunch_pending)) commands.afterQuit();
 }
 
 /// File > Open Recent: the items are rebuilt each time the menu opens.
@@ -333,6 +394,7 @@ fn buildMenu(nsapp: objc.Object) void {
     const app_menu = submenu(bar, "MeowTerm");
     // The items SwiftUI adds to a the reference design app's menus: About, Hide Others, Show All.
     chain(app_menu, "About MeowTerm", "mtAbout:", "", 0, 0);
+    item(app_menu, "Check for Updates\u{2026}", .check_updates, "", 0);
     separator(app_menu);
     system(app_menu, "Hide MeowTerm", "hide:", "h");
     chain(app_menu, "Hide Others", "hideOtherApplications:", "h", cmd | alt, 0);

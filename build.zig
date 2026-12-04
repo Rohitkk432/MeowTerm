@@ -61,6 +61,11 @@ pub fn build(b: *std.Build) void {
     }
     b.getInstallStep().dependOn(&bundle.step);
 
+    // The release signing tool (scripts/update_sign.zig), built with the app so a compile error shows up in `zig build`.
+    const sign_mod = b.createModule(.{ .root_source_file = b.path("scripts/update_sign.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    sign_mod.addImport("updsig", b.createModule(.{ .root_source_file = b.path("src/model/updsig.zig"), .target = target, .optimize = optimize }));
+    b.installArtifact(b.addExecutable(.{ .name = "meowterm-update-sign", .root_module = sign_mod }));
+
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
     const unit_mod = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize });

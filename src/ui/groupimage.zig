@@ -6,7 +6,8 @@ const objc = u.objc;
 const gi = @import("../model/groupicon.zig");
 const paths = @import("../app/paths.zig");
 const fsutil = @import("../agent/fsutil.zig");
-const control = @import("../agent/control.zig");
+const downloader = @import("../app/downloader.zig");
+const dlm = @import("../model/download.zig");
 const wnd = @import("window.zig");
 const overlay = @import("overlay.zig");
 const ws = @import("../model/workspace.zig");
@@ -120,48 +121,64 @@ pub fn chooseFile(w: *wnd.Win, gid: ws.Id) void {
 
 // Fetching a link
 
-const Job = struct { uid: u64, gid: ws.Id, url: [2049]u8, url_len: usize, icon: [60]u8 = undefined, icon_len: usize = 0 };
-
-/// Starts the download on a worker thread. `curl` does the transfer with the reference design's limits: http or https
-/// only, 15 seconds, 5 MiB; the result is checked again here (status 200, size, type, decode).
+/// Queues the download in the shared download manager (app/downloader.zig), with the reference design's limits: http or
+/// https only, 15 seconds, 5 MiB. When the file is in, `onTransfer` checks it again (size, type, decode).
 pub fn fetchLink(w: *wnd.Win, gid: ws.Id, url: []const u8) void {
     if (!gi.validUrl(url)) return say(w, gi.fetch_failed);
-    const job = gpa.create(Job) catch return;
-    job.* = .{ .uid = w.uid, .gid = gid, .url = undefined, .url_len = url.len };
-    @memcpy(job.url[0..url.len], url);
-    const t = std.Thread.spawn(.{}, fetchWorker, .{job}) catch {
-        gpa.destroy(job);
-        return say(w, gi.fetch_failed);
-    };
-    t.detach();
-}
-
-fn fetchWorker(job: *Job) void {
-    defer u.onMain(job, fetchDone);
     var db: [560]u8 = undefined;
-    const dir = storeDir(&db) orelse return;
+    const dir = storeDir(&db) orelse return say(w, gi.fetch_failed);
     var rnd: [8]u8 = undefined;
     arc4random_buf(&rnd, 8);
     var tb: [700]u8 = undefined;
-    const tmp = std.fmt.bufPrintSentinel(&tb, "{s}/.fetch-{s}", .{ dir, &std.fmt.bytesToHex(rnd, .lower) }, 0) catch return;
-    paths.makeParents(tmp);
-    var q1: std.ArrayList(u8) = .empty;
-    defer q1.deinit(gpa);
-    var q2: std.ArrayList(u8) = .empty;
-    defer q2.deinit(gpa);
-    control.quote(&q1, gpa, job.url[0..job.url_len]) catch return;
-    control.quote(&q2, gpa, tmp) catch return;
-    const cmd = std.fmt.allocPrintSentinel(gpa, "curl -sS -L --max-redirs 5 --max-time 15 --max-filesize {d} --proto '=http,https' --proto-redir '=http,https' -o {s} -w '%{{http_code}}' {s} 2>/dev/null", .{ gi.max_bytes, q2.items, q1.items }, 0) catch return;
-    defer gpa.free(cmd);
-    defer _ = std.c.unlink(tmp);
-    const code = fsutil.runShell(gpa, cmd, 16) orelse return;
-    defer gpa.free(code);
-    if (!std.mem.eql(u8, std.mem.trim(u8, code, " \r\n"), "200")) return;
-    const data = fsutil.readFile(gpa, tmp, gi.max_bytes + 1) orelse return;
+    const tmp = std.fmt.bufPrint(&tb, "{s}/.fetch-{s}", .{ dir, &std.fmt.bytesToHex(rnd, .lower) }) catch return say(w, gi.fetch_failed);
+    const rest = if (std.mem.startsWith(u8, url, "https://")) url[8..] else url[7..];
+    const host = rest[0 .. std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len];
+    var nb: [96]u8 = undefined;
+    const name = std.fmt.bufPrint(&nb, "Group icon from {s}", .{host}) catch "Group icon";
+    downloader.handlers[@intFromEnum(dlm.Owner.group_icon)] = onTransfer;
+    _ = downloader.enqueue(.{
+        .owner = .group_icon,
+        .name = name,
+        .url = url,
+        .dest = tmp,
+        .max_bytes = gi.max_bytes,
+        .max_secs = 15,
+        .allow_http = true,
+        .tag = w.uid,
+        .tag2 = gid,
+    }) catch say(w, gi.fetch_failed);
+}
+
+/// Main thread, when the transfer ended: a failure is told, a file is checked and becomes the group's icon.
+fn onTransfer(it: *const dlm.Item) void {
+    const w = wnd.byUid(it.tag);
+    switch (it.state) {
+        .failed => if (w) |x| say(x, gi.fetch_failed),
+        .verifying => finishFetch(it, w),
+        else => {},
+    }
+}
+
+fn finishFetch(it: *const dlm.Item, w: ?*wnd.Win) void {
+    const id = it.id;
+    const gid: ws.Id = @intCast(it.tag2);
+    var dz: [700]u8 = undefined;
+    const dest = std.fmt.bufPrintSentinel(&dz, "{s}", .{it.dest}, 0) catch return downloader.complete(id, false, "Bad path");
+    defer _ = std.c.unlink(dest.ptr);
+    const win = w orelse return downloader.complete(id, false, "The window is gone");
+    const data = fsutil.readFile(gpa, dest, gi.max_bytes + 1) orelse {
+        say(win, gi.fetch_failed);
+        return downloader.complete(id, false, "Could not read the file");
+    };
     defer gpa.free(data);
-    // Decoding with NSImage happens on the main thread; here only the bytes are checked.
-    _ = gi.check(data) catch return;
-    job.icon_len = (storeBytes(data, &job.icon) catch return).len;
+    var ib: [60]u8 = undefined;
+    const icon = store(data, &ib) catch {
+        say(win, gi.fetch_failed);
+        return downloader.complete(id, false, "Not a usable image");
+    };
+    win.model.setGroupIcon(gid, icon) catch return downloader.complete(id, false, "The group is gone");
+    wnd.changed(win);
+    downloader.complete(id, true, "");
 }
 
 /// Worker thread part of `store`: no AppKit, so the decode check is left to the main thread.
@@ -176,19 +193,4 @@ fn storeBytes(bytes: []const u8, out: []u8) ![]const u8 {
     paths.makeParents(p);
     if (!paths.writeAll(p, bytes)) return error.NotWritten;
     return gi.iconString(out, name);
-}
-
-fn fetchDone(ctx: ?*anyopaque) callconv(.c) void {
-    const job: *Job = @ptrCast(@alignCast(ctx.?));
-    defer gpa.destroy(job);
-    const w = wnd.byUid(job.uid) orelse return;
-    if (job.icon_len == 0) return say(w, gi.fetch_failed);
-    const icon = job.icon[0..job.icon_len];
-    if (loadImage(gi.nameOf(icon) orelse "") == null) {
-        var pb: [700]u8 = undefined;
-        if (filePath(&pb, gi.nameOf(icon) orelse "")) |p| _ = std.c.unlink(p);
-        return say(w, gi.fetch_failed);
-    }
-    w.model.setGroupIcon(job.gid, icon) catch return;
-    wnd.changed(w);
 }

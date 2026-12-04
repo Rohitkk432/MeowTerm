@@ -218,6 +218,27 @@ pub fn spinner(cx: f64, cy: f64, size: f64, c: theme.Color, step: usize) void {
     }
 }
 
+/// A progress ring `d` across in a flipped view: the whole track faintly, then the first `frac` (0 to 1) of it
+/// from the top, clockwise, in `c`. `frac` null draws the full ring (nothing to measure).
+pub fn ringProgress(cx: f64, cy: f64, d: f64, frac: ?f64, c: theme.Color, track: theme.Color, width: f64) void {
+    strokeDot(cx, cy, d, track, 0.22, width);
+    const f = std.math.clamp(frac orelse 1.0, 0.0, 1.0);
+    if (f <= 0.001) return;
+    const r = (d - width) / 2;
+    const steps: usize = @max(2, @as(usize, @intFromFloat(@ceil(f * 60.0))));
+    const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPath", .{});
+    var k: usize = 0;
+    while (k <= steps) : (k += 1) {
+        const a = f * std.math.pi * 2.0 * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(steps));
+        const pt = u.Point{ .x = cx + @sin(a) * r, .y = cy - @cos(a) * r };
+        if (k == 0) path.msgSend(void, "moveToPoint:", .{pt}) else path.msgSend(void, "lineToPoint:", .{pt});
+    }
+    path.msgSend(void, "setLineWidth:", .{width});
+    path.msgSend(void, "setLineCapStyle:", .{@as(u64, 1)});
+    col(c, 1).msgSend(void, "setStroke", .{});
+    path.msgSend(void, "stroke", .{});
+}
+
 pub fn text(s: []const u8, x: f64, y: f64, w: f64, size: f64, c: theme.Color, bold: bool) void {
     textFace(s, x, y, w, size, c, if (bold) .bold else .regular);
 }

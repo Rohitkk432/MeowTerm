@@ -36,6 +36,8 @@ const tabstrip = @import("tabstrip.zig");
 const recents = @import("../model/recents.zig");
 const paths = @import("../app/paths.zig");
 const panecap = @import("../model/panecap.zig");
+const downloads_ui = @import("downloads_ui.zig");
+const update_ui = @import("update_ui.zig");
 const gpa = std.heap.c_allocator;
 
 pub const min_sidebar = look.sidebar.min_width;
@@ -771,6 +773,7 @@ pub fn layoutRoot(w: *Win) void {
     const inset = look.z(look.space.panel_inset);
     w.split.msgSend(void, "setFrame:", .{u.Rect{ .x = inset, .y = inset, .w = @max(0, b.w - 2 * inset), .h = @max(0, b.h - th - r - inset) }});
     styleCards(w);
+    downloads_ui.place(w);
 }
 
 /// The sidebar and the terminal column are rounded cards with a hairline edge (radius.panel, 14 at 100 percent).
@@ -964,6 +967,7 @@ pub fn applySidebar(w: *Win) void {
     w.split.msgSend(void, "adjustSubviews", .{});
     panel.layoutColumn(w);
     sidebar.redraw(w);
+    downloads_ui.place(w);
 }
 
 // Delegates (one class serves the window, the split view and the container)
@@ -1150,6 +1154,7 @@ fn windowWillClose(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     w.dead = true;
     overlay.forget(w.ns);
     agents.windowClosed(w);
+    update_ui.windowClosed(w);
     if (!quitting) rememberClosed(w);
     bridge.windowClosed(w);
     w.ns.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
@@ -1338,6 +1343,7 @@ pub fn openIn(restored: ?persist.Restored, folder: ?[]const u8) !*Win {
     root.msgSend(void, "addSubview:", .{split.value});
     root.msgSend(void, "addSubview:", .{w.title_view.value});
     ns.msgSend(void, "setContentView:", .{root.value});
+    downloads_ui.attach(w);
     layoutRoot(w);
     try wins.append(gpa, w);
 

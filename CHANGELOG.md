@@ -2,6 +2,21 @@
 
 All notable changes to MeowTerm are recorded here. The version is set in `build.zig.zon`.
 
+## 0.3.0
+
+Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised: On macOS 15, open System Settings > Privacy & Security and choose Open Anyway for MeowTerm, or run `xattr -dr com.apple.quarantine /Applications/MeowTerm.app`. Version 0.2.0 has no updater, so install this version by hand once; later versions can be installed by the app.
+
+### Added
+
+- Roadmap phases P0 to P4: the remaining interface, launch and context, and polish work.
+- Downloads indicator: a pill at the bottom left of each window with a list of active downloads (size, progress, speed, remaining time, cancel and retry).
+- Signed auto-updater: checks GitHub releases, verifies the SHA-256 checksum and an Ed25519 signature, and installs on restart. Settings has a new Updates page (mode, interval, pre-releases, Check Now) and the MeowTerm menu has Check for Updates.
+- Quit confirmation on Cmd+Q, with a Don't ask again option (Settings > General > Closing).
+
+### Changed
+
+- Fetching a group icon from a link now goes through the download manager.
+
 ## 0.2.0
 
 Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised: on first launch, right click the app and choose Open, or run `xattr -dr com.apple.quarantine /Applications/MeowTerm.app`.

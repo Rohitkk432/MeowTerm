@@ -27,6 +27,7 @@ const wnd = @import("window.zig");
 const setctl = @import("setctl.zig");
 const snippets = @import("../model/snippets.zig");
 const Page = model.Page;
+const updater = @import("../app/updater.zig");
 const L = look.settings;
 const gpa = std.heap.c_allocator;
 
@@ -757,6 +758,25 @@ fn buildShortcuts(doc: objc.Object, width: f64) f64 {
     return y + L.note_row_h + L.detail_gap;
 }
 
+/// The Updates page: the settings, then the running version, the last check and what the updater is doing.
+fn buildUpdates(doc: objc.Object, width: f64) f64 {
+    var y = buildItemsPage(.updates, doc, width);
+    var tb: [40]u8 = undefined;
+    var sb: [160]u8 = undefined;
+    y = textCard(doc, y, width, &.{
+        .{ "Current version", updater.currentVersion() },
+        .{ "Last checked", updater.lastCheckText(&tb) },
+        .{ "Status", updater.statusLine(&sb) },
+    });
+    return y;
+}
+
+/// The updater's state changed: the Updates page shows it, so it is built again when it is the page in front.
+pub fn updatesChanged() void {
+    if (win == null or current != .updates) return;
+    u.onMain(null, rebuildCb);
+}
+
 fn buildAbout(doc: objc.Object, width: f64) f64 {
     const pal = wnd.palette;
     var y = header(doc, .about, width);
@@ -793,6 +813,7 @@ fn buildPage(p: Page) objc.Object {
         .text => buildText(doc, width),
         .shortcuts => buildShortcuts(doc, width),
         .about => buildAbout(doc, width),
+        .updates => buildUpdates(doc, width),
         else => buildItemsPage(p, doc, width),
     };
     fillScroll(sv, doc, end);
@@ -1000,7 +1021,9 @@ fn resetPageConfirmed(_: ?*anyopaque) void {
 }
 
 fn cbAction(ctx: ?*anyopaque, _: f64, _: bool) void {
-    if (std.mem.eql(u8, itemOfCtx(ctx).key, "relaunch")) @import("commands.zig").relaunch();
+    const key = itemOfCtx(ctx).key;
+    if (std.mem.eql(u8, key, "relaunch")) @import("commands.zig").relaunch();
+    if (std.mem.eql(u8, key, "update-check")) updater.checkNow(true);
 }
 
 fn cbToggle(ctx: ?*anyopaque, v: f64, _: bool) void {

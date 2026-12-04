@@ -41,6 +41,7 @@ const listed = [_]keys.Action{
     .reopen_tab,
     .close_idle_agents,
     .save_preset,
+    .check_updates,
     .stay_awake,
     .stop_agent,
     .reload_agent,

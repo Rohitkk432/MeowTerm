@@ -38,3 +38,8 @@ docs/reference/
 docs/DOCS-CLEANUP.md
 docs/REPO-PREP.md
 docs/PUSH-*.md
+
+# Update signing keys never belong in the repository
+*.key
+meowterm-release/
+ed25519*

@@ -341,12 +341,38 @@ pub fn windowWorking(w: *Win) bool {
     return false;
 }
 
+/// Tabs with an agent attached, working or not.
+pub fn entryCount() usize {
+    return entries.items.len;
+}
+
 pub fn workingCount() usize {
     var n: usize = 0;
     for (entries.items) |e| if (e.state.isWorking()) {
         n += 1;
     };
     return n;
+}
+
+/// The agents that are working now, for a question before a restart: "Claude (api tab), Kiro (docs)". Empty when none works.
+pub fn workingNames(buf: []u8) []const u8 {
+    var n: usize = 0;
+    var more: usize = 0;
+    for (entries.items) |e| {
+        if (!e.state.isWorking()) continue;
+        const w = window.byUid(e.uid) orelse continue;
+        const who: []const u8 = if (e.reading()) |r| (if (r.provider == .claude) "Claude" else "Kiro") else "An agent";
+        const tab = w.model.displayTitle(e.tab);
+        const part = std.fmt.bufPrint(buf[n..], "{s}{s} ({s})", .{ if (n > 0) ", " else "", who, tab }) catch {
+            more += 1;
+            continue;
+        };
+        n += part.len;
+    }
+    if (more > 0) if (std.fmt.bufPrint(buf[n..], " and {d} more", .{more})) |p| {
+        n += p.len;
+    } else |_| {};
+    return buf[0..n];
 }
 
 pub fn windowClosed(w: *Win) void {

@@ -136,6 +136,7 @@ pub fn run(a: keys.Action) void {
         .open_notifications => notifications.toggle(w),
         .send_selection => sendsel.showForActive(w),
         .save_preset => presets.saveFlow(w),
+        .check_updates => @import("update_ui.zig").checkFromMenu(),
         .reload_config => runtime.reload(),
         .focus_sidebar => if (runtime.settings.vertical_tabs) sidebar.focusSidebar(w),
         .focus_pane => window.focusPane(w),
@@ -571,7 +572,7 @@ fn fail(what: []const u8, e: anyerror) void {
 
 // Relaunch (Settings > Text > Restart): quit now, open the app again after the quit.
 
-var relaunch_pending = false;
+pub var relaunch_pending = false;
 
 pub fn relaunch() void {
     relaunch_pending = true;

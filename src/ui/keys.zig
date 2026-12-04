@@ -112,6 +112,8 @@ pub const Action = union(enum) {
     send_selection,
     // Phase 4 (polish): appended so the older menu tag codes stay the same.
     save_preset,
+    // Updates: appended so the older menu tag codes stay the same.
+    check_updates,
 };
 
 pub const MOD_SHIFT: u64 = 1 << 17;
@@ -407,6 +409,7 @@ pub fn actionTitle(a: Action, buf: []u8) []const u8 {
         .open_notifications => "Notifications",
         .send_selection => "Send Selection to Agent",
         .save_preset => "Save Workspace as Preset",
+        .check_updates => "Check for Updates",
         .quick_open => "Go to File",
         .go_to_line => "Go to Line",
         .save => "Save",
@@ -567,6 +570,7 @@ pub fn parseAction(text: []const u8) ParseError!Action {
         .{ "open_notifications", .open_notifications },
         .{ "send_selection", .send_selection },
         .{ "save_preset", .save_preset },
+        .{ "check_updates", .check_updates },
         .{ "quick_open", .quick_open },
         .{ "go_to_line", .go_to_line },
         .{ "save", .save },

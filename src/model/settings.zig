@@ -16,6 +16,8 @@ pub const Page = enum {
     agents,
     notifications,
     shortcuts,
+    /// Automatic updates (app/updater.zig).
+    updates,
     about,
 
     pub fn title(self: Page) []const u8 {
@@ -27,6 +29,7 @@ pub const Page = enum {
             .agents => "Agents",
             .notifications => "Notifications",
             .shortcuts => "Shortcuts",
+            .updates => "Updates",
             .about => "About",
         };
     }
@@ -41,6 +44,7 @@ pub const Page = enum {
             .agents => "Defaults for new Claude and Kiro chats, the agent bar and history.",
             .notifications => "Sounds and Dock bounces while MeowTerm is in the background.",
             .shortcuts => "Every key MeowTerm knows, and where it comes from.",
+            .updates => "New versions of MeowTerm, checked against a signature before they install.",
             .about => "Version and licence.",
         };
     }
@@ -55,6 +59,7 @@ pub const Page = enum {
             .agents => "sparkles",
             .notifications => "bell",
             .shortcuts => "keyboard",
+            .updates => "arrow.down.circle",
             .about => "info.circle",
         };
     }
@@ -69,6 +74,7 @@ pub const Page = enum {
             .agents => 0xFF375F,
             .notifications => 0xFF453A,
             .shortcuts => 0x636366,
+            .updates => 0x34C759,
             .about => 0x30B0C7,
         };
     }
@@ -153,6 +159,7 @@ pub fn cardNote(card: []const u8) []const u8 {
         .{ "Tab icons", "An emoji in place of the agent's logo on its tabs." },
         .{ "History options", "Search and naming details." },
         .{ "Restart", "Fonts already in use change only when MeowTerm starts again." },
+        .{ "Updates", "Checked on GitHub. An update installs only when its checksum and signature are right." },
     };
     for (pairs) |pr| if (eql(u8, pr[0], card)) return pr[1];
     return "";
@@ -207,6 +214,7 @@ pub const items = [_]Item{
     .{ .page = .general, .card = "Start", .title = "Reopen tabs at launch", .note = "Brings back your tabs, groups and splits.", .key = "restore-session", .kind = .toggle, .default = "true" },
     .{ .page = .general, .card = "Terminal panel", .title = "Show in new windows", .key = "panel-visible", .kind = .toggle, .default = "false" },
     .{ .page = .general, .card = "Terminal panel", .title = "Default height", .note = "0 is automatic: 240 points or 40 percent. At least 120 otherwise.", .key = "panel-height", .kind = .{ .slider = .{ .min = 0, .max = 800, .step = 20, .unit = " pt", .zero_below = 120 } }, .default = "0" },
+    .{ .page = .general, .card = "Closing", .title = "Confirm before quitting", .note = "Cmd+Q asks first and says what would end. Also set by Don't ask again in that question.", .key = "quit-confirm", .kind = .toggle, .default = "true" },
     .{ .page = .general, .card = "Closing", .title = "Confirm before closing", .note = "Ghostty asks only when a command is running.", .key = "close-confirm", .kind = .{ .popup = .{ .values = &.{ "ghostty", "always", "never" }, .labels = &.{ "When busy", "Always", "Never" }, .seg = true } }, .default = "ghostty" },
     // Tabs and sidebar
     .{ .page = .tabs, .card = "Sidebar", .title = "Vertical tabs", .note = "On: tabs in the sidebar. Off: a row of tabs across the top.", .key = "vertical-tabs", .kind = .toggle, .default = "true" },
@@ -230,6 +238,11 @@ pub const items = [_]Item{
     .{ .page = .notifications, .card = "An agent needs you", .title = "Sound", .note = "Unset: the same as a terminal notification.", .key = "notify-approval-sound", .kind = .{ .popup = .{ .values = &sounds, .labels = &sound_labels } }, .default = "none" },
     .{ .page = .notifications, .card = "An agent needs you", .title = "Bounce the Dock icon", .key = "notify-approval-bounce", .kind = .toggle, .default = "false" },
     .{ .page = .notifications, .card = "Notifications centre", .title = "Keep history", .note = "The bell in the title row lists the last 50 events: a finished agent, an agent that needs you, a terminal notification. Kept in memory only.", .key = "notify-history", .kind = .toggle, .default = "true" },
+    // Updates
+    .{ .page = .updates, .card = "Updates", .title = "Mode", .note = "Automatic downloads and prepares an update in the background, then asks to restart. Manual tells you and waits for you.", .key = "update-mode", .kind = .{ .popup = .{ .values = &.{ "automatic", "manual", "off" }, .labels = &.{ "Automatic", "Manual", "Off" }, .seg = true } }, .default = "automatic" },
+    .{ .page = .updates, .card = "Updates", .title = "Check every", .key = "update-interval", .kind = .{ .popup = .{ .values = &.{ "1", "6", "12", "24" }, .labels = &.{ "Hour", "6 hours", "12 hours", "Day" } } }, .default = "6" },
+    .{ .page = .updates, .card = "Updates", .title = "Include pre-releases", .note = "Beta and release-candidate builds. Off offers only finished releases.", .key = "update-prereleases", .kind = .toggle, .default = "false" },
+    .{ .page = .updates, .card = "Updates", .title = "Check now", .note = "Asks GitHub for the newest release.", .key = "update-check", .kind = .{ .action = "Check Now" }, .default = "" },
     // Agents
     .{ .page = .agents, .card = "Launch", .title = "Start agents with", .note = "Two buttons under the terminal, or one menu.", .key = "agent-launch", .kind = .{ .popup = .{ .values = &.{ "buttons", "menu" }, .labels = &.{ "Buttons", "Menu" }, .seg = true } }, .default = "buttons" },
     .{ .page = .agents, .card = "Launch", .title = "Claude", .key = "agent-enabled-claude", .kind = .toggle, .default = "true" },
@@ -303,6 +316,10 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "tab-git")) return boolStr(cfg.tab_git);
     if (eql(u8, key, "pane-captions")) return @tagName(cfg.pane_captions);
     if (eql(u8, key, "tab-git-pr")) return boolStr(cfg.tab_git_pr);
+    if (eql(u8, key, "quit-confirm")) return boolStr(cfg.quit_confirm);
+    if (eql(u8, key, "update-mode")) return cfg.update_mode;
+    if (eql(u8, key, "update-interval")) return std.fmt.bufPrint(buf, "{d}", .{cfg.update_interval_h}) catch "6";
+    if (eql(u8, key, "update-prereleases")) return boolStr(cfg.update_prereleases);
     if (eql(u8, key, "notify-history")) return boolStr(cfg.notify_history);
     if (eql(u8, key, "notify-finished-sound")) return soundStr(cfg.notify_finished_sound);
     if (eql(u8, key, "notify-finished-bounce")) return boolStr(cfg.notify_finished_bounce);

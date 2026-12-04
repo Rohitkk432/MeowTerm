@@ -42,7 +42,7 @@ See the table in `README.md`. `src/ui/look.zig` holds every UI constant (sizes, 
 2. Add an entry to `CHANGELOG.md`.
 3. Run `scripts/release.sh`. It builds with `-Doptimize=ReleaseFast` (test mode off, build number from the commit count), signs the app ad hoc, and writes `dist/MeowTerm-<version>.dmg` and `dist/MeowTerm-<version>.dmg.sha256`. `dist/` is not committed.
 4. Check the image: `hdiutil verify`, mount it read-only (`hdiutil attach -readonly -nobrowse`), read `Contents/Info.plist`, run `codesign --verify --deep --strict` on the app inside, then detach.
-5. Tag and publish the release by hand. The app is not notarised (that needs an Apple Developer ID), so Gatekeeper asks a new user to right click, Open, or to run `xattr -dr com.apple.quarantine /Applications/MeowTerm.app`.
+5. Tag and publish the release by hand. The app is not notarised (that needs an Apple Developer ID), so on macOS 15 a new user must choose Open Anyway in System Settings > Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/MeowTerm.app`. Upload the `.dmg`, `.dmg.sha256` and `.dmg.sig` files so the in-app updater can install it.
 
 ## Commits and pull requests
 
