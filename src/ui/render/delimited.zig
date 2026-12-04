@@ -220,7 +220,7 @@ fn drawGrid(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const rows = rowsIn(d, body.y, v.y + v.h);
     if (rows) |rg| {
         const data_rows = dataRows(d);
-        if (d.hover) |hr| if (hr < data_rows) draw.fillRect(.{ .x = body.x, .y = rowTop(hr), .w = body.w, .h = rh }, p.surface, look.alpha.row_hover_window);
+        if (d.hover) |hr| if (hr < data_rows) draw.fillRect(.{ .x = body.x, .y = rowTop(hr), .w = body.w, .h = rh }, p.accent, look.alpha.row_hover_window);
         if (d.sel.range()) |sr| draw.fillRect(selectionRect(d, sr), p.accent, look.alpha.grid_selection);
         // The cells: the columns that show, a row at a time.
         const first_col = csv.colAt(d.lefts, @max(v.x - d.gutter, 0)) orelse d.widths.len;

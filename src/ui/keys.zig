@@ -101,6 +101,17 @@ pub const Action = union(enum) {
     toggle_wrap,
     // Fix round I: The reference design's ⇧⌘V flips a renderer's Preview and Source.
     toggle_source,
+    // Phase 1 (agent signals): appended so the older menu tag codes stay the same.
+    jump_waiting,
+    close_idle_agents,
+    // Phase 2 (find and move): appended so the older menu tag codes stay the same.
+    command_palette,
+    toggle_pin,
+    open_notifications,
+    // Phase 3 (launch and context): appended so the older menu tag codes stay the same.
+    send_selection,
+    // Phase 4 (polish): appended so the older menu tag codes stay the same.
+    save_preset,
 };
 
 pub const MOD_SHIFT: u64 = 1 << 17;
@@ -175,6 +186,10 @@ const defaults = blk: {
         .{ .mods = MOD_CMD, .key = ".", .action = .stop_agent },
         .{ .mods = MOD_CMD, .key = "r", .action = .reload_agent },
         .{ .mods = MOD_CMD | MOD_ALT, .key = "a", .action = .stay_awake },
+        .{ .mods = MOD_CMD | MOD_SHIFT, .key = "u", .action = .jump_waiting },
+        .{ .mods = MOD_CMD, .key = "k", .action = .command_palette },
+        .{ .mods = MOD_CMD | MOD_SHIFT, .key = "\r", .action = .send_selection },
+        .{ .mods = MOD_CMD | MOD_ALT, .key = "p", .action = .toggle_pin },
         .{ .mods = MOD_CMD, .key = "o", .action = .open_folder },
         .{ .mods = MOD_CMD | MOD_ALT, .key = "e", .action = .focus_sidebar },
         .{ .mods = MOD_CMD, .key = "p", .action = .quick_open },
@@ -385,6 +400,13 @@ pub fn actionTitle(a: Action, buf: []u8) []const u8 {
         .stop_agent => "Stop Agent",
         .reload_agent => "Reload Tab",
         .stay_awake => "Stay Awake",
+        .jump_waiting => "Go to Waiting Agent",
+        .close_idle_agents => "Close Idle Agents",
+        .command_palette => "Command Palette",
+        .toggle_pin => "Pin or Unpin Tab",
+        .open_notifications => "Notifications",
+        .send_selection => "Send Selection to Agent",
+        .save_preset => "Save Workspace as Preset",
         .quick_open => "Go to File",
         .go_to_line => "Go to Line",
         .save => "Save",
@@ -538,6 +560,13 @@ pub fn parseAction(text: []const u8) ParseError!Action {
         .{ "stop_agent", .stop_agent },
         .{ "reload_agent", .reload_agent },
         .{ "stay_awake", .stay_awake },
+        .{ "jump_waiting", .jump_waiting },
+        .{ "close_idle_agents", .close_idle_agents },
+        .{ "command_palette", .command_palette },
+        .{ "toggle_pin", .toggle_pin },
+        .{ "open_notifications", .open_notifications },
+        .{ "send_selection", .send_selection },
+        .{ "save_preset", .save_preset },
         .{ "quick_open", .quick_open },
         .{ "go_to_line", .go_to_line },
         .{ "save", .save },
@@ -612,7 +641,9 @@ test lookup {
     try std.testing.expectEqual(Action.next_tab, lookup(MOD_CTRL, "\t").?);
     try std.testing.expect(lookup(MOD_CMD | MOD_SHIFT, "c") == null);
     try std.testing.expect(lookup(MOD_CTRL, "c") == null);
-    try std.testing.expect(lookup(MOD_CMD, "k") == null);
+    try std.testing.expectEqual(Action.command_palette, lookup(MOD_CMD, "k").?);
+    try std.testing.expectEqual(Action.send_selection, lookup(MOD_CMD | MOD_SHIFT, "\r").?);
+    try std.testing.expectEqual(Action.toggle_pin, lookup(MOD_CMD | MOD_ALT, "p").?);
     // A real keyboard reports the shifted symbol.
     try std.testing.expectEqual(Action.collapse_sidebar, lookup(MOD_CMD | MOD_SHIFT, "|").?);
     try std.testing.expectEqual(Action.next_tab, lookup(MOD_CMD | MOD_SHIFT, "}").?);

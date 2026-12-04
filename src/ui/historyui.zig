@@ -16,6 +16,7 @@ const hl = @import("history_layout.zig");
 const history = @import("../model/history.zig");
 const manager = @import("../agent/manager.zig");
 const control = @import("../agent/control.zig");
+const chatsearch = @import("../agent/chatsearch.zig");
 const fsutil = @import("../agent/fsutil.zig");
 const geometry = @import("geometry.zig");
 const runtime = @import("../ghostty/runtime.zig");
@@ -58,6 +59,8 @@ const Ui = struct {
     size: u.Size = .{ .w = 0, .h = 0 },
     note: [160]u8 = undefined,
     note_len: usize = 0,
+    /// What the running search inside chats was started for (query, filters and the chats it reads).
+    search_sig: u64 = 0,
 };
 
 var ui: ?*Ui = null;
@@ -85,6 +88,15 @@ pub fn toggle(w: *Win) void {
         return;
     }
     open(w, false);
+}
+
+/// Opens the panel on one agent's chats (the launch strip's "Pick from History"), for this folder.
+pub fn openFor(w: *Win, p: history.Provider) void {
+    if (!overlay.popoverOpen(w.ns)) open(w, false);
+    const s = ui orelse return;
+    s.provider = p;
+    s.scope_all = w.model.folder == null;
+    refresh(s);
 }
 
 pub fn openModal(w: *Win) void {
@@ -183,6 +195,7 @@ fn open(w: *Win, modal: bool) void {
     s.size = .{ .w = r.w, .h = r.h };
     ui = s;
     manager.on_history = onHistory;
+    chatsearch.on_done = onSearchDone;
     manager.refreshListing();
     recompute(s);
     widenIfEmpty(s);
@@ -212,6 +225,8 @@ fn closed(_: ?*anyopaque) void {
 
 fn freeUi(s: *Ui) void {
     if (ui == s) ui = null;
+    chatsearch.on_done = null;
+    chatsearch.clear();
     s.search.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
     if (s.rename) |r| r.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
     s.content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
@@ -244,7 +259,20 @@ fn onHistory() void {
     placeSearch(s);
 }
 
+fn onSearchDone() void {
+    const s = ui orelse return;
+    recompute(s);
+    s.content.msgSend(void, "setNeedsDisplay:", .{true});
+    resizePanel(s);
+    placeSearch(s);
+}
+
 // The list
+
+/// Whether the text of chats is searched too: the setting, and a query long enough to mean something.
+fn contentSearchOn(s: *const Ui) bool {
+    return runtime.settings.history_search_content and std.mem.trim(u8, s.query[0..s.qlen], " \t").len >= chatsearch.min_needle;
+}
 
 fn query(s: *const Ui, w: *Win) history.Query {
     return .{
@@ -256,8 +284,42 @@ fn query(s: *const Ui, w: *Win) history.Query {
         .date = s.date,
         .sort = s.sort,
         .extra_search = runtime.settings.history_search_extra,
+        .content_match = if (contentSearchOn(s)) chatsearch.matches else null,
         .now = fsutil.now(),
     };
+}
+
+/// Starts (or restarts) the search inside chats when the query or the set of chats it reads changed.
+fn syncSearch(s: *Ui, w: *Win) void {
+    var h = std.hash.Wyhash.init(0);
+    const needle = std.mem.trim(u8, s.query[0..s.qlen], " \t");
+    if (!contentSearchOn(s)) {
+        if (s.search_sig == 0) return;
+        s.search_sig = 0;
+        return chatsearch.request("", &.{});
+    }
+    var q = query(s, w);
+    q.text = "";
+    q.content_match = null;
+    q.sort = .updated;
+    const sums = manager.sessions();
+    const idx = history.filter(gpa, manager.storePtr(), sums, q) catch return;
+    defer gpa.free(idx);
+    var targets: [chatsearch.max_files]chatsearch.Target = undefined;
+    var n: usize = 0;
+    h.update(needle);
+    for (idx) |i| {
+        if (n >= targets.len) break;
+        const sm = sums[i];
+        if (sm.path.len == 0) continue;
+        targets[n] = .{ .provider = sm.provider, .id = sm.id, .path = sm.path, .updated = sm.updated };
+        h.update(sm.id);
+        n += 1;
+    }
+    const sig = h.final() | 1;
+    if (sig == s.search_sig) return;
+    s.search_sig = sig;
+    chatsearch.request(needle, targets[0..n]);
 }
 
 fn recompute(s: *Ui) void {
@@ -271,6 +333,7 @@ fn recompute(s: *Ui) void {
         s.lit = null;
     };
     s.scroll = std.math.clamp(s.scroll, 0, hl.maxScroll(s.visible.len, listGeom(s), hl.rowH(s.modal)));
+    syncSearch(s, w);
 }
 
 fn resizePanel(s: *Ui) void {
@@ -324,7 +387,7 @@ fn selectedSummary(s: *Ui) ?history.Summary {
 
 // Chips: the agent filter, starred, archived, and in the modal date, sort, folder
 
-const ChipKind = enum { agent, starred, archived, deleted, scope, date, sort, expand };
+const ChipKind = enum { agent, starred, archived, deleted, scope, date, sort, expand, scope_this, scope_all, prov_claude, prov_kiro, empty_claude, empty_kiro, empty_settings, empty_clear };
 const Chip = struct { kind: ChipKind, r: u.Rect, label: [48]u8, len: usize, on: bool };
 const max_chips = 10;
 
@@ -338,7 +401,7 @@ fn chipLabel(c: *Chip, txt: []const u8) void {
 fn wellChips(s: *Ui, out: *[max_chips]Chip) usize {
     const w = window.byUid(s.uid) orelse return 0;
     const arch = history.archivedCount(manager.storePtr(), manager.sessions(), query(s, w));
-    const panel_kinds = [_]ChipKind{ .agent, .starred, .archived, .scope, .expand };
+    const panel_kinds = [_]ChipKind{ .starred, .archived, .expand };
     const modal_kinds = [_]ChipKind{ .agent, .starred, .archived };
     const kinds: []const ChipKind = if (s.modal) &modal_kinds else &panel_kinds;
     var widths: [5]f64 = undefined;
@@ -385,7 +448,7 @@ fn chipName(s: *const Ui, c: *const Chip) []const u8 {
 fn axChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
     const s = uiOf(self) orelse return null;
     var cs: [max_chips]Chip = undefined;
-    const n = wellChips(s, &cs);
+    const n = chips(s, &cs);
     // The chips, then the rows on screen (titles only; Press on a row is not wired).
     var specs: [max_chips + 40]a11y.Spec = undefined;
     var ids: [max_chips][16]u8 = undefined;
@@ -412,7 +475,7 @@ fn axPress(rest: []const u8) void {
     const w = window.byUid(s.uid) orelse return;
     const i = std.fmt.parseInt(usize, rest, 10) catch return;
     var cs: [max_chips]Chip = undefined;
-    const n = wellChips(s, &cs);
+    const n = chips(s, &cs);
     if (i < n) chipClick(s, w, cs[i]);
 }
 
@@ -457,8 +520,41 @@ fn extraChips(s: *Ui, out: []Chip) usize {
 /// Every chip a click can hit: the well's buttons, then (modal) the extra filters.
 fn chips(s: *Ui, out: *[max_chips]Chip) usize {
     const n = wellChips(s, out);
-    if (!s.modal) return n;
+    if (!s.modal) return n + panelChips(s, out[n..]);
     return n + extraChips(s, out[n..]);
+}
+
+/// The panel's row under the well: this folder or all folders, then one agent. The first pair is a
+/// choice of one; Claude and Kiro each switch on and off.
+fn panelChips(s: *Ui, out: []Chip) usize {
+    const w = window.byUid(s.uid);
+    const kinds = [_]ChipKind{ .scope_this, .scope_all, .prov_claude, .prov_kiro };
+    const labels = [_][]const u8{ "This folder", "All", "Claude", "Kiro" };
+    const y = hl.pad() + hl.searchH() + hl.gap();
+    var x: f64 = hl.pad();
+    for (kinds, labels, 0..) |k, label, i| {
+        var c = Chip{ .kind = k, .r = undefined, .label = undefined, .len = 0, .on = switch (k) {
+            .scope_this => !s.scope_all,
+            .scope_all => s.scope_all,
+            .prov_claude => s.provider == .claude,
+            else => s.provider == .kiro,
+        } };
+        chipLabel(&c, label);
+        // "This folder" has nothing to show in a window without a folder.
+        if (k == .scope_this and w != null and w.?.model.folder == null) c.on = false;
+        const wd = textChipW(label, null);
+        if (i == 2) x += look.history.meta_gap;
+        c.r = .{ .x = x, .y = y, .w = wd, .h = hl.filterH() };
+        x += wd + look.space.sm;
+        out[i] = c;
+    }
+    return kinds.len;
+}
+
+/// A filter chip of the panel: teal wash and teal text while on, quiet secondary text off.
+fn drawFilterChip(c: Chip, p: theme.Palette) void {
+    if (c.on) draw.fillRound(c.r, look.radius.chip, p.accent, look.alpha.group_wash);
+    draw.textMid(c.label[0..c.len], c.r.x + look.space.sm, c.r.y + c.r.h / 2, c.r.w, z(look.font.label), if (c.on) p.accent else p.secondary, if (c.on) .medium else .regular);
 }
 
 /// Width of the reference design's `chip`: an optional symbol, `Space.xs`, the title, `Space.sm` left and right.
@@ -511,6 +607,70 @@ fn drawIconChip(s: *const Ui, c: Chip, p: theme.Palette) void {
     if (c.len > 0) draw.textMid(c.label[0..c.len], c.r.x + hl.icon_btn_pad + z(hl.icon_glyph) + look.space.xs, cy, c.r.w, z(look.font.label), ink, .regular);
 }
 
+/// Why the list is empty, from the state of the panel.
+fn emptyCause(s: *const Ui) history.EmptyCause {
+    const needle = std.mem.trim(u8, s.query[0..s.qlen], " \t");
+    const filtered = needle.len > 0 or s.provider != null or s.starred_only or s.date != .any;
+    const ready = (manager.enabled(.claude) and manager.installed(.claude)) or (manager.enabled(.kiro) and manager.installed(.kiro));
+    return history.emptyCause(manager.listingBusy(), s.view, filtered, ready);
+}
+
+/// The buttons of the empty state, centred in a row under the text.
+fn emptyChips(s: *const Ui, out: *[3]Chip) usize {
+    const cause = emptyCause(s);
+    const labels = [3][]const u8{ "", "Agents settings", "" };
+    var kinds: [3]ChipKind = undefined;
+    var txt: [3][]const u8 = undefined;
+    var n: usize = 0;
+    switch (cause) {
+        .nothing => {
+            const claude = manager.enabled(.claude) and manager.installed(.claude);
+            kinds[n] = if (claude) .empty_claude else .empty_kiro;
+            txt[n] = if (claude) "Start Claude" else "Start Kiro";
+            n += 1;
+            kinds[n] = .empty_settings;
+            txt[n] = labels[1];
+            n += 1;
+        },
+        .no_agent => {
+            kinds[n] = .empty_settings;
+            txt[n] = labels[1];
+            n += 1;
+        },
+        .filtered => {
+            kinds[n] = .empty_clear;
+            txt[n] = "Clear search and filters";
+            n += 1;
+        },
+        else => return 0,
+    }
+    const g = listGeom(s);
+    const h = z(22);
+    const gap = z(look.space.md);
+    var total: f64 = 0;
+    for (txt[0..n]) |t| total += textChipW(t, null) + z(look.space.md) * 2;
+    total += gap * @as(f64, @floatFromInt(n - 1));
+    var x = (listW(s) - total) / 2;
+    for (0..n) |i| {
+        const w = textChipW(txt[i], null) + z(look.space.md) * 2;
+        out[i] = .{ .kind = kinds[i], .r = .{ .x = x, .y = g.top + z(100), .w = w, .h = h }, .label = undefined, .len = 0, .on = false };
+        chipLabel(&out[i], txt[i]);
+        x += w + gap;
+    }
+    return n;
+}
+
+fn drawEmpty(s: *const Ui, g: hl.ListGeom, p: theme.Palette) void {
+    const cause = emptyCause(s);
+    const lw = listW(s);
+    draw.pawMark(lw / 2, g.top + z(18), z(24), p.tertiary, 0.7);
+    draw.textWrappedCentered(history.emptyTitle(cause), .{ .x = hl.pad(), .y = g.top + z(40), .w = lw - 2 * hl.pad(), .h = z(20) }, z(look.font.body), p.text, .medium);
+    draw.textWrappedCentered(history.emptyBody(cause), .{ .x = hl.pad() + z(8), .y = g.top + z(60), .w = lw - 2 * hl.pad() - z(16), .h = z(36) }, z(look.font.label), p.secondary, .regular);
+    var cs: [3]Chip = undefined;
+    const n = emptyChips(s, &cs);
+    for (cs[0..n], 0..) |c, i| draw.button(c.r, c.label[0..c.len], z(look.font.label), look.radius.chip, if (i == 0 and cause == .nothing) .primary else .normal, false, p);
+}
+
 fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const s = uiOf(self) orelse return;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
@@ -535,6 +695,10 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         var ex: [4]Chip = undefined;
         const ne = extraChips(s, &ex);
         for (ex[0..ne]) |c| drawTextChip(c.r, c.label[0..c.len], null, c.on, false, false, p);
+    } else {
+        var pc: [4]Chip = undefined;
+        const np = panelChips(s, &pc);
+        for (pc[0..np]) |c| drawFilterChip(c, p);
     }
     // Selection bar
     const g = listGeom(s);
@@ -546,11 +710,13 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const rh = hl.rowFillH();
     const pitch = hl.rowH(s.modal);
     if (s.visible.len == 0) {
-        const msg: []const u8 = if (manager.listingBusy()) "Loading…" else if (s.view == .archived) "No archived chats" else if (s.view == .deleted) "No deleted chats" else "No chats yet";
-        draw.textMid(msg, hl.pad(), g.top + 20, listW(s), z(look.font.label), p.tertiary, .regular);
+        drawEmpty(s, g, p);
     }
     var wb: [16]u8 = undefined;
     const age_w = ageBoxW();
+    const needle = std.mem.trim(u8, s.query[0..s.qlen], " \t");
+    var want: [16]chatsearch.Target = undefined;
+    var n_want: usize = 0;
     for (s.visible, 0..) |idx, i| {
         const y = hl.rowTop(i, g, s.scroll, pitch);
         if (y + rh < g.top or y > g.top + g.h) continue;
@@ -559,21 +725,39 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const selected = s.modal and s.sel.has(sm);
         if (lit or selected) draw.fillRound(rowFill(listW(s), y), look.radius.control, p.surface_hover, if (selected) 1 else 0.6);
         const cy = y + rh / 2;
+        const title_cy = hl.titleCy(y);
         var x: f64 = hl.rowContentX();
+        if (n_want < want.len and sm.path.len > 0) {
+            want[n_want] = .{ .provider = sm.provider, .id = sm.id, .path = sm.path, .updated = sm.updated };
+            n_want += 1;
+        }
         if (s.modal) {
             // the reference design `row`: `checkmark.square.fill` or `square` in `Chrome.body`, the text colour on, tertiary off.
             draw.symbolAt(if (selected) "checkmark.square.fill" else "square", x + hl.checkbox() / 2, cy, z(look.font.body), look.weight.regular, if (selected) p.text else p.tertiary, 1);
             x += hl.checkbox() + look.space.md;
         }
         const logo = z(look.history.logo);
-        draw.providerMark(sm.provider == .claude, x + logo / 2, cy, logo, p.text, if (sm.provider == .claude) @import("agentbar.zig").claude_color else @import("agentbar.zig").kiro_color);
+        draw.providerMark(sm.provider == .claude, x + logo / 2, cy, logo, p.text, if (sm.provider == .claude) @import("agentbar.zig").claudeColor() else @import("agentbar.zig").kiroColor());
         x += logo + look.history.logo_gap;
         const starred = store.isStarred(sm.provider, sm.id);
         const title_color = if (s.view != .live) p.secondary else p.text;
         const cols = rightCols(s, b.w, age_w);
         if (s.rename_row != null and s.rename_row.? == i) {
             // The field sits over the title (placeRename).
-        } else draw.textMid(history.displayTitle(store, sm), x, cy, @max(0, listW(s) - x - cols - look.space.md), z(look.font.body), title_color, .regular);
+        } else {
+            const title_hit = history.titleMatches(store, sm, needle);
+            const room = @max(0, listW(s) - x - cols - look.space.md);
+            drawHighlighted(history.displayTitle(store, sm), if (title_hit) needle else "", x, title_cy, room, z(look.font.body), title_color, p.accent, .regular);
+            // The second line: the matching words when the chat matched through its text, else folder, branch and count.
+            const meta_cy = hl.metaCy(y);
+            if (!title_hit and needle.len > 0 and contentSearchOn(s) and chatsearch.snippet(sm.provider, sm.id) != null) {
+                drawHighlighted(chatsearch.snippet(sm.provider, sm.id).?, needle, x, meta_cy, room, z(look.font.caption), p.tertiary, p.accent, .regular);
+            } else {
+                var mb: [200]u8 = undefined;
+                const meta = history.metaLine(&mb, sm.folder, sm.branch, chatsearch.countOf(sm.provider, sm.id), !(s.modal and hl.wide(b.w)));
+                draw.textMid(meta, x, meta_cy, room, z(look.font.caption), p.tertiary, .regular);
+            }
+        }
         var rx = listW(s) - hl.rowInset() - look.history.trailing;
         const age = history.ageText(&wb, fsutil.now(), sm.updated);
         const age_x = rx - draw.textWidth(age, z(look.font.label), .regular);
@@ -599,7 +783,25 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         }
     }
     draw.restoreState();
+    chatsearch.requestCounts(want[0..n_want]);
     if (s.modal and hl.wide(b.w)) drawDetail(s, b, sums, p);
+}
+
+/// `text` with the first match of `needle` in the accent colour and medium weight. No needle draws it plain.
+fn drawHighlighted(text: []const u8, needle: []const u8, x: f64, cy: f64, room: f64, size: f64, base: theme.Color, mark: theme.Color, face: draw.Face) void {
+    const at = if (needle.len > 0) std.ascii.findIgnoreCase(text, needle) else null;
+    const i = at orelse return draw.textMid(text, x, cy, room, size, base, face);
+    const parts = [3][]const u8{ text[0..i], text[i .. i + needle.len], text[i + needle.len ..] };
+    var cx = x;
+    for (parts, 0..) |part, k| {
+        if (part.len == 0) continue;
+        const f: draw.Face = if (k == 1) .medium else face;
+        const left = x + room - cx;
+        if (left <= 1) break;
+        const wd = draw.textWidth(part, size, f);
+        draw.textMid(part, cx, cy, @min(wd + 1, left), size, if (k == 1) mark else base, f);
+        cx += wd;
+    }
 }
 
 /// the reference design `selectionBar`: "Select all" at the left, the count after it, the actions at the right edge (Archive or
@@ -754,6 +956,11 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
         for (bs[0..nb]) |c| if (inRect(c.r, p)) return selectClick(s, w, @intFromEnum(c.kind));
         if (hl.wide(s.size.w)) if (detailClick(s, w, p)) return;
     }
+    if (s.visible.len == 0) {
+        var ec: [3]Chip = undefined;
+        const ne = emptyChips(s, &ec);
+        for (ec[0..ne]) |c| if (inRect(c.r, p)) return chipClick(s, w, c);
+    }
     const row = rowAtPoint(s, p) orelse return;
     const sums = manager.sessions();
     const sm = sums[s.visible[row]];
@@ -833,6 +1040,36 @@ fn chipClick(s: *Ui, w: *Win, c: Chip) void {
         .expand => {
             overlay.closePopover(w.ns);
             openModal(w);
+        },
+        .scope_this => {
+            if (w.model.folder == null) return;
+            s.scope_all = false;
+            refresh(s);
+        },
+        .scope_all => {
+            s.scope_all = true;
+            refresh(s);
+        },
+        .empty_claude, .empty_kiro => {
+            overlay.closePopover(w.ns);
+            manager.launch(w, if (c.kind == .empty_claude) .claude else .kiro);
+        },
+        .empty_settings => {
+            overlay.closePopover(w.ns);
+            @import("settings.zig").show(.agents);
+        },
+        .empty_clear => {
+            s.provider = null;
+            s.starred_only = false;
+            s.date = .any;
+            s.qlen = 0;
+            s.search.msgSend(void, "setStringValue:", .{u.str("").value});
+            refresh(s);
+        },
+        .prov_claude, .prov_kiro => {
+            const p: history.Provider = if (c.kind == .prov_claude) .claude else .kiro;
+            s.provider = if (s.provider == p) null else p;
+            refresh(s);
         },
         .agent => {
             const items = [_]overlay.Item{
@@ -926,7 +1163,7 @@ fn beginRename(s: *Ui, row: usize) void {
     const g = listGeom(s);
     const y = hl.rowTop(row, g, s.scroll, hl.rowH(s.modal));
     const x: f64 = hl.titleX(s.modal) - 3;
-    const f = makeField(.{ .x = x, .y = y + 4, .w = listW(s) - x - 90, .h = hl.rowFillH() - 8 }, "Name", history.displayTitle(manager.storePtr(), sm));
+    const f = makeField(.{ .x = x, .y = y + look.history.row_pad_v - 2, .w = listW(s) - x - 90, .h = hl.titleLineH() + 4 }, "Name", history.displayTitle(manager.storePtr(), sm));
     f.msgSend(void, "setDrawsBackground:", .{true});
     f.msgSend(void, "setBackgroundColor:", .{draw.col(pal().background, 1).value});
     s.content.msgSend(void, "addSubview:", .{f.value});

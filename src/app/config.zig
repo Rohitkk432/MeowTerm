@@ -15,6 +15,8 @@ pub const WindowBinding = enum { folder, plain };
 pub const AgentLaunch = enum { buttons, menu };
 pub const AgentRestore = enum { ask, resume_, off };
 pub const HistoryScope = enum { folder, all };
+/// When a split pane shows a caption strip: never, only in a tab with two or more panes, or always.
+pub const PaneCaptions = enum { off, splits, always };
 pub const HistorySort = enum { updated, created, title, starred };
 
 /// The Dock and About icon. `id()` is the config value and the file name under `Resources/icons/`.
@@ -61,6 +63,11 @@ pub const Config = struct {
     tab_title: TabTitle = .terminal,
     /// the reference design marks a tab with the `terminal` symbol; numbers are an option.
     tab_numbering: bool = false,
+    /// A terminal row shows its folder's git branch and a dot for uncommitted changes (agent/gitwatch.zig).
+    tab_git: bool = true,
+    pane_captions: PaneCaptions = .splits,
+    /// Also the number of the branch's pull request, read with `gh` (needs its sign-in and a network).
+    tab_git_pr: bool = false,
     /// The icons-only sidebar.
     sidebar_collapsed: bool = false,
     new_tab_position: NewTabPosition = .after_current,
@@ -68,6 +75,8 @@ pub const Config = struct {
     close_confirm: CloseConfirm = .ghostty,
     /// A name from /System/Library/Sounds, or null for `none`. The reference design keeps one pair per event:
     /// "A command finishes" and "A terminal sends a notification" (the bell included).
+    /// Keep the last 50 events (a finished agent, an agent that needs you, a terminal notification) for the bell in the title row.
+    notify_history: bool = true,
     notify_finished_sound: ?[]const u8 = null,
     notify_finished_bounce: bool = false,
     notify_alert_sound: ?[]const u8 = null,
@@ -123,6 +132,10 @@ pub const Config = struct {
     agent_bar: bool = true,
     agent_bar_meters: bool = true,
     agent_sidebar_detail: bool = true,
+    /// Agent rows at the height of a plain row: name and one mark, no second line.
+    agent_row_compact: bool = false,
+    /// `off`, or the idle time after which an agent's row is dimmed: `1h`, `2h`, `4h` or `8h`.
+    agent_idle_dim: []const u8 = "off",
     agent_kiro_checkpoint: bool = false,
     agent_kiro_checkpoint_prompt: []const u8 = "",
     /// `off`, `agents`, `always`, `1h` or `4h`.
@@ -131,6 +144,8 @@ pub const Config = struct {
     history_scope: HistoryScope = .folder,
     history_sort: HistorySort = .updated,
     history_search_extra: bool = true,
+    /// Search the words of chats too, not only titles (agent/chatsearch.zig).
+    history_search_content: bool = true,
     binds: []const keys.Bind = &.{},
     diags: []const Diag = &.{},
 
@@ -310,6 +325,20 @@ fn applyAgentKey(cfg: *Config, a: std.mem.Allocator, key: []const u8, value: []c
         cfg.agent_bar_meters = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "agent-sidebar-detail")) {
         cfg.agent_sidebar_detail = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "tab-git")) {
+        cfg.tab_git = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "tab-git-pr")) {
+        cfg.tab_git_pr = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "notify-history")) {
+        cfg.notify_history = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-row-compact")) {
+        cfg.agent_row_compact = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-idle-dim")) {
+        const ok = for ([_][]const u8{ "off", "1h", "2h", "4h", "8h" }) |m| {
+            if (eql(u8, value, m)) break true;
+        } else false;
+        if (!ok) return "expected off, 1h, 2h, 4h or 8h";
+        cfg.agent_idle_dim = a.dupe(u8, value) catch return "out of memory";
     } else if (eql(u8, key, "agent-kiro-checkpoint")) {
         cfg.agent_kiro_checkpoint = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "agent-kiro-checkpoint-prompt")) {
@@ -322,10 +351,14 @@ fn applyAgentKey(cfg: *Config, a: std.mem.Allocator, key: []const u8, value: []c
         cfg.agent_stay_awake = a.dupe(u8, value) catch return "out of memory";
     } else if (eql(u8, key, "history-rename-in-cli")) {
         cfg.history_rename_in_cli = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "pane-captions")) {
+        cfg.pane_captions = std.meta.stringToEnum(PaneCaptions, value) orelse return "expected off, splits or always";
     } else if (eql(u8, key, "history-scope")) {
         cfg.history_scope = std.meta.stringToEnum(HistoryScope, value) orelse return "expected folder or all";
     } else if (eql(u8, key, "history-sort")) {
         cfg.history_sort = std.meta.stringToEnum(HistorySort, value) orelse return "expected updated, created, title or starred";
+    } else if (eql(u8, key, "history-search-content")) {
+        cfg.history_search_content = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "history-search-extra")) {
         cfg.history_search_extra = parseBool(value) orelse return "expected true or false";
     } else return "unknown key";
@@ -486,7 +519,10 @@ test "agent and history keys: defaults, values, and refusal of words that would 
     defer d.deinit();
     try std.testing.expectEqual(AgentLaunch.buttons, d.agent_launch);
     try std.testing.expect(d.agent_enabled_claude and d.agent_enabled_kiro and d.agent_bar and d.agent_bar_meters and d.agent_sidebar_detail);
-    try std.testing.expect(!d.agent_kiro_checkpoint and !d.history_rename_in_cli and d.history_search_extra);
+    try std.testing.expect(!d.agent_row_compact);
+    try std.testing.expect(d.notify_history);
+    try std.testing.expectEqualStrings("off", d.agent_idle_dim);
+    try std.testing.expect(!d.agent_kiro_checkpoint and !d.history_rename_in_cli and d.history_search_extra and d.history_search_content);
     try std.testing.expectEqualStrings("auto", d.agent_claude_mode);
     try std.testing.expectEqualStrings("opus", d.agent_claude_model);
     try std.testing.expectEqualStrings("high", d.agent_claude_effort);
@@ -494,6 +530,7 @@ test "agent and history keys: defaults, values, and refusal of words that would 
     try std.testing.expect(!d.agent_kiro_trust_all and !d.agent_kiro_trust_workspace);
     try std.testing.expectEqualStrings("off", d.agent_stay_awake);
     try std.testing.expectEqual(HistoryScope.folder, d.history_scope);
+    try std.testing.expectEqual(PaneCaptions.splits, d.pane_captions);
     var c = try parse(gpa,
         \\agent-launch = menu
         \\agent-claude-mode = plan
@@ -503,6 +540,7 @@ test "agent and history keys: defaults, values, and refusal of words that would 
         \\agent-stay-awake = 4h
         \\history-sort = starred
         \\history-scope = all
+        \\pane-captions = always
         \\agent-claude-model = bad; rm -rf
         \\agent-kiro-mode = plan
         \\agent-stay-awake = 2h
@@ -518,6 +556,7 @@ test "agent and history keys: defaults, values, and refusal of words that would 
     try std.testing.expectEqualStrings("4h", c.agent_stay_awake);
     try std.testing.expectEqual(HistorySort.starred, c.history_sort);
     try std.testing.expectEqual(HistoryScope.all, c.history_scope);
+    try std.testing.expectEqual(PaneCaptions.always, c.pane_captions);
     try std.testing.expectEqual(@as(usize, 4), c.diags.len);
 }
 

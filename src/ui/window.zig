@@ -35,6 +35,7 @@ const boardlayout = @import("../model/boardlayout.zig");
 const tabstrip = @import("tabstrip.zig");
 const recents = @import("../model/recents.zig");
 const paths = @import("../app/paths.zig");
+const panecap = @import("../model/panecap.zig");
 const gpa = std.heap.c_allocator;
 
 pub const min_sidebar = look.sidebar.min_width;
@@ -53,6 +54,8 @@ pub const Win = struct {
     side: objc.Object,
     /// The right side of the split: the tab container above, the bottom panel below (R3).
     column: objc.Object = undefined,
+    /// E1: the two cards cast their shadows from layers of their own, below them (a masked card layer cannot cast one).
+    shadow_layers: [2]?objc.Object = .{ null, null },
     container: objc.Object,
     panel_view: objc.Object = undefined,
     /// How far the terminal panel's shell list is scrolled.
@@ -80,6 +83,9 @@ pub const Win = struct {
     /// Draggable split dividers: a pool of overlay views, the first `div_used` placed for the active tab.
     dividers: std.ArrayList(*DivState) = .empty,
     div_used: usize = 0,
+    /// Pane captions: a pool of views like the dividers, the first `cap_used` placed for the active tab.
+    captions: std.ArrayList(*CapState) = .empty,
+    cap_used: usize = 0,
     /// R5: the file panes' views, by pane id, .
     files: std.AutoHashMapUnmanaged(ws.Id, *fileview.FileView) = .empty,
     /// Files shown in this window, newest first (Go to File lists them while nothing is typed).
@@ -116,6 +122,18 @@ pub const DivState = struct {
     room_delta: f64 = 0,
 };
 
+/// One caption strip above a pane of a split.
+pub const CapState = struct {
+    win: *Win,
+    view: objc.Object,
+    pane: ws.Id = 0,
+    text: [200]u8 = undefined,
+    len: usize = 0,
+    active: bool = false,
+    /// The agent in the pane: its logo is drawn before the text.
+    agent: ?agents.Provider = null,
+};
+
 pub var wins: std.ArrayList(*Win) = .empty;
 var next_uid: u64 = 1;
 pub var palette: theme.Palette = undefined;
@@ -124,6 +142,7 @@ pub var quitting = false;
 var delegate_class: ?objc.Class = null;
 var container_class: ?objc.Class = null;
 var divider_class: ?objc.Class = null;
+var caption_class: ?objc.Class = null;
 var split_class: ?objc.Class = null;
 
 pub fn winOf(s: *Surface) ?*Win {
@@ -286,6 +305,12 @@ fn layoutTab(w: *Win, t: *ws.Tab, _: void) void {
         placed.append(gpa, .{ .pane = zp, .rect = area }) catch return;
     };
     const tile_h = if (board) look.z(look.board.tile_header) else 0;
+    var shown_panes: usize = 0;
+    for (placed.items) |p| {
+        const pane = t.panes.find(p.pane) orelse continue;
+        if (pane.kind != .slot) shown_panes += 1;
+    }
+    const cap_h = if (!board and panecap.wanted(runtime.settings.pane_captions, shown_panes, b.h, look.z(look.split.caption_min_tab_h))) look.z(look.split.caption_h) else 0;
     for (placed.items) |p| {
         const pane = t.panes.find(p.pane) orelse continue;
         if (pane.kind == .slot) continue;
@@ -294,7 +319,8 @@ fn layoutTab(w: *Win, t: *ws.Tab, _: void) void {
             hidePane(w, p.pane);
             continue;
         }
-        const top = if (board) tile_h else 0;
+        const top = if (board) tile_h else cap_h;
+        if (cap_h > 0) placeCaption(w, t, p.pane, p.rect, b.h, cap_h);
         const h = @max(p.rect.h - top, 1);
         const want = u.Rect{ .x = p.rect.x, .y = b.h - (p.rect.y + top) - h, .w = p.rect.w, .h = h };
         switch (pane.kind) {
@@ -330,8 +356,104 @@ fn layoutTab(w: *Win, t: *ws.Tab, _: void) void {
 
 pub fn layout(w: *Win) void {
     w.div_used = 0;
+    w.cap_used = 0;
     eachTab(w, layoutTab, {});
     for (w.dividers.items[@min(w.div_used, w.dividers.items.len)..]) |d| d.view.msgSend(void, "setHidden:", .{true});
+    for (w.captions.items[@min(w.cap_used, w.captions.items.len)..]) |cp| cp.view.msgSend(void, "setHidden:", .{true});
+}
+
+
+// Pane captions. A strip `look.split.caption_h` tall above each pane of a split: the folder, the agent or the
+// running command. A click on it focuses the pane. The pool grows as tabs need it and hides what a layout leaves unused.
+
+fn capFlipped(_: u.Id, _: u.Sel) callconv(.c) bool {
+    return true;
+}
+
+fn capState(self: u.Id) ?*CapState {
+    const p = u.obj(self).getInstanceVariable("mt_win").value;
+    if (p == null) return null;
+    const st: *CapState = @ptrCast(@alignCast(p));
+    return if (st.win.dead) null else st;
+}
+
+/// Fills `c` for `pane`; true when anything it shows changed.
+fn fillCaption(w: *Win, t: *ws.Tab, pane_id: ws.Id, cs: *CapState) bool {
+    const pane = t.panes.find(pane_id) orelse return false;
+    var name: []const u8 = "";
+    var agent: ?agents.Provider = null;
+    var title: []const u8 = "";
+    switch (pane.kind) {
+        .file => name = if (pane.path) |p| std.fs.path.basename(p) else "",
+        else => {
+            name = if (pane.cwd) |d| std.fs.path.basename(d) else "";
+            title = pane.title orelse "";
+            agent = agents.providerOfPane(w, pane_id);
+        },
+    }
+    var tb: [200]u8 = undefined;
+    const text = if (pane.kind == .file) name else panecap.text(&tb, name, title, if (agent) |a| (if (a == .claude) "Claude" else "Kiro") else null);
+    const active = pane_id == t.active_pane;
+    const same = cs.pane == pane_id and cs.active == active and cs.agent == agent and std.mem.eql(u8, cs.text[0..cs.len], text);
+    if (same) return false;
+    cs.pane = pane_id;
+    cs.active = active;
+    cs.agent = agent;
+    cs.len = @min(text.len, cs.text.len);
+    @memcpy(cs.text[0..cs.len], text[0..cs.len]);
+    return true;
+}
+
+fn placeCaption(w: *Win, t: *ws.Tab, pane_id: ws.Id, rect: panes.Rect, h: f64, cap_h: f64) void {
+    if (w.cap_used == w.captions.items.len) {
+        const cls = caption_class orelse return;
+        const view = cls.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = 1, .h = 1 }});
+        const st = gpa.create(CapState) catch return;
+        st.* = .{ .win = w, .view = view };
+        view.setInstanceVariable("mt_win", objc.Object.fromId(@as(u.Id, @ptrCast(st))));
+        w.container.msgSend(void, "addSubview:", .{view.value});
+        w.captions.append(gpa, st) catch return;
+    }
+    const st = w.captions.items[w.cap_used];
+    w.cap_used += 1;
+    const frame = u.Rect{ .x = rect.x, .y = h - rect.y - cap_h, .w = rect.w, .h = cap_h };
+    const have = st.view.getProperty(u.Rect, "frame");
+    if (have.x != frame.x or have.y != frame.y or have.w != frame.w or have.h != frame.h) st.view.msgSend(void, "setFrame:", .{frame});
+    if (fillCaption(w, t, pane_id, st)) st.view.msgSend(void, "setNeedsDisplay:", .{true});
+    st.view.msgSend(void, "setHidden:", .{false});
+}
+
+/// The title, folder or active pane of a placed caption changed: redraw it.
+fn refreshCaptions(w: *Win) void {
+    const t = w.model.tab(w.model.active) orelse return;
+    for (w.captions.items[0..@min(w.cap_used, w.captions.items.len)]) |cp| {
+        if (fillCaption(w, t, cp.pane, cp)) cp.view.msgSend(void, "setNeedsDisplay:", .{true});
+    }
+}
+
+fn capDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
+    const st = capState(self) orelse return;
+    const b = u.obj(self).getProperty(u.Rect, "bounds");
+    draw.fillRect(b, palette.surface, 1);
+    draw.fillRect(.{ .x = 0, .y = b.h - look.stroke.hairline, .w = b.w, .h = look.stroke.hairline }, palette.text, look.alpha.border);
+    var x = look.z(look.space.lg);
+    const cy = b.h / 2;
+    if (st.agent) |a| {
+        const d = look.z(look.font.caption);
+        draw.providerMark(a == .claude, x + d / 2, cy, d, palette.tertiary, palette.tertiary);
+        x += d + look.z(look.space.sm);
+    }
+    draw.textMid(st.text[0..st.len], x, cy, @max(0, b.w - x - look.z(look.space.lg)), look.z(look.font.caption), palette.tertiary, .regular);
+    if (st.active) {
+        const uh = look.split.caption_underline;
+        draw.fillRect(.{ .x = 0, .y = b.h - uh, .w = b.w, .h = uh }, palette.accent, 1);
+    }
+}
+
+fn capMouseDown(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    const st = capState(self) orelse return;
+    if (st.win.surfaces.get(st.pane)) |s| return focus.surface(s.view);
+    if (st.win.files.get(st.pane)) |fv| fileview.focus(fv);
 }
 
 // Divider overlays. A divider is 1 pt wide in the layout; the overlay is 7 pt so it can be grabbed.
@@ -620,11 +742,13 @@ pub fn dividerRatio(w: *Win, i: usize) ?f32 {
 
 /// Colours, window appearance and sidebar follow the palette after a config reload.
 pub fn refreshTheme() void {
+    look.setLight(palette.is_light);
     // The light or dark look that matches the theme's background, so menus and controls agree.
     const ap = u.cls("NSAppearance").msgSend(objc.Object, "appearanceNamed:", .{u.str(if (palette.is_light) "NSAppearanceNameAqua" else "NSAppearanceNameDarkAqua").value});
     for (wins.items) |w| {
         w.ns.msgSend(void, "setAppearance:", .{ap.value});
-        w.ns.msgSend(void, "setBackgroundColor:", .{draw.col(palette.background, 1).value});
+        w.ns.msgSend(void, "setBackgroundColor:", .{draw.col(palette.backdrop, 1).value});
+        styleCards(w);
         titlerow.redraw(w);
         w.split.msgSend(void, "setNeedsDisplay:", .{true});
         sidebar.redraw(w);
@@ -643,7 +767,47 @@ pub fn layoutRoot(w: *Win) void {
     const th = geometry.titleRowH();
     const r = w.reveal;
     w.title_view.msgSend(void, "setFrame:", .{u.Rect{ .x = 0, .y = b.h - th - r, .w = b.w, .h = th }});
-    w.split.msgSend(void, "setFrame:", .{u.Rect{ .x = 0, .y = 0, .w = b.w, .h = @max(0, b.h - th - r) }});
+    // Tuxedo: the panels float on the backdrop, one inset from the window's left, right and bottom edges.
+    const inset = look.z(look.space.panel_inset);
+    w.split.msgSend(void, "setFrame:", .{u.Rect{ .x = inset, .y = inset, .w = @max(0, b.w - 2 * inset), .h = @max(0, b.h - th - r - inset) }});
+    styleCards(w);
+}
+
+/// The sidebar and the terminal column are rounded cards with a hairline edge (radius.panel, 14 at 100 percent).
+fn styleCards(w: *Win) void {
+    const edge = draw.col(palette.text, look.alpha.border).getProperty(?*anyopaque, "CGColor");
+    for ([_]objc.Object{ w.side, w.column }) |v| {
+        v.msgSend(void, "setWantsLayer:", .{true});
+        const l = v.getProperty(objc.Object, "layer");
+        l.msgSend(void, "setCornerRadius:", .{look.z(look.radius.panel)});
+        l.msgSend(void, "setMasksToBounds:", .{true});
+        l.msgSend(void, "setBorderWidth:", .{look.stroke.hairline});
+        l.msgSend(void, "setBorderColor:", .{edge});
+    }
+    placeShadows(w);
+}
+
+/// E1 (the roadmap's elevation table): 0 10 24 black 38 percent (14 on light), under each card. The layer is a plain rounded
+/// rectangle behind the card; the card hides all of it but its shadow.
+pub fn placeShadows(w: *Win) void {
+    w.split.msgSend(void, "setWantsLayer:", .{true});
+    const host = w.split.getProperty(objc.Object, "layer");
+    for ([_]objc.Object{ w.side, w.column }, 0..) |v, i| {
+        const sh = w.shadow_layers[i] orelse blk: {
+            const l = u.cls("CALayer").msgSend(objc.Object, "layer", .{});
+            host.msgSend(void, "insertSublayer:atIndex:", .{ l.value, @as(u32, 0) });
+            w.shadow_layers[i] = l;
+            break :blk l;
+        };
+        const f = v.getProperty(u.Rect, "frame");
+        sh.msgSend(void, "setFrame:", .{f});
+        sh.msgSend(void, "setCornerRadius:", .{look.z(look.radius.panel)});
+        sh.msgSend(void, "setBackgroundColor:", .{draw.col(palette.background, 1).getProperty(?*anyopaque, "CGColor")});
+        sh.msgSend(void, "setShadowOpacity:", .{@as(f32, @floatCast(if (palette.is_light) look.shadow.e1_light else look.shadow.e1_dark))});
+        sh.msgSend(void, "setShadowRadius:", .{look.z(look.shadow.e1_radius)});
+        sh.msgSend(void, "setShadowOffset:", .{u.Size{ .w = 0, .h = -look.z(look.shadow.e1_dy) }});
+        sh.msgSend(void, "setShadowColor:", .{u.nsColor(0, 0, 0, 1).getProperty(?*anyopaque, "CGColor")});
+    }
 }
 
 /// After a zoom change: every window lays out again at the new scale.
@@ -710,6 +874,7 @@ pub fn chrome(w: *Win) void {
     boardui.redraw(w);
     panel.redraw(w);
     bridge.track(w);
+    refreshCaptions(w);
 }
 
 /// Keyboard focus to the active terminal (`focus_pane`).
@@ -725,7 +890,8 @@ pub fn changed(w: *Win) void {
     sync(w);
     panel.layoutColumn(w);
     w.rows.clearRetainingCapacity();
-    w.model.rows(&w.rows) catch {};
+    // While a type-to-find query is typed the sidebar lists only the matching tabs.
+    w.model.rowsMatching(&w.rows, w.side_state.findText()) catch {};
     sidebar.reload(w);
     updateTitle(w);
     tabstrip.reveal(w);
@@ -784,6 +950,7 @@ pub fn paneFocused(s: *Surface) void {
     if (t.active_pane != s.pane) {
         w.model.setActivePane(s.tab, s.pane);
         boardui.redraw(w);
+        refreshCaptions(w);
     }
 }
 
@@ -826,6 +993,7 @@ fn constrainMax(self: u.Id, _: u.Sel, _: u.Id, proposed: f64, _: i64) callconv(.
 
 fn didResizeSubviews(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     const w = winFrom(self) orelse return;
+    placeShadows(w);
     if (w.adjusting or w.collapsed or !w.sidebar_visible) return;
     const width = w.side.getProperty(u.Rect, "frame").w;
     if (width >= min_sidebar and width != w.sidebar_width) {
@@ -838,12 +1006,13 @@ fn containerResize(self: u.Id, _: u.Sel, _: u.Size) callconv(.c) void {
     if (winFrom(self)) |w| panel.layoutColumn(w);
 }
 
+/// The gap between the sidebar card and the terminal card: the panel inset, in the backdrop colour.
 fn splitThickness(_: u.Id, _: u.Sel) callconv(.c) f64 {
-    return look.sidebar.divider;
+    return look.z(look.space.panel_inset);
 }
 
 fn splitDividerColor(_: u.Id, _: u.Sel) callconv(.c) u.Id {
-    return draw.col(palette.text, look.alpha.border).value;
+    return draw.col(palette.backdrop, 1).value;
 }
 
 fn windowDidBecomeKey(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
@@ -1003,6 +1172,11 @@ fn windowWillClose(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
         gpa.destroy(d);
     }
     w.dividers.deinit(gpa);
+    for (w.captions.items) |cp| {
+        cp.view.setInstanceVariable("mt_win", objc.Object.fromId(@as(u.Id, null)));
+        gpa.destroy(cp);
+    }
+    w.captions.deinit(gpa);
     // Closing the last window by hand keeps its tabs in the session, like a quit does. A window
     // closed because its last shell exited, or one of several windows, leaves the session.
     if (w.empty_close or (!quitting and wins.items.len > 0)) save();
@@ -1040,6 +1214,12 @@ fn defineClasses() void {
     }, null);
     container_class = u.defineClass("NSView", "MTContainer", "mt_win", .{
         .{ "resizeSubviewsWithOldSize:", containerResize },
+    }, null);
+    caption_class = u.defineClass("NSView", "MTPaneCaption", "mt_win", .{
+        .{ "isFlipped", capFlipped },
+        .{ "drawRect:", capDraw },
+        .{ "mouseDown:", capMouseDown },
+        .{ "acceptsFirstMouse:", divAcceptsFirstMouse },
     }, null);
     divider_class = u.defineClass("NSView", "MTDivider", "mt_win", .{
         .{ "drawRect:", divDraw },
@@ -1100,7 +1280,7 @@ pub fn openIn(restored: ?persist.Restored, folder: ?[]const u8) !*Win {
     ns.msgSend(void, "setTitle:", .{u.str("MeowTerm").value});
     ns.msgSend(void, "setTitlebarAppearsTransparent:", .{true});
     ns.msgSend(void, "setTitleVisibility:", .{@as(i64, 1)}); // hidden
-    ns.msgSend(void, "setBackgroundColor:", .{draw.col(palette.background, 1).value});
+    ns.msgSend(void, "setBackgroundColor:", .{draw.col(palette.backdrop, 1).value});
     ns.msgSend(void, "setReleasedWhenClosed:", .{false});
     ns.msgSend(void, "setMinSize:", .{u.Size{ .w = look.window.min_w, .h = look.window.min_h }});
 

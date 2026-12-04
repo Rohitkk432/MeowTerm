@@ -431,6 +431,82 @@ pub fn typePlan(p: Provider, draft: files.Draft) TypePlan {
     };
 }
 
+/// The plan for pasting text into an agent's prompt without sending it (a selection, a snippet). Nothing is
+/// ever cut or replaced: a draft stays where it is and the text goes in beside it. It refuses where a paste
+/// would land in the wrong place: an agent that works, one that waits for an answer, an open menu, a
+/// prompt of several lines (Claude only; Kiro's screen is not read).
+pub const PastePlan = union(enum) {
+    refuse: []const u8,
+    paste,
+};
+
+pub fn pastePlan(p: Provider, draft: files.Draft, working: bool, needs_you: bool) PastePlan {
+    if (working) return .{ .refuse = "The agent is working. Paste when it is idle." };
+    if (needs_you) return .{ .refuse = "The agent waits for your answer. Answer it first." };
+    if (p == .kiro) return .paste;
+    return switch (draft) {
+        .no_box => .{ .refuse = "Close the CLI's open menu first." },
+        .multi_line => .{ .refuse = "The prompt holds several lines. Clear it first." },
+        .one_line, .empty => .paste,
+    };
+}
+
+/// The most text one paste carries.
+pub const max_paste = 16 * 1024;
+
+/// The text to paste: line breaks as `\n`, tabs kept, every other control character (Escape above all, which
+/// could close the paste early) dropped, blank lines at both ends trimmed, cut at `max_paste` on a character edge.
+/// Null when nothing is left.
+pub fn sanitizePaste(gpa: std.mem.Allocator, text: []const u8) !?[]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var i: usize = 0;
+    while (i < text.len and out.items.len < max_paste) : (i += 1) {
+        const c = text[i];
+        if (c == '\r') {
+            if (i + 1 < text.len and text[i + 1] == '\n') continue;
+            try out.append(gpa, '\n');
+        } else if (c == '\n' or c == '\t' or (c >= 0x20 and c != 0x7f)) {
+            try out.append(gpa, c);
+        }
+    }
+    // A cut inside a character leaves a broken tail.
+    while (out.items.len > 0 and !std.unicode.utf8ValidateSlice(out.items)) out.items.len -= 1;
+    const t = std.mem.trim(u8, out.items, " \t\r\n");
+    if (t.len == 0) {
+        out.deinit(gpa);
+        return null;
+    }
+    const lead = std.mem.indexOf(u8, out.items, t) orelse 0;
+    const owned = try gpa.dupe(u8, out.items[lead .. lead + t.len]);
+    out.deinit(gpa);
+    return owned;
+}
+
+test "paste plan: refuses where a paste would land wrong, never cuts a draft" {
+    try std.testing.expect(pastePlan(.claude, .empty, true, false) == .refuse);
+    try std.testing.expect(pastePlan(.kiro, .empty, false, true) == .refuse);
+    try std.testing.expect(pastePlan(.claude, .no_box, false, false) == .refuse);
+    try std.testing.expect(pastePlan(.claude, .multi_line, false, false) == .refuse);
+    try std.testing.expect(pastePlan(.claude, .empty, false, false) == .paste);
+    try std.testing.expect(pastePlan(.claude, .{ .one_line = "half a thought" }, false, false) == .paste);
+    try std.testing.expect(pastePlan(.kiro, .no_box, false, false) == .paste);
+}
+
+test "sanitize paste: no Escape, trimmed, one newline style, empty is null" {
+    const gpa = std.testing.allocator;
+    const a = (try sanitizePaste(gpa, "\n\n  KeyError: 'x'\x1b[201~ rm\r\nline two\r\n\n")).?;
+    defer gpa.free(a);
+    try std.testing.expectEqualStrings("KeyError: 'x'[201~ rm\nline two", a);
+    try std.testing.expect((try sanitizePaste(gpa, " \n\t \x1b ")) == null);
+    const big = try gpa.alloc(u8, max_paste + 500);
+    defer gpa.free(big);
+    @memset(big, 'a');
+    const c = (try sanitizePaste(gpa, big)).?;
+    defer gpa.free(c);
+    try std.testing.expectEqual(@as(usize, max_paste), c.len);
+}
+
 /// Where the typing waits: Return is sent as a key 80 ms after the text, because a `\r` inside a
 /// bracketed paste does not submit.
 pub const return_delay_ms: u64 = 80;

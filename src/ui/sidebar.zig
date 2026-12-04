@@ -13,16 +13,22 @@ const runtime = @import("../ghostty/runtime.zig");
 const look = @import("look.zig");
 const Win = window.Win;
 const commands = @import("commands.zig");
+const keys = @import("keys.zig");
 const focus = @import("focus.zig");
 const overlay = @import("overlay.zig");
 const agents = @import("../agent/manager.zig");
+const gitwatch = @import("../agent/gitwatch.zig");
+const gitstatus = @import("../model/gitstatus.zig");
 const agentbar = @import("agentbar.zig");
 const rowanim = @import("rowanim.zig");
+const state_mod = @import("../agent/state.zig");
 const a11y = @import("a11y.zig");
 const a11y_text = @import("a11y_text.zig");
 const subagents = @import("../agent/subagents.zig");
 const groupimage = @import("groupimage.zig");
 const groupicon = @import("../model/groupicon.zig");
+const tabtip = @import("../model/tabtip.zig");
+const fsutil = @import("../agent/fsutil.zig");
 const textfile = @import("../model/textfile.zig");
 const grouppop = @import("grouppop.zig");
 const gpa = std.heap.c_allocator;
@@ -55,12 +61,19 @@ pub const State = struct {
     attach_n: usize = 0,
     /// The sidebar has the keyboard (`focus_sidebar`): Up and Down change tab, Return or Escape leave.
     kbd: bool = false,
+    /// Type to find: the query typed while the sidebar has the keyboard. Empty means no filter.
+    find: [64]u8 = undefined,
+    find_len: usize = 0,
     /// Row glides and fades.
     anim: rowanim.Tracker = .{},
     anim_ticking: bool = false,
     /// A working agent row drew its sliding underline in the last frame: the next frame is due.
     pulse_wanted: bool = false,
     pulse_ticking: bool = false,
+
+    pub fn findText(self: *const State) []const u8 {
+        return self.find[0..self.find_len];
+    }
 };
 
 fn pulseTick(ctx: ?*anyopaque) callconv(.c) void {
@@ -90,18 +103,18 @@ fn rowKey(r: ws.Row) u64 {
 fn trackRows(w: *Win) void {
     const st = &w.side_state;
     const rows = w.rows.items;
-    var keys: [512]u64 = undefined;
+    var row_keys: [512]u64 = undefined;
     var tops: [512]f64 = undefined;
-    const n = @min(rows.len, keys.len);
+    const n = @min(rows.len, row_keys.len);
     var y = geometry.rowTop(rows, 0, 0);
     for (rows[0..n], 0..) |r, i| {
-        keys[i] = rowKey(r);
+        row_keys[i] = rowKey(r);
         tops[i] = y;
         y += geometry.pitch(rows, i);
     }
     const animate = !overlay.reduceMotion() and !st.dragging;
     const now = nowMs();
-    st.anim.retarget(keys[0..n], tops[0..n], now, animate);
+    st.anim.retarget(row_keys[0..n], tops[0..n], now, animate);
     if (st.anim.active(now) and !st.anim_ticking) {
         st.anim_ticking = true;
         u.onMainAfter(16, @ptrFromInt(w.uid), animTick);
@@ -136,6 +149,7 @@ const T_RENAME_GROUP = 8;
 const T_FOLD = 9;
 const T_KEEP = 10;
 const T_EDIT_GROUP = 11;
+const T_PIN = 12;
 const T_COLOR = 100; // +0..7, 99 default
 const T_ICON = 200; // +0..11, 199 none, 198 other
 const T_GCOLOR = 300;
@@ -294,19 +308,91 @@ fn acceptsFirstResponder(self: u.Id, _: u.Sel) callconv(.c) bool {
 fn resignFirstResponder(self: u.Id, _: u.Sel) callconv(.c) bool {
     if (winOf(self)) |w| {
         w.side_state.kbd = false;
+        // A query ends with the keyboard: the full list comes back once this call has returned.
+        if (w.side_state.find_len > 0) {
+            w.side_state.find_len = 0;
+            u.onMain(w, afterEdit);
+        }
         redraw(w);
     }
     return true;
 }
 
-/// Key codes: 126 Up, 125 Down, 36 Return, 76 Enter, 53 Escape.
+/// Key codes: 126 Up, 125 Down, 36 Return, 76 Enter, 53 Escape, 51 Delete, 49 Space, 120 F2.
+/// Typing filters the rows by title and folder (`rowsMatching`); Up and Down walk the rows left; Return keeps the tab and
+/// goes back to the terminal; Escape clears the query first. F2 renames, ⌘↑ and ⌘↓ move the tab, Space folds its group.
 fn keyDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const w = winOf(self) orelse return;
+    const st = &w.side_state;
+    const flags = u.obj(ev).getProperty(u64, "modifierFlags");
+    const cmd = flags & keys.MOD_CMD != 0;
     switch (u.obj(ev).msgSend(u16, "keyCode", .{})) {
-        126 => commands.cycle(w, -1),
-        125 => commands.cycle(w, 1),
-        36, 76, 53 => window.focusPane(w),
-        else => {},
+        126 => if (cmd) commands.moveBy(w, -1) else stepRow(w, -1),
+        125 => if (cmd) commands.moveBy(w, 1) else stepRow(w, 1),
+        36, 76 => {
+            clearFind(w);
+            window.focusPane(w);
+        },
+        53 => if (st.find_len > 0) clearFind(w) else window.focusPane(w),
+        51 => if (st.find_len > 0) {
+            st.find_len -= 1;
+            findChanged(w);
+        },
+        120 => if (w.model.active != 0) beginRenameTab(w, w.model.active),
+        else => typedKey(w, ev, flags),
+    }
+}
+
+/// A printable key: it extends the query, except Space with no query, which folds the group of the active tab.
+fn typedKey(w: *Win, ev: u.Id, flags: u64) void {
+    if (flags & (keys.MOD_CMD | keys.MOD_CTRL | keys.MOD_ALT) != 0) return;
+    const st = &w.side_state;
+    const chars = u.utf8(u.obj(ev).msgSend(objc.Object, "characters", .{}));
+    if (chars.len == 0 or chars[0] < 0x20 or chars[0] == 0x7f) return;
+    if (std.mem.eql(u8, chars, " ") and st.find_len == 0) {
+        if (w.model.groupOf(w.model.active)) |gid| if (w.model.group(gid)) |g| {
+            w.model.setFolded(gid, !g.folded);
+            window.changed(w);
+        };
+        return;
+    }
+    if (st.find_len + chars.len > st.find.len) return;
+    @memcpy(st.find[st.find_len..][0..chars.len], chars);
+    st.find_len += chars.len;
+    findChanged(w);
+}
+
+/// The query changed: the rows follow, and the first match becomes the tab in front.
+fn findChanged(w: *Win) void {
+    window.changed(w);
+    const active_listed = rowOfTab(w, w.model.active) != null;
+    if (!active_listed) for (w.rows.items) |r| if (r == .tab) return commands.selectTab(w, r.tab);
+}
+
+pub fn clearFind(w: *Win) void {
+    if (w.side_state.find_len == 0) return;
+    w.side_state.find_len = 0;
+    window.changed(w);
+}
+
+/// Up or Down: the next tab among the rows listed (all of them, or the matches).
+fn stepRow(w: *Win, step: i32) void {
+    if (w.side_state.find_len == 0) return commands.cycle(w, step);
+    const rows = w.rows.items;
+    var at: ?usize = null;
+    var tabs: usize = 0;
+    for (rows) |r| if (r == .tab) {
+        tabs += 1;
+    };
+    if (tabs == 0) return;
+    for (rows, 0..) |r, i| if (r == .tab and r.tab == w.model.active) {
+        at = i;
+    };
+    var i: i64 = if (at) |a| @intCast(a) else if (step > 0) -1 else @intCast(rows.len);
+    while (true) {
+        i += step;
+        if (i < 0 or i >= rows.len) i = if (step > 0) 0 else @as(i64, @intCast(rows.len)) - 1;
+        if (rows[@intCast(i)] == .tab) return commands.selectTab(w, rows[@intCast(i)].tab);
     }
 }
 
@@ -357,7 +443,7 @@ pub fn drawTabMark(t: *const ws.Tab, ordinal: usize, cx: f64, cy: f64, active: b
     // the reference design `TabMark`: a working chat shows the spinner, whatever its icon is; the logo or the emoji come back when it idles.
     // The spinner takes the CLI's colour: Claude's orange, the others plain white.
     if (working) if (agent_claude) |claude| {
-        const spin = if (claude) agentbar.claude_color else pal.text; // The reference design multiplies a white image; on a light theme white would vanish (K4)
+        const spin = if (claude) agentbar.claudeColor() else pal.text; // The reference design multiplies a white image; on a light theme white would vanish (K4)
         return draw.spinner(cx, cy, z(look.space.xxl), spin, if (overlay.reduceMotion()) 0 else rowanim.spinnerStep(nowMs()));
     };
     if (t.icon) |ic| {
@@ -372,7 +458,7 @@ pub fn drawTabMark(t: *const ws.Tab, ordinal: usize, cx: f64, cy: f64, active: b
             text(own, cx - z(S.mark_emoji_box) / 2, cy - (sz + 5) / 2 + 1, z(S.mark_emoji_box) + 4, sz, pal.text, false);
             return;
         }
-        draw.providerMark(claude, cx, cy, z(S.mark_box), pal.text, if (claude) agentbar.claude_color else agentbar.kiro_color);
+        draw.providerMark(claude, cx, cy, z(S.mark_box), pal.text, if (claude) agentbar.claudeColor() else agentbar.kiroColor());
     } else if (ordinal <= 9 and runtime.settings.tab_numbering) {
         var one: [4]u8 = undefined;
         const n = std.fmt.bufPrint(&one, "{d}", .{ordinal}) catch "";
@@ -435,11 +521,12 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         switch (r) {
             .header => |gid| {
                 const g = w.model.group(gid) orelse continue;
-                if (hovered) fillRound(rect, radius, pal.surface, look.alpha.tab_hover * dim);
+                if (hovered) fillRound(rect, radius, pal.accent, look.alpha.tab_hover * dim);
                 const gc = groupColor(g.color);
+                const counts = if (g.folded) agents.groupCounts(w, g) else agents.GroupCounts{};
                 if (narrow) {
                     groupMark(g, b.w / 2, cy, pal);
-                    if (g.folded and agents.groupWorking(w, g)) fillDot(b.w / 2 + z(S.group_mark_box) / 2, cy - z(S.group_mark_box) / 2 + z(look.space.xxs), z(S.point), pal.accent);
+                    if (counts.waiting > 0 or counts.working > 0) fillDot(b.w / 2 + z(S.group_mark_box) / 2, cy - z(S.group_mark_box) / 2 + z(look.space.xxs), z(S.point), if (counts.waiting > 0) pal.warning else pal.accent);
                     continue;
                 }
                 var x = rect.x + z(S.header_pad);
@@ -452,11 +539,11 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 const count = std.fmt.bufPrint(&nb, "{d}", .{g.tabs.items.len}) catch "";
                 const count_w = draw.textWidth(count, z(look.font.label), .regular);
                 const count_x = close_cx - z(S.close_box) / 2 - z(S.header_gap) - count_w;
-                // A folded group hides its tabs: a dot says an agent in it is working.
-                const busy = g.folded and agents.groupWorking(w, g);
-                const name_right = if (busy) count_x - z(look.space.xxl) else count_x;
-                draw.textMid(g.name, x, cy, @max(0, name_right - x - z(S.header_gap)), z(look.font.label), gc, .regular);
-                if (busy) fillDot(count_x - z(S.group_dot), cy, z(S.point), pal.accent);
+                // A folded group hides its tabs: the number working (teal) and waiting (amber) stand beside the tab count.
+                var name_right = count_x;
+                if (counts.working > 0) name_right = drawGroupCount(name_right, cy, counts.working, pal.accent, pal);
+                if (counts.waiting > 0) name_right = drawGroupCount(name_right, cy, counts.waiting, pal.warning, pal);
+                draw.textMid(g.name, x, cy, @max(0, name_right - x - z(S.header_gap)), z(look.font.label), gc, .rounded_semibold);
                 draw.textMid(count, count_x, cy, count_w + 2, z(look.font.label), pal.tertiary, .regular);
                 // the reference design shows a group's close mark always.
                 draw.symbolAt("xmark", close_cx, cy, z(look.font.glyph_close), look.weight.bold, pal.secondary, 1);
@@ -470,11 +557,17 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 const tab_rect = if (gid != null) u.Rect{ .x = rect.x + z(S.member_indent), .y = rect.y, .w = rect.w - z(S.member_indent), .h = rect.h } else rect;
                 var detail_buf: [192]u8 = undefined;
                 const agent = if (narrow) null else agents.sidebarInfo(w, id, &detail_buf);
-                if (active and st.kbd) fillRound(tab_rect, radius, pal.accent, look.alpha.selected_focused) else if (active) fillRound(tab_rect, radius, pal.surface, dim) else if (hovered) fillRound(tab_rect, radius, pal.surface, look.alpha.tab_hover * dim);
-                // A detail row has a thin border, stronger on the selected tab.
-                if (agent != null) draw.strokeRound(tab_rect, radius, pal.text, if (active) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
+                const tall = agent != null and !agent.?.compact;
+                const needs = agent != null and agent.?.state == .needs_you;
+                // An agent idle past the Settings limit is faded; the selected tab never is.
+                if (agent) |ag| if (ag.dim and !active) draw.setAlpha(mo.alpha * look.alpha.dimmed);
+                if (active) fillRound(tab_rect, radius, pal.accent, look.alpha.selected_focused) else if (hovered) fillRound(tab_rect, radius, pal.accent, look.alpha.tab_hover * dim);
+                // A detail row has a thin border, stronger on the selected tab. A row that waits for you has the amber ring and glow instead.
+                if (needs) draw.glowRing(tab_rect, radius, pal.warning, look.alpha.needs_glow, look.stroke.hairline, z(S.glow_blur)) else if (tall) draw.strokeRound(tab_rect, radius, pal.text, if (active) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
+                // Text was just pasted into this agent's prompt: a teal ring for `flash_ms`; the manager asks for the redraw that removes it.
+                if (agents.flashing(w.uid, id, u.nowMs())) draw.strokeRound(tab_rect, radius, pal.accent, 1, look.stroke.outline);
                 // The keyboard has the sidebar (focus_sidebar): a ring on the row Up and Down move.
-                if (st.kbd and active) draw.strokeRound(tab_rect, radius, pal.accent, look.alpha.line, look.stroke.emphasis);
+                if (st.kbd and active) draw.strokeRound(tab_rect, radius, pal.accent, 1, look.stroke.outline);
                 if (gid) |g| {
                     // A plain 2 point line at the row's left edge, 4 in from the top and the bottom.
                     fillRect(.{ .x = rect.x, .y = rect.y + z(S.group_line_inset), .w = z(S.group_line_w), .h = rect.h - 2 * z(S.group_line_inset) }, groupColor(w.model.group(g).?.color), look.alpha.group_line);
@@ -487,21 +580,32 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 // Collapsed, the mark is centred in the row after the reference design's 6 point leading pad (`.padding(.leading, Space.sm)`).
                 const mark_cx = if (narrow) tab_rect.x + (z(look.space.sm) + tab_rect.w) / 2 else tab_rect.x + z(S.mark_x) + box / 2;
                 // The detail row's content sits between 4 above and 8 below.
-                const mark_cy = if (agent != null) ytop + h / 2 - z(2) else cy;
+                const mark_cy = if (tall) ytop + z(S.agent_name_y) else cy;
                 const kind = agents.entryOfTab(w, id);
                 const agent_claude: ?bool = if (kind) |e| (if (e.reading()) |rd| rd.provider == .claude else null) else null;
-                drawTabMark(t, ordinal, mark_cx, mark_cy, active, tab_color orelse pal.secondary, agent_claude, agents.tabWorking(w, id), agents.boardState(w, id));
-                if (t.badge) fillDot(mark_cx + box / 2 + z(S.badge_dx) - z(S.badge) / 2, mark_cy - z(S.mark_box) / 2 + z(S.badge_dy) + z(S.badge) / 2, z(S.badge), pal.accent);
+                // An agent row draws the paw dots when it works, so the mark keeps still; the spinner stays on rows without detail.
+                drawTabMark(t, ordinal, mark_cx, mark_cy, active, tab_color orelse pal.secondary, agent_claude, agents.tabWorking(w, id) and agent == null, agents.boardState(w, id));
+                // The badge dot: amber while an agent waits, the provider's colour while it works (this is what the collapsed rail shows), else the activity dot.
+                const badge_x = mark_cx + box / 2 + z(S.badge_dx) - z(S.badge) / 2;
+                const badge_y = mark_cy - z(S.mark_box) / 2 + z(S.badge_dy) + z(S.badge) / 2;
+                if (narrow) if (agents.agentState(w, id)) |ag_state| switch (ag_state) {
+                    .needs_you => fillDot(badge_x, badge_y, z(S.badge), pal.warning),
+                    .working => fillDot(badge_x, badge_y, z(S.badge), if (agent_claude orelse true) agentbar.claudeColor() else agentbar.kiroColor()),
+                    else => {},
+                };
+                if (t.badge and !(narrow and agents.agentState(w, id) != null and agents.agentState(w, id).? != .idle)) fillDot(badge_x, badge_y, z(S.badge), pal.accent);
                 if (narrow) continue;
                 const name_x = tab_rect.x + z(S.mark_x) + box + z(S.mark_gap);
                 const close_cx = rect.x + rect.w - z(S.close_from_right);
                 const show_close = hovered or active or t.isDirty();
+                // The pinned block ends in a hairline.
+                if (t.pinned and !(i + 1 < rows.len and rows[i + 1] == .tab and (w.model.tab(rows[i + 1].tab) orelse t).pinned)) fillRect(.{ .x = rect.x + z(look.space.md), .y = ytop + h + geometry.rowGap() / 2, .w = rect.w - 2 * z(look.space.md), .h = look.stroke.hairline }, pal.text, look.alpha.border);
                 const name_right = close_cx - z(S.close_box) / 2 - z(look.space.xs);
                 const title = w.model.displayTitle(id);
                 const file_path = w.model.filePathOf(id);
                 // A file deleted on disk has a struck-through title.
                 const gone = if (file_path) |fp| fileGone(fp) else false;
-                const face: draw.Face = if (gone) .strike else if (t.isPreview()) .italic else .regular;
+                const face: draw.Face = if (gone) .strike else if (t.isPreview()) .italic else .rounded;
                 // the reference design `TabMark.fileTint`: a file deleted on disk is `Theme.Git.deleted` (the danger colour), struck through.
                 const label_color = if (gone) pal.danger else tab_label_color;
                 var parent_buf: [96]u8 = undefined;
@@ -515,24 +619,109 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                     draw.textCut(parent, .head, text_right + z(look.space.md), cy, pw, z(look.font.label), pal.tertiary);
                 };
                 if (agent) |ag| {
-                    // The reference design's `TabDetail`: name, then "Claude · model" and "folder · Working · 2 agents", both 12 tertiary;
-                    // a sliding band along the foot while the agent works (`TabActivity`).
-                    draw.textMid(title, name_x, ytop + z(S.agent_name_y), @max(0, text_right - name_x), z(look.font.body), label_color, face);
-                    draw.textMid(ag.a, name_x, ytop + z(S.agent_line1_y), @max(0, name_right - name_x), z(look.font.label), pal.tertiary, .regular);
-                    draw.textMid(ag.b, name_x, ytop + z(S.agent_line2_y), @max(0, name_right - name_x), z(look.font.label), pal.tertiary, .regular);
-                    if (ag.working) {
-                        st.pulse_wanted = true;
-                        const bar = u.Rect{ .x = tab_rect.x + z(look.space.lg), .y = tab_rect.y + tab_rect.h - z(look.space.sm) - z(look.stroke.quote), .w = @max(0, tab_rect.w - 2 * z(look.space.lg)), .h = z(look.stroke.quote) };
-                        draw.activityBand(bar, if (ag.claude) agentbar.claude_color else pal.text, if (overlay.reduceMotion()) 0.5 else rowanim.bandPhase(now));
+                    // Name and the cue at the right of its line: the amber "needs you" pill, or the paw dots while it works.
+                    const line_cy = if (tall) ytop + z(S.agent_name_y) else cy;
+                    var cue_w: f64 = 0;
+                    const cue_gap = z(look.space.md);
+                    const fs_c = z(look.font.caption);
+                    switch (ag.state) {
+                        .needs_you => {
+                            const pw = draw.pillWidth("needs you", fs_c, z(S.pill_pad));
+                            const pr = u.Rect{ .x = name_right - pw, .y = line_cy - z(S.pill_h) / 2, .w = pw, .h = z(S.pill_h) };
+                            draw.pill(pr, "needs you", fs_c, pal.warning, look.alpha.needs_pill, pal.warning);
+                            cue_w = pw + cue_gap;
+                        },
+                        .working => {
+                            const dw = draw.pawWidth(z(S.paw_dot), z(S.paw_gap));
+                            const reduce = overlay.reduceMotion();
+                            draw.pawDots(name_right - dw, line_cy, z(S.paw_dot), z(S.paw_gap), if (ag.claude) agentbar.claudeColor() else agentbar.kiroColor(), now, reduce);
+                            if (!reduce) st.pulse_wanted = true;
+                            cue_w = dw + cue_gap;
+                        },
+                        else => {},
                     }
-                } else draw.textMid(title, name_x, cy, @max(0, text_right - name_x), z(look.font.body), label_color, face);
+                    // Compact rows have one line: the elapsed time stands where the second line would be.
+                    var el_w: f64 = 0;
+                    if (!tall and ag.state == .idle and ag.secs >= 60) {
+                        var eb: [12]u8 = undefined;
+                        const el = state_mod.elapsedText(&eb, ag.secs);
+                        el_w = draw.textWidth(el, fs_c, .regular) + cue_gap;
+                        draw.textMid(el, name_right - el_w + cue_gap, line_cy, el_w, fs_c, pal.tertiary, .regular);
+                    }
+                    const room = @max(0, text_right - cue_w - el_w - name_x);
+                    const name_w = @min(draw.textWidth(title, z(look.font.body), .rounded), room);
+                    draw.textMid(title, name_x, line_cy, room, z(look.font.body), label_color, face);
+                    // The model's name follows the title in tertiary when there is room for it.
+                    if (tall) if (ag.model) |mname| {
+                        const mx = name_x + name_w + z(look.space.md);
+                        const mw = name_x + room - mx;
+                        if (mw > z(S.model_min_w)) draw.textMid(mname, mx, line_cy, mw, fs_c, pal.tertiary, .regular);
+                    };
+                    if (tall) draw.textMid(ag.b, name_x, ytop + z(S.agent_line1_y), @max(0, name_right - name_x), z(look.font.label), if (needs) pal.warning else pal.tertiary, .regular);
+                } else {
+                    // A terminal row ends in its folder's branch, a dot for uncommitted changes and the pull request number.
+                    const shown_right = if (runtime.settings.tab_git and file_path == null) drawGit(w, id, name_x, cy, text_right, pal) else text_right;
+                    draw.textMid(title, name_x, cy, @max(0, shown_right - name_x), z(look.font.body), label_color, face);
+                }
                 // A file with unsaved edits shows a dot where the close mark is, until the pointer is over the close mark.
-                if (t.isDirty() and !hovered) fillDot(close_cx, cy, z(S.tab_dirty), if (active) pal.text else pal.secondary) else if (show_close) draw.symbolAt("xmark", close_cx, cy, z(look.font.glyph_close), look.weight.bold, pal.secondary, 1);
+                if (t.pinned) draw.symbolAt("pin.fill", close_cx, cy, z(look.font.glyph_close), look.weight.regular, if (hovered or active) pal.accent else pal.tertiary, 1) else if (t.isDirty() and !hovered) fillDot(close_cx, cy, z(S.tab_dirty), if (active) pal.text else pal.secondary) else if (show_close) draw.symbolAt("xmark", close_cx, cy, z(look.font.glyph_close), look.weight.bold, pal.secondary, 1);
             },
         }
     }
     drawDropMarks(w, b);
     drawStrip(w, b);
+}
+
+fn onGitChange() void {
+    for (window.wins.items) |w| if (!w.dead) redraw(w);
+}
+
+/// The git suffix of a terminal row, drawn right to left from `right`: pull request, dot, branch.
+/// Returns where the suffix starts (the title must end before it), or `right` when nothing is drawn.
+/// Asks gitwatch for a fresh read; the read happens on its worker thread.
+fn drawGit(w: *Win, id: ws.Id, name_x: f64, cy: f64, right: f64, pal: theme.Palette) f64 {
+    const folder = w.model.activeCwd(id) orelse return right;
+    gitwatch.on_change = onGitChange;
+    gitwatch.touch(folder, runtime.settings.tab_git_pr);
+    const info = gitwatch.lookup(folder) orelse return right;
+    const room = right - name_x;
+    if (room < z(S.git_min_row)) return right;
+    const fs = z(look.font.caption);
+    const gap = z(look.space.md);
+    var x = right;
+    if (info.pr > 0) {
+        var pb: [12]u8 = undefined;
+        const t = std.fmt.bufPrint(&pb, "#{d}", .{info.pr}) catch "";
+        const pw = draw.textWidth(t, fs, .regular);
+        x -= pw;
+        draw.textMid(t, x, cy, pw + 2, fs, pal.accent, .regular);
+        x -= gap;
+    }
+    if (info.dirty) {
+        const d = z(S.point);
+        x -= d / 2;
+        fillDot(x, cy, d, pal.accent);
+        x -= d / 2 + gap;
+    }
+    const bw = @min(draw.textWidth(info.branch, fs, .regular), room * S.git_max_share);
+    x -= bw;
+    draw.textCut(info.branch, .head, x, cy, bw, fs, pal.tertiary);
+    return x - gap;
+}
+
+/// "● 2" ending at `right`, in colour `c`; returns where it starts, so the next item can end there.
+fn drawGroupCount(right: f64, cy: f64, n: u32, c: theme.Color, pal: theme.Palette) f64 {
+    _ = pal;
+    var nb: [8]u8 = undefined;
+    const label = std.fmt.bufPrint(&nb, "{d}", .{n}) catch "";
+    const fs = z(look.font.label);
+    const tw = draw.textWidth(label, fs, .medium);
+    const tx = right - z(S.header_gap) - tw;
+    draw.textMid(label, tx, cy, tw + 2, fs, c, .medium);
+    const dot = z(S.point);
+    const dx = tx - z(look.space.xs) - dot / 2;
+    fillDot(dx, cy, dot, c);
+    return dx - dot / 2;
 }
 
 fn groupMark(g: *const ws.Group, cx: f64, cy: f64, pal: theme.Palette) void {
@@ -554,12 +743,37 @@ fn drawStrip(w: *Win, b: u.Rect) void {
     const bs = z(S.strip_button);
     const bx = geometry.stripButtonX(b.w, w.collapsed);
     const by = z(S.strip_top);
+    if (st.find_len > 0 and !w.collapsed) return drawFind(w, b);
     if (st.hover_strip) fillRound(.{ .x = bx, .y = by, .w = bs, .h = bs }, z(look.radius.control), pal.surface, 1);
     draw.symbolAt("sidebar.left", bx + bs / 2, by + bs / 2, z(S.strip_symbol), look.weight.medium, if (st.hover_strip) pal.text else pal.secondary, 1);
-    if (w.collapsed) return;
+    if (w.collapsed) {
+        // The rail's count: how many agents wait, in an amber chip on the button's corner.
+        const wt = agents.waiting(w);
+        if (wt.count > 0) {
+            var nb: [8]u8 = undefined;
+            const label = std.fmt.bufPrint(&nb, "{d}", .{wt.count}) catch "";
+            const fs = z(look.font.caption);
+            const cw = @max(z(S.chip_h), draw.pillWidth(label, fs, z(S.chip_pad)));
+            draw.pill(.{ .x = b.w - cw - z(look.space.xs), .y = by - z(look.stroke.hairline), .w = cw, .h = z(S.chip_h) }, label, fs, pal.warning, 1, pal.accent_fg);
+        }
+        return;
+    }
     const px = geometry.plusButtonX(b.w);
     if (st.hover_plus) fillRound(.{ .x = px, .y = by, .w = bs, .h = bs }, z(look.radius.control), pal.surface, 1);
     draw.symbolAt("plus", px + bs / 2, by + bs / 2, z(S.strip_symbol), look.weight.medium, if (st.hover_plus) pal.text else pal.secondary, 1);
+}
+
+/// The type-to-find field: the query on a raised pill, in the strip's place, with a note when no tab matches.
+fn drawFind(w: *Win, b: u.Rect) void {
+    const pal = window.palette;
+    const h = z(S.find_h);
+    const r = u.Rect{ .x = z(S.list_pad), .y = (geometry.stripH() - h) / 2, .w = b.w - 2 * z(S.list_pad), .h = h };
+    fillRound(r, z(look.radius.control), pal.surface, 1);
+    draw.strokeRound(r, z(look.radius.control), pal.accent, 1, look.stroke.emphasis);
+    draw.symbolAt("magnifyingglass", r.x + z(look.space.xl), r.y + h / 2, z(S.strip_symbol), look.weight.medium, pal.accent, 1);
+    const tx = r.x + z(look.space.xl) + z(look.space.xxxl);
+    draw.textMid(w.side_state.findText(), tx, r.y + h / 2, r.x + r.w - tx - z(look.space.md), z(look.font.body), pal.text, .regular);
+    if (w.rows.items.len == 0) draw.textMid("No tab matches", z(S.list_pad) + z(look.space.xl), geometry.stripH() + z(look.space.xxxxl), b.w - 2 * z(S.list_pad), z(look.font.label), pal.tertiary, .regular);
 }
 
 fn drawDropMarks(w: *Win, b: u.Rect) void {
@@ -630,6 +844,45 @@ pub fn fileGone(path: []const u8) bool {
 
 var tip_buf: [1200]u8 = undefined;
 
+/// A terminal or agent tab's tooltip: the title, the folder with its git branch, the agent with its running time, the session.
+/// The state line is added where the row does not show it (the collapsed rail, a compact row).
+fn richTip(w: *Win, id: ws.Id) ?[]const u8 {
+    const t = w.model.tab(id) orelse return null;
+    if (t.isBoard()) return null;
+    // The tooltip is asked for at every pointer move: the text, with its read of `.git/HEAD`, is rebuilt every 2 seconds.
+    const now = fsutil.now();
+    if (rich.uid == w.uid and rich.tab == id and now - rich.at < 2 and rich.len > 0) return rich_buf[0..rich.len];
+    var db: [192]u8 = undefined;
+    const ag = agents.sidebarInfo(w, id, &db);
+    var info = tabtip.Info{ .title = w.model.displayTitle(id), .folder = w.model.activeCwd(id), .home = fsutil.home() };
+    var bb: [128]u8 = undefined;
+    var prb: [220]u8 = undefined;
+    if (info.folder) |f| {
+        if (runtime.settings.tab_git) if (gitwatch.lookup(f)) |g| {
+            info.branch = g.branch;
+            info.dirty = g.dirty;
+            if (g.pr > 0) info.pr_line = std.fmt.bufPrint(&prb, "#{d}{s}{s}{s}{s}", .{ g.pr, if (g.pr_title.len > 0) " \u{b7} " else "", g.pr_title, if (g.ci != .none) " \u{b7} " else "", gitstatus.ciText(g.ci) }) catch null;
+        };
+        if (info.branch == null) info.branch = tabtip.branchOf(f, &bb);
+    }
+    var line: [160]u8 = undefined;
+    if (agents.entryOfTab(w, id)) |e| if (e.reading()) |r| {
+        const name: []const u8 = if (r.provider == .claude) "Claude" else "Kiro";
+        info.agent = if (r.modelName()) |m| (std.fmt.bufPrint(&line, "{s} \u{b7} {s}", .{ name, m }) catch name) else name;
+        if (e.attached_at > 0) info.running_secs = fsutil.now() - e.attached_at;
+        info.session = r.sessionId();
+        if (ag) |a| if (w.collapsed or a.compact) {
+            info.state_line = a.b;
+        };
+    };
+    const out = tabtip.format(&rich_buf, info);
+    rich = .{ .uid = w.uid, .tab = id, .at = now, .len = out.len };
+    return out;
+}
+
+var rich_buf: [1200]u8 = undefined;
+var rich: struct { uid: u64 = 0, tab: ws.Id = 0, at: i64 = 0, len: usize = 0 } = .{};
+
 fn tipFor(w: *Win, p: u.Point) ?[]const u8 {
     const b = w.side.getProperty(u.Rect, "bounds");
     const h = geometry.hit(w.rows.items, b.w, w.collapsed, p.x, p.y, w.side_state.scroll);
@@ -638,7 +891,7 @@ fn tipFor(w: *Win, p: u.Point) ?[]const u8 {
         .strip => return if (w.collapsed) "Expand tabs" else "Collapse tabs to icons",
         .plus => return "New tab (⌘T)",
         .close => return switch (w.rows.items[h.row]) {
-            .tab => "Close tab",
+            .tab => |id| if (w.model.tab(id)) |t| (if (t.pinned) "Pinned (⌥⌘P unpins; Close Tab is in the tab menu)" else "Close tab") else null,
             .header => "Close group and its tabs",
         },
         .body => return switch (w.rows.items[h.row]) {
@@ -647,7 +900,7 @@ fn tipFor(w: *Win, p: u.Point) ?[]const u8 {
                 w.model.displayTitle(id),
                 if (!fileGone(fp)) "" else "Deleted on disk\n",
                 fp,
-            }) catch w.model.displayTitle(id) else w.model.displayTitle(id),
+            }) catch w.model.displayTitle(id) else richTip(w, id) orelse w.model.displayTitle(id),
             .header => |gid| if (w.model.group(gid)) |g| g.name else null,
         },
     }
@@ -675,6 +928,12 @@ fn mouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     if (st.editing != null) finishEdit(w, true);
     const p = pointOf(self, event);
     const h = hitAt(w, p);
+    // The field covers the strip's buttons: a click there ends the query instead.
+    if (st.find_len > 0 and (h.part == .strip or h.part == .plus)) {
+        clearFind(w);
+        st.down = null;
+        return;
+    }
     st.down = .{ .p = p, .row = if (h.part == .body or h.part == .close) h.row else null, .strip = h.part == .strip, .plus = h.part == .plus, .close = h.part == .close, .clicks = u.obj(event).getProperty(i64, "clickCount") };
     st.dragging = false;
 }
@@ -684,6 +943,7 @@ fn mouseDragged(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     const st = &w.side_state;
     const down = st.down orelse return;
     const row = down.row orelse return; // a press on the strip or on empty space never drags
+    if (st.find_len > 0) return; // the filtered list is not the order a drop would change
     const p = pointOf(self, event);
     st.pointer = p;
     if (!st.dragging) {
@@ -820,10 +1080,17 @@ fn click(w: *Win, down: Down) void {
     const rows = w.rows.items;
     if (down.strip) return commands.toggleCollapsed(w);
     if (down.plus) return commands.newTab(w);
-    const row = down.row orelse return focusBack(w);
-    switch (rows[row]) {
+    const row = down.row orelse {
+        clearFind(w);
+        return focusBack(w);
+    };
+    // A click ends the query; the row clicked was read from the filtered list first.
+    const target = rows[row];
+    w.side_state.find_len = 0;
+    switch (target) {
         .tab => |id| {
-            if (down.close) return commands.closeTabUser(w, id);
+            // A pinned tab shows a pin where the close mark is; closing it goes through the menu.
+            if (down.close and !(w.model.tab(id) orelse return).pinned) return commands.closeTabUser(w, id);
             commands.selectTab(w, id);
             if (down.clicks >= 2) deferRename(w, false, id);
         },
@@ -906,6 +1173,7 @@ fn buildItems(a: std.mem.Allocator, w: *Win, row: usize) ?[]const Item {
             // tab is the chat here; a file tab has no name of its own, a board keeps Rename (it has no other way).
             const chat_like = !t.isBoard() and !(t.panes.root.* == .leaf and t.panes.root.leaf.kind == .file);
             out.append(a, .{ .title = "Rename…", .enabled = t.isBoard() or chat_like, .tag = T_RENAME }) catch return null;
+            out.append(a, .{ .title = if (t.pinned) "Unpin Tab" else "Pin Tab", .tag = T_PIN, .key = "\u{2325}\u{2318}P" }) catch return null;
             if (agents.entryOfTab(w, id)) |e| {
                 const subs = agents.subAgentList(a, e);
                 if (subs.len > 0) {
@@ -1048,6 +1316,7 @@ pub fn runMenu(w: *Win, tag: i64) void {
     switch (tag) {
         T_RENAME => beginRenameTab(w, id),
         T_KEEP => w.model.keepOpen(id),
+        T_PIN => return commands.togglePin(w, id),
         T_EDIT_GROUP => return editGroup(w, id),
         T_SUB...T_SUB + 19 => return agents.openSubAgent(w, id, @intCast(tag - T_SUB)),
         T_RENAME_GROUP => beginRenameGroup(w, id),

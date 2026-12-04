@@ -24,6 +24,19 @@ pub const Reading = struct {
     remote: bool = false,
     sub_agents: u32 = 0,
     needs_you: bool = false,
+    /// Tokens in the context and the window they count against, when the CLI's files say.
+    ctx_used: u64 = 0,
+    ctx_window: u64 = 0,
+    /// The tool the agent ran last, as "Edit view.zig".
+    last_action: [48]u8 = undefined,
+    last_action_len: u8 = 0,
+
+    pub fn lastAction(self: *const Reading) ?[]const u8 {
+        return if (self.last_action_len == 0) null else self.last_action[0..self.last_action_len];
+    }
+    pub fn setLastAction(self: *Reading, s: []const u8) void {
+        self.last_action_len = copyInto(&self.last_action, s);
+    }
 
     pub fn sessionId(self: *const Reading) ?[]const u8 {
         return if (self.session_len == 0) null else self.session_id[0..self.session_len];
@@ -76,7 +89,24 @@ pub fn carryOver(old: Reading, new: *Reading) void {
         new.effort = old.effort;
         new.effort_len = old.effort_len;
     }
-    if (new.context == null) new.context = old.context;
+    if (new.context == null) {
+        new.context = old.context;
+        new.ctx_used = old.ctx_used;
+        new.ctx_window = old.ctx_window;
+    }
+    if (new.last_action_len == 0) {
+        new.last_action = old.last_action;
+        new.last_action_len = old.last_action_len;
+    }
+}
+
+/// The one threshold rule for every meter: amber from 70 percent, red from 85.
+pub const meter_warn: f64 = 0.70;
+pub const ctx_danger: f64 = 0.85;
+pub const MeterLevel = enum { ok, warn, danger };
+
+pub fn meterLevel(frac: f64) MeterLevel {
+    return if (frac >= ctx_danger) .danger else if (frac >= meter_warn) .warn else .ok;
 }
 
 pub const Attach = struct { provider: Provider, pid: i64 };
@@ -114,6 +144,10 @@ pub const Tab = struct {
     /// Last time this tab was seen working (the awake grace uses it).
     last_working: i64 = 0,
     needs_alerted: bool = false,
+    /// When the agent last stopped working (or was first seen idle); 0 while it works.
+    idle_since: i64 = 0,
+    /// When it began to wait for the person; 0 when it does not.
+    needs_since: i64 = 0,
 
     pub fn isWorking(self: *const Tab) bool {
         return if (self.reading) |r| r.working else false;
@@ -130,6 +164,8 @@ pub fn step(tab: *Tab, new_in: ?Reading, now: i64) Events {
         tab.turn_since = 0;
         tab.polled = false;
         tab.needs_alerted = false;
+        tab.idle_since = 0;
+        tab.needs_since = 0;
         return ev;
     }
     var new = new_in.?;
@@ -137,6 +173,8 @@ pub fn step(tab: *Tab, new_in: ?Reading, now: i64) Events {
     tab.reading = new;
     tab.polled = true;
     if (new.working) {
+        tab.idle_since = 0;
+        tab.needs_since = 0;
         tab.last_working = now;
         if (!prev_working) {
             tab.turn_since = now;
@@ -146,6 +184,8 @@ pub fn step(tab: *Tab, new_in: ?Reading, now: i64) Events {
     } else {
         if (prev_working and tab.turn_since > 0 and now - tab.turn_since >= min_turn_s) ev.finished = true;
         if (prev_working) tab.turn_since = 0;
+        if (prev_working or tab.idle_since == 0) tab.idle_since = now;
+        if (!new.needs_you) tab.needs_since = 0 else if (tab.needs_since == 0) tab.needs_since = now;
         // One approval alert per wait.
         if (new.needs_you and !tab.needs_alerted) {
             ev.needs_you = true;
@@ -298,22 +338,122 @@ test "the Stay Awake tooltip reads like the reference design's" {
     try std.testing.expectEqualStrings("Keeping awake · ends in 2m", awakeLine(&b, .holding, .agents, 0, 0, 120, null));
 }
 
-/// The sidebar row's two lines: "Claude · model" and "folder · Working · 2 agents".
-pub fn detailLines(buf1: []u8, buf2: []u8, folder: []const u8, tab: Tab) ?struct { a: []const u8, b: []const u8 } {
+/// What an agent row says about the agent: waiting for the person, working, or idle.
+pub const RowState = enum { needs_you, working, idle, unknown };
+
+pub fn rowState(tab: Tab) RowState {
+    const r = tab.reading orelse return .unknown;
+    if (!tab.polled) return .unknown;
+    return if (r.needs_you) .needs_you else if (r.working) .working else .idle;
+}
+
+/// Seconds the row's state has lasted, for the elapsed time: the turn, the wait, or the idle time.
+pub fn stateSecs(tab: Tab, now: i64) i64 {
+    const since = switch (rowState(tab)) {
+        .working => tab.turn_since,
+        .needs_you => tab.needs_since,
+        .idle => tab.idle_since,
+        .unknown => 0,
+    };
+    return if (since > 0) @max(0, now - since) else 0;
+}
+
+/// "45s", "4m", "3h", "2d": one unit, rounded down, the way a row has room for.
+pub fn elapsedText(buf: []u8, secs: i64) []const u8 {
+    const s = @max(secs, 0);
+    if (s < 60) return std.fmt.bufPrint(buf, "{d}s", .{s}) catch "";
+    if (s < 3600) return std.fmt.bufPrint(buf, "{d}m", .{@divTrunc(s, 60)}) catch "";
+    if (s < 86400) return std.fmt.bufPrint(buf, "{d}h", .{@divTrunc(s, 3600)}) catch "";
+    return std.fmt.bufPrint(buf, "{d}d", .{@divTrunc(s, 86400)}) catch "";
+}
+
+pub fn rowStateName(s: RowState) []const u8 {
+    return switch (s) {
+        .needs_you => "Needs you",
+        .working => "Working",
+        .idle => "Idle",
+        .unknown => "",
+    };
+}
+
+/// The idle time after which a row is dimmed: the `agent-idle-dim` value in seconds, 0 for "off" or a bad value.
+pub fn idleDimSecs(setting: []const u8) i64 {
+    if (setting.len < 2 or setting[setting.len - 1] != 'h') return 0;
+    const h = std.fmt.parseInt(i64, setting[0 .. setting.len - 1], 10) catch return 0;
+    return if (h > 0) h * 3600 else 0;
+}
+
+/// An idle agent that has been idle at least `limit_s` (0 never dims).
+pub fn idleLong(tab: Tab, now: i64, limit_s: i64) bool {
+    if (limit_s <= 0 or rowState(tab) != .idle) return false;
+    return stateSecs(tab, now) >= limit_s;
+}
+
+/// The sidebar row's two lines. `a` is "Claude · model" (tooltip and VoiceOver). `b` is the row's second line:
+/// "Working · 4m · Edit view.zig", "Needs you · 2m · api" or "Idle · 18m · docs", then " · 2 agents" for sub-agents.
+/// While the agent works the last tool replaces the folder; with no tool known the folder stays.
+pub fn detailLines(buf1: []u8, buf2: []u8, folder: []const u8, tab: Tab, now: i64) ?struct { a: []const u8, b: []const u8 } {
     const r = tab.reading orelse return null;
     const name = if (r.provider == .claude) "Claude" else "Kiro";
     const a = if (r.modelName()) |m| std.fmt.bufPrint(buf1, "{s} · {s}", .{ name, m }) catch name else name;
     const base = std.fs.path.basename(folder);
-    const state: []const u8 = if (!tab.polled) "" else if (r.needs_you) "Needs you" else if (r.working) "Working" else "Idle";
+    const state = rowState(tab);
     var w = std.Io.Writer.fixed(buf2);
-    w.writeAll(if (base.len == 0) "/" else base) catch {};
-    if (state.len > 0) w.print(" · {s}", .{state}) catch {};
+    var first = true;
+    if (state != .unknown) {
+        w.writeAll(rowStateName(state)) catch {};
+        first = false;
+        const secs = stateSecs(tab, now);
+        if (secs > 0 or state == .working) {
+            var eb: [12]u8 = undefined;
+            w.print(" · {s}", .{elapsedText(&eb, secs)}) catch {};
+        }
+    }
+    const third: []const u8 = if (state == .working) (r.lastAction() orelse (if (base.len == 0) "/" else base)) else (if (base.len == 0) "/" else base);
+    w.print("{s}{s}", .{ if (first) "" else " · ", third }) catch {};
     if (r.sub_agents > 0) w.print(" · {d} agent{s}", .{ r.sub_agents, if (r.sub_agents == 1) "" else "s" }) catch {};
     return .{ .a = a, .b = w.buffered() };
 }
 
+/// The index of the smallest positive value: the agent that has waited longest. Null when none waits.
+pub fn oldestWaiting(since: []const i64) ?usize {
+    var best: ?usize = null;
+    for (since, 0..) |t, i| {
+        if (t <= 0) continue;
+        if (best == null or t < since[best.?]) best = i;
+    }
+    return best;
+}
+
+/// The question's body when a tab with an agent is closed: what it is doing, for how long, and how to get it back.
+pub fn closeBody(buf: []u8, provider: Provider, state: RowState, secs: i64, resumable: bool) []const u8 {
+    const name = if (provider == .claude) "Claude" else "Kiro";
+    var eb: [12]u8 = undefined;
+    const t = elapsedText(&eb, secs);
+    var w = std.Io.Writer.fixed(buf);
+    switch (state) {
+        .working => w.print("{s} is working (running {s}). Closing stops the turn.", .{ name, t }) catch {},
+        .needs_you => w.print("{s} is waiting for your answer ({s}). Closing leaves the question unanswered.", .{ name, t }) catch {},
+        .idle, .unknown => w.print("{s} is idle.", .{name}) catch {},
+    }
+    if (resumable) w.writeAll(" Reopen with \u{2318}\u{21E7}T.") catch {};
+    return w.buffered();
+}
+
+/// An idle agent with no command running has nothing to lose: closing its tab needs no question.
+pub fn closeNeedsAsk(state: RowState) bool {
+    return state == .working or state == .needs_you;
+}
+
 fn reading(p: Provider, working: bool) Reading {
     return .{ .provider = p, .working = working };
+}
+
+test "meter levels share one rule" {
+    try std.testing.expectEqual(MeterLevel.ok, meterLevel(0.69));
+    try std.testing.expectEqual(MeterLevel.warn, meterLevel(0.70));
+    try std.testing.expectEqual(MeterLevel.warn, meterLevel(0.849));
+    try std.testing.expectEqual(MeterLevel.danger, meterLevel(0.85));
 }
 
 test "attach: the pid decides while it lives, then the foreground again" {
@@ -417,19 +557,74 @@ test "sidebar detail lines" {
     var b1: [96]u8 = undefined;
     var b2: [96]u8 = undefined;
     var t = Tab{};
-    try std.testing.expect(detailLines(&b1, &b2, "/w/app", t) == null);
+    try std.testing.expect(detailLines(&b1, &b2, "/w/app", t, 100) == null);
     var r = reading(.claude, true);
     r.setModel("opus");
     r.sub_agents = 2;
     _ = step(&t, r, 1);
-    const l = detailLines(&b1, &b2, "/w/app", t).?;
+    var l = detailLines(&b1, &b2, "/w/app", t, 241).?;
     try std.testing.expectEqualStrings("Claude · opus", l.a);
-    try std.testing.expectEqualStrings("app · Working · 2 agents", l.b);
+    // No tool known yet: the folder stays.
+    try std.testing.expectEqualStrings("Working · 4m · app · 2 agents", l.b);
+    r.setLastAction("Edit view.zig");
+    _ = step(&t, r, 2);
+    l = detailLines(&b1, &b2, "/w/app", t, 241).?;
+    try std.testing.expectEqualStrings("Working · 4m · Edit view.zig · 2 agents", l.b);
     var idle = reading(.kiro, false);
     idle.sub_agents = 1;
     var t2 = Tab{};
-    _ = step(&t2, idle, 1);
-    const l2 = detailLines(&b1, &b2, "/w/x", t2).?;
+    _ = step(&t2, idle, 1000);
+    const l2 = detailLines(&b1, &b2, "/w/x", t2, 1000 + 18 * 60).?;
     try std.testing.expectEqualStrings("Kiro", l2.a);
-    try std.testing.expectEqualStrings("x · Idle · 1 agent", l2.b);
+    try std.testing.expectEqualStrings("Idle · 18m · x · 1 agent", l2.b);
 }
+
+test "elapsed time, idle clock and dimming" {
+    var b: [12]u8 = undefined;
+    try std.testing.expectEqualStrings("45s", elapsedText(&b, 45));
+    try std.testing.expectEqualStrings("4m", elapsedText(&b, 4 * 60 + 59));
+    try std.testing.expectEqualStrings("9h", elapsedText(&b, 9 * 3600 + 5));
+    try std.testing.expectEqualStrings("3d", elapsedText(&b, 3 * 86400));
+    try std.testing.expectEqual(@as(i64, 7200), idleDimSecs("2h"));
+    try std.testing.expectEqual(@as(i64, 0), idleDimSecs("off"));
+    try std.testing.expectEqual(@as(i64, 0), idleDimSecs("0h"));
+    var t = Tab{};
+    _ = step(&t, reading(.claude, true), 100);
+    try std.testing.expectEqual(@as(i64, 0), t.idle_since);
+    _ = step(&t, reading(.claude, false), 200);
+    try std.testing.expectEqual(@as(i64, 200), t.idle_since);
+    // Another idle poll keeps the first time.
+    _ = step(&t, reading(.claude, false), 260);
+    try std.testing.expectEqual(@as(i64, 200), t.idle_since);
+    try std.testing.expect(!idleLong(t, 200 + 7199, 7200));
+    try std.testing.expect(idleLong(t, 200 + 7200, 7200));
+    try std.testing.expect(!idleLong(t, 200 + 99999, 0));
+    // Working again resets the clock; a working agent never dims.
+    _ = step(&t, reading(.claude, true), 300);
+    try std.testing.expect(!idleLong(t, 300 + 99999, 7200));
+}
+
+test "needs-you clock and the oldest wait" {
+    var t = Tab{};
+    var r = reading(.claude, false);
+    r.needs_you = true;
+    _ = step(&t, r, 50);
+    _ = step(&t, r, 80);
+    try std.testing.expectEqual(@as(i64, 50), t.needs_since);
+    try std.testing.expectEqual(RowState.needs_you, rowState(t));
+    try std.testing.expectEqual(@as(i64, 30), stateSecs(t, 80));
+    r.needs_you = false;
+    _ = step(&t, r, 90);
+    try std.testing.expectEqual(@as(i64, 0), t.needs_since);
+    try std.testing.expectEqual(@as(?usize, 1), oldestWaiting(&.{ 0, 40, 70 }));
+    try std.testing.expectEqual(@as(?usize, null), oldestWaiting(&.{ 0, 0 }));
+}
+
+test "the close question names what is lost" {
+    var b: [160]u8 = undefined;
+    try std.testing.expectEqualStrings("Claude is working (running 4m). Closing stops the turn. Reopen with \u{2318}\u{21E7}T.", closeBody(&b, .claude, .working, 250, true));
+    try std.testing.expectEqualStrings("Kiro is idle.", closeBody(&b, .kiro, .idle, 5, false));
+    try std.testing.expect(closeNeedsAsk(.working) and closeNeedsAsk(.needs_you));
+    try std.testing.expect(!closeNeedsAsk(.idle) and !closeNeedsAsk(.unknown));
+}
+

@@ -19,6 +19,8 @@ const runtime = @import("../ghostty/runtime.zig");
 const theme = @import("theme.zig");
 const history_ui = @import("historyui.zig");
 const boardui = @import("boardui.zig");
+const notifications = @import("notifications.zig");
+
 const Win = window.Win;
 
 var view_class: ?objc.Class = null;
@@ -100,6 +102,7 @@ const Label = struct { r: u.Rect, name: []const u8, path: []const u8 };
 pub fn sync(w: *Win, width: f64, h: f64) ?Label {
     geometry.setFullScreen(w.fullscreen);
     geometry.setPlusInSidebar(plusInSidebar(w));
+    setLabels(w, width);
     var span: f64 = 0;
     if (!runtime.settings.vertical_tabs) {
         const d = tabstrip.compute(w, width);
@@ -119,36 +122,85 @@ pub fn sync(w: *Win, width: f64, h: f64) ?Label {
 
 const z = look.z;
 
+const label_awake = "Awake";
+const label_history = "History";
+var chip_buf: [32]u8 = undefined;
+
+fn isWide(width: f64) bool {
+    return width >= z(look.title_row.label_min_w);
+}
+
+/// The width of a labelled button: its padding, symbol, gap and text.
+fn labelledW(text: []const u8) f64 {
+    return 2 * z(look.title_row.label_pad) + z(look.title_row.symbol) + z(look.title_row.label_gap) + draw.textWidth(text, z(look.font.label), .regular);
+}
+
+/// "2 waiting · ⌘⇧U" while the row is wide, the bare count when it is not; empty when no agent waits.
+fn chipText(w: *Win, width: f64) []const u8 {
+    const n = agents.waiting(w).count;
+    if (n == 0) return "";
+    return (if (isWide(width)) std.fmt.bufPrint(&chip_buf, "{d} waiting · ⌘⇧U", .{n}) else std.fmt.bufPrint(&chip_buf, "{d}", .{n})) catch "";
+}
+
+/// Tells the geometry how wide the labelled buttons and the waiting chip are at this window width.
+fn setLabels(w: *Win, width: f64) void {
+    const wide = isWide(width);
+    const chip = chipText(w, width);
+    const cw = if (chip.len > 0) @max(z(look.title_row.chip_h), draw.textWidth(chip, z(look.font.caption), .medium) + 2 * z(look.title_row.chip_pad)) else 0;
+    geometry.setTitleLabels(if (wide) labelledW(label_awake) else 0, if (wide) labelledW(label_history) else 0, cw);
+    geometry.setBell(runtime.settings.notify_history);
+}
+
 fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const w = winOf(self) orelse return;
     const pal = window.palette;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
-    draw.fillRect(b, pal.background, 1);
+    draw.fillRect(b, pal.backdrop, 1);
     const lab = sync(w, b.w, b.h);
     // R7: the tabs sit in the row when the Settings switch "Vertical tabs" is off.
     if (!runtime.settings.vertical_tabs) tabstrip.drawStrip(w, b);
     if (lab) |l| draw.textCut(l.name, .middle, l.r.x, l.r.y + l.r.h / 2, l.r.w, z(look.font.label), pal.secondary);
     const size = look.z(look.title_row.button);
     const top = (b.h - size) / 2;
-    inline for (.{ geometry.TitleButton.new_tab, geometry.TitleButton.settings, geometry.TitleButton.history, geometry.TitleButton.awake }) |btn| {
+    inline for (.{ geometry.TitleButton.new_tab, geometry.TitleButton.settings, geometry.TitleButton.history, geometry.TitleButton.awake, geometry.TitleButton.bell }) |btn| {
         const x = geometry.titleButtonX(b.w, btn);
         const hot = w.title_state.hover != null and w.title_state.hover.? == btn;
         // the reference design: the clock stays in the hover look while History is open.
-        const open = btn == .history and history_ui.isOpen(w);
+        const open = (btn == .history and history_ui.isOpen(w)) or (btn == .bell and notifications.isOpen(w));
         // Hover fill is `Theme.surface`, whole (NewTabButton, SettingsButton, HistoryButton, StayAwakeButton).
-        const shown = !(btn == .new_tab and plusInSidebar(w));
-        if (shown and (hot or open)) draw.fillRound(.{ .x = x, .y = top, .w = size, .h = size }, look.z(look.radius.control), pal.surface, 1);
+        const bw = geometry.titleButtonW(btn);
+        // The bell has no width while "Keep history" is off.
+        const shown = !(btn == .new_tab and plusInSidebar(w)) and bw > 0;
+        // Stay Awake holding: a teal tint behind the button, under the hover fill.
+        const holding = btn == .awake and agents.awake_state == .holding;
+        if (holding) draw.fillRound(.{ .x = x, .y = top, .w = bw, .h = size }, look.z(look.radius.control), pal.accent, look.alpha.selected_focused);
+        if (shown and (hot or open)) draw.fillRound(.{ .x = x, .y = top, .w = bw, .h = size }, look.z(look.radius.control), pal.surface, 1);
         const name: [:0]const u8 = switch (btn) {
             .new_tab => "plus",
             .settings => "gearshape",
             .history => "clock",
             .awake => if (agents.awake_state == .holding) "cup.and.heat.waves" else "cup.and.saucer",
+            .waiting => "",
+            .bell => "bell",
         };
         // The cup is faint while off, secondary while it holds, the text colour on hover (StayAwakeButton.swift:27).
-        const tint = if (btn == .awake and !hot) (if (agents.awake_state == .holding) pal.secondary else pal.tertiary) else if (hot or open) pal.text else pal.secondary;
-        if (shown) draw.symbolAt(name, x + size / 2, top + size / 2, look.z(look.title_row.symbol), look.weight.medium, tint, 1);
+        const tint = if (holding) pal.accent else if (btn == .awake and !hot) pal.tertiary else if (hot or open) pal.text else pal.secondary;
+        const labelled = bw > size;
+        const sym_cx = if (labelled) x + z(look.title_row.label_pad) + z(look.title_row.symbol) / 2 else x + size / 2;
+        if (shown) draw.symbolAt(name, sym_cx, top + size / 2, look.z(look.title_row.symbol), look.weight.medium, tint, 1);
+        if (labelled) draw.textMid(if (btn == .awake) label_awake else label_history, x + z(look.title_row.label_pad + look.title_row.symbol + look.title_row.label_gap), top + size / 2, bw, z(look.font.label), tint, .regular);
         // Paused for the battery: the warning point at the top trailing corner, 6 wide, 3 in.
         if (btn == .awake and agents.awake_state == .paused) draw.fillDot(x + size - z(6), top + z(6), z(6), pal.warning);
+        // Events nobody has seen yet: a teal point on the bell's top trailing corner.
+        if (btn == .bell and shown and notifications.unseen() > 0) draw.fillDot(x + size - z(7), top + z(7), z(look.notifications.dot), pal.accent);
+    }
+    // Agents waiting for you: an amber chip left of Stay Awake. A click jumps to the one that has waited longest.
+    const cw = geometry.titleButtonW(.waiting);
+    if (cw > 0) {
+        const hot = w.title_state.hover != null and w.title_state.hover.? == .waiting;
+        const ch = z(look.title_row.chip_h);
+        const r = u.Rect{ .x = geometry.titleButtonX(b.w, .waiting), .y = (b.h - ch) / 2, .w = cw, .h = ch };
+        draw.pill(r, chipText(w, b.w), z(look.font.caption), pal.warning, if (hot) look.alpha.needs_pill * 2 else look.alpha.needs_pill, pal.warning);
     }
 }
 
@@ -167,6 +219,8 @@ fn mouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
             .settings => settings.show(null),
             .history => agentbar.openHistory(w),
             .awake => agents.cycleAwake(),
+            .waiting => commands.jumpToWaiting(w),
+            .bell => notifications.toggle(w),
         }
         return;
     }
@@ -284,5 +338,7 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
         .settings => "Settings (⌥⌘,)",
         .history => "History",
         .awake => agents.awakeLine(&awake_tip),
+        .waiting => "Jump to the agent that has waited longest (⇧⌘U)",
+        .bell => "Notifications",
     };
 }

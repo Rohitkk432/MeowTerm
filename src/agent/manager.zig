@@ -14,6 +14,8 @@ const Win = window.Win;
 const runtime = @import("../ghostty/runtime.zig");
 const surface_view = @import("../ghostty/surface_view.zig");
 const Surface = surface_view.Surface;
+const inbox = @import("../model/inbox.zig");
+const notifications = @import("../ui/notifications.zig");
 const notify = @import("../app/notify.zig");
 const paths = @import("../app/paths.zig");
 const files = @import("session_files.zig");
@@ -143,6 +145,10 @@ pub const Entry = struct {
     touches: []Touch = &.{},
     touch_sig: u64 = 0,
     touch_changed: bool = false,
+    /// The context was at or past the danger line at the last poll; the meter pulses once when it crosses.
+    ctx_high: bool = false,
+    /// Wall clock milliseconds of that crossing; 0 when none.
+    ctx_pulse_ms: i64 = 0,
 
     pub fn reading(self: *const Entry) ?*const st.Reading {
         return if (self.state.reading) |*r| r else null;
@@ -163,6 +169,8 @@ var tick_count: u64 = 0;
 pub var on_change: ?*const fn (w: *Win) void = null;
 /// History rows reload through this when a listing arrives (set by ui/historyui.zig).
 pub var on_history: ?*const fn () void = null;
+/// The launch strip learns of a new listing through this (set by ui/agentbar.zig).
+pub var on_listing: ?*const fn () void = null;
 
 fn cfg() *const @import("../app/config.zig").Config {
     return &runtime.settings;
@@ -191,6 +199,13 @@ pub fn entryOfTab(w: *Win, tab: ws.Id) ?*Entry {
     if (find(w.uid, t.active_pane)) |e| return e;
     for (entries.items) |e| if (e.uid == w.uid and e.tab == tab) return e;
     return null;
+}
+
+/// The agent running in pane `pane` of `w`, if there is one.
+pub fn providerOfPane(w: *Win, pane: ws.Id) ?Provider {
+    const e = find(w.uid, pane) orelse return null;
+    const r = e.state.reading orelse return null;
+    return r.provider;
 }
 
 pub fn entryOfActive(w: *Win) ?*Entry {
@@ -224,7 +239,7 @@ pub fn boardState(w: *Win, tab: ws.Id) BoardState {
 
 /// Tabs of `w` whose sidebar row has a detail line, so the row is two lines high.
 pub fn tallTabs(w: *Win, out: []ws.Id) usize {
-    if (!cfg().agent_sidebar_detail) return 0;
+    if (!cfg().agent_sidebar_detail or cfg().agent_row_compact) return 0;
     var n: usize = 0;
     for (entries.items) |e| {
         if (e.uid != w.uid or n >= out.len) continue;
@@ -251,6 +266,76 @@ pub fn groupState(w: *Win, g: *const ws.Group) BoardState {
     return out;
 }
 
+/// How many tabs of a group hold an agent that works and how many wait for the person (a folded group shows both).
+pub const GroupCounts = struct { working: u32 = 0, waiting: u32 = 0 };
+
+pub fn groupCounts(w: *Win, g: *const ws.Group) GroupCounts {
+    var c = GroupCounts{};
+    for (g.tabs.items) |t| {
+        const e = entryOfTab(w, t.id) orelse continue;
+        const r = e.reading() orelse continue;
+        if (r.needs_you) c.waiting += 1 else if (r.working) c.working += 1;
+    }
+    return c;
+}
+
+/// The state of the agent in a tab, or null for a plain terminal.
+pub fn agentState(w: *Win, tab: ws.Id) ?st.RowState {
+    const e = entryOfTab(w, tab) orelse return null;
+    if (e.reading() == null) return null;
+    return st.rowState(e.state);
+}
+
+/// Agents of this window that wait for the person: how many, and the tab of the one that has waited longest.
+pub const Waiting = struct { count: usize = 0, oldest: ?ws.Id = null };
+
+pub fn waiting(w: *Win) Waiting {
+    var out = Waiting{};
+    var oldest_since: i64 = 0;
+    for (entries.items) |e| {
+        if (e.uid != w.uid or w.model.tab(e.tab) == null) continue;
+        const r = e.reading() orelse continue;
+        if (!r.needs_you) continue;
+        out.count += 1;
+        const since = e.state.needs_since;
+        if (out.oldest == null or (since > 0 and since < oldest_since)) {
+            out.oldest = e.tab;
+            oldest_since = since;
+        }
+    }
+    return out;
+}
+
+/// An agent tab that has been idle long enough to offer closing.
+pub const IdleAgent = struct { tab: ws.Id, secs: i64 };
+
+/// The idle agents of this window, longest idle first. `limit_s` is the idle time that counts.
+pub fn idleAgents(w: *Win, limit_s: i64, out: []IdleAgent) usize {
+    const now = fsutil.now();
+    var n: usize = 0;
+    for (entries.items) |e| {
+        if (e.uid != w.uid or n >= out.len or w.model.tab(e.tab) == null) continue;
+        if (e.reading() == null or !st.idleLong(e.state, now, limit_s)) continue;
+        out[n] = .{ .tab = e.tab, .secs = st.stateSecs(e.state, now) };
+        n += 1;
+    }
+    std.mem.sort(IdleAgent, out[0..n], {}, struct {
+        fn longer(_: void, a: IdleAgent, b: IdleAgent) bool {
+            return a.secs > b.secs;
+        }
+    }.longer);
+    return n;
+}
+
+/// What closing this tab loses, for the question: null for a plain terminal.
+pub const CloseInfo = struct { provider: Provider, state: st.RowState, secs: i64, resumable: bool };
+
+pub fn closeInfo(w: *Win, tab: ws.Id) ?CloseInfo {
+    const e = entryOfTab(w, tab) orelse return null;
+    const r = e.reading() orelse return null;
+    return .{ .provider = r.provider, .state = st.rowState(e.state), .secs = st.stateSecs(e.state, fsutil.now()), .resumable = r.sessionId() != null };
+}
+
 pub fn windowWorking(w: *Win) bool {
     for (entries.items) |e| if (e.uid == w.uid and e.state.isWorking()) return true;
     return false;
@@ -274,24 +359,60 @@ pub fn windowClosed(w: *Win) void {
     }
 }
 
-/// `a` is "Claude · model", `b` is "folder · Working · 2 agents": the two detail lines of the reference design's `TabDetail`.
-pub const SidebarInfo = struct { a: []const u8, b: []const u8, working: bool, claude: bool, needs_you: bool };
+/// `a` is "Claude · model" (tooltip, VoiceOver), `b` the row's second line ("Working · 4m · Edit view.zig").
+pub const SidebarInfo = struct {
+    a: []const u8,
+    b: []const u8,
+    /// The model's own name, drawn after the tab's name.
+    model: ?[]const u8,
+    state: st.RowState,
+    /// How long the state has lasted, in seconds.
+    secs: i64,
+    working: bool,
+    claude: bool,
+    needs_you: bool,
+    /// Idle past the Settings limit: the row is drawn faded.
+    dim: bool,
+    compact: bool,
+};
 
-/// The two detail lines under an agent tab's name, or null for a plain terminal (or when the detail is off).
-/// Both slices point into `buf` (at least 192 bytes).
+/// The detail under an agent tab's name, or null for a plain terminal (or when the detail is off).
+/// `a` and `b` point into `buf` (at least 192 bytes); `model` points into the entry's reading.
 pub fn sidebarInfo(w: *Win, tab: ws.Id, buf: []u8) ?SidebarInfo {
     if (!cfg().agent_sidebar_detail) return null;
     const e = entryOfTab(w, tab) orelse return null;
     const r = e.reading() orelse return null;
+    const now = fsutil.now();
     var b1: [80]u8 = undefined;
     var b2: [96]u8 = undefined;
     const folder = if (w.model.paneRef(e.pane)) |p| (p.cwd orelse "") else "";
-    const lines = st.detailLines(&b1, &b2, folder, e.state) orelse return null;
+    const lines = st.detailLines(&b1, &b2, folder, e.state, now) orelse return null;
     const la = @min(lines.a.len, buf.len / 2);
     const lb = @min(lines.b.len, buf.len - la);
     @memcpy(buf[0..la], lines.a[0..la]);
     @memcpy(buf[la..][0..lb], lines.b[0..lb]);
-    return .{ .a = buf[0..la], .b = buf[la..][0..lb], .working = r.working, .claude = r.provider == .claude, .needs_you = r.needs_you };
+    return .{
+        .a = buf[0..la],
+        .b = buf[la..][0..lb],
+        .model = r.modelName(),
+        .state = st.rowState(e.state),
+        .secs = st.stateSecs(e.state, now),
+        .working = r.working,
+        .claude = r.provider == .claude,
+        .needs_you = r.needs_you,
+        .dim = st.idleLong(e.state, now, st.idleDimSecs(cfg().agent_idle_dim)),
+        .compact = cfg().agent_row_compact,
+    };
+}
+
+/// An agent turn finished, or an agent asks for you: one line for the notifications centre ("Claude · api").
+fn recordEvent(w: *Win, e: *const Entry, kind: inbox.Kind) void {
+    const r = e.reading() orelse return;
+    const folder = if (w.model.paneRef(e.pane)) |p| (if (p.cwd) |c| std.fs.path.basename(c) else "") else "";
+    var buf: [96]u8 = undefined;
+    const name: []const u8 = if (r.provider == .claude) "Claude" else "Kiro";
+    const text = if (folder.len > 0) (std.fmt.bufPrint(&buf, "{s} \u{b7} {s}", .{ name, folder }) catch name) else name;
+    notifications.record(kind, w, e.tab, text);
 }
 
 // Starting the poll
@@ -403,15 +524,39 @@ fn pollPane(w: *Win, pane: ws.Id, s: *Surface, now: i64) void {
     _ = &r;
     const bg = !visible or !(u.app().getProperty(bool, "isActive"));
     if (ev.finished) {
+        recordEvent(w, e, .finished);
         notify.alert(.finished, bg);
         if (cfg().agent_kiro_checkpoint) checkpointIfDue(e, s);
     }
-    if (ev.needs_you) notify.alert(.approval, bg);
+    if (ev.needs_you) {
+        recordEvent(w, e, .needs_approval);
+        notify.alert(.approval, bg);
+    }
+    if (e.reading()) |rd| {
+        const high = if (rd.context) |c| c >= st.ctx_danger else false;
+        if (high and !e.ctx_high and e.tick_no > 4) startCtxPulse(w, e);
+        e.ctx_high = high;
+    }
     if (ev.started or ev.finished or ev.needs_you or ev.detached or before_working != e.state.isWorking() or e.tick_no % 5 == 0 or e.touch_changed) {
         e.touch_changed = false;
         if (on_change) |f| f(w);
     }
 }
+
+/// The context meter pulses once for 400 ms when the reading crosses the danger line. The frames in between are
+/// asked for here; a window under Reduce Motion draws no pulse (ui/agentbar.zig).
+fn startCtxPulse(w: *Win, e: *Entry) void {
+    e.ctx_pulse_ms = @as(i64, @intFromFloat(CFAbsoluteTimeGetCurrent() * 1000.0));
+    if (on_change) |f| f(w);
+    for ([_]u64{ 100, 200, 300, 420 }) |ms| u.onMainAfter(ms, @ptrFromInt(w.uid), pulseFrame);
+}
+
+fn pulseFrame(ctx: ?*anyopaque) callconv(.c) void {
+    const w = window.byUid(@intFromPtr(ctx)) orelse return;
+    if (!w.dead) if (on_change) |f| f(w);
+}
+
+extern fn CFAbsoluteTimeGetCurrent() f64;
 
 fn removeEntry(e: *Entry) void {
     if (std.mem.indexOfScalar(*Entry, entries.items, e)) |i| _ = entries.swapRemove(i);
@@ -470,7 +615,13 @@ fn readClaude(e: *Entry, r: *st.Reading, pid: i64, folder: []const u8, screen: ?
             defer gpa.free(tail);
             refreshTouches(e, tail, false);
             if (files.claudeModel(tail)) |m| r.setModel(m);
-            if (files.claudeContext(tail)) |c| r.context = c.fraction;
+            if (files.claudeContext(tail)) |c| {
+                r.context = c.fraction;
+                r.ctx_used = c.used orelse 0;
+                r.ctx_window = c.window orelse 0;
+            }
+            var ab: [48]u8 = undefined;
+            if (files.claudeLastAction(tail, &ab)) |act| r.setLastAction(act);
         }
         r.sub_agents = countSubAgents(cdir, e.transcript[0..e.transcript_len]);
     }
@@ -599,6 +750,8 @@ fn readKiro(e: *Entry, r: *st.Reading, folder: []const u8, screen: ?[]const u8, 
         defer gpa.free(tail);
         refreshTouches(e, tail, true);
         if (files.kiroContext(tail)) |c| r.context = c.fraction;
+        var ab: [48]u8 = undefined;
+        if (files.kiroLastAction(tail, &ab)) |act| r.setLastAction(act);
     };
 }
 
@@ -1077,6 +1230,39 @@ pub fn launch(w: *Win, p: Provider) void {
     typeLine(w.uid, t.active_pane, cmd);
 }
 
+/// Types the command that resumes `s` into the active tab's shell, which must be in `s`'s folder.
+/// The strip's "Continue" does this. Nothing happens when an agent already runs in the tab.
+pub fn launchResume(w: *Win, s: history.Summary) void {
+    const t = w.model.tab(w.model.active) orelse return;
+    if (entryOfTab(w, w.model.active) != null) return;
+    if (!control.safeWord(s.id)) return;
+    var rl = resumeLaunch(s.provider, s.id);
+    if (std.mem.eql(u8, cfg().agent_claude_mode, "last")) rl.mode = null;
+    const cmd = control.command(gpa, rl) catch return;
+    defer gpa.free(cmd);
+    if (s.provider == .claude) recordLaunch(w.uid, t.active_pane, .claude, s.id);
+    typeLine(w.uid, t.active_pane, cmd);
+}
+
+/// Starts `p` in tab `tab`'s active pane once its shell shows a prompt (a workspace preset opens its agent tabs this way).
+pub fn startInTab(w: *Win, tab: ws.Id, p: Provider) void {
+    const t = w.model.tab(tab) orelse return;
+    if (entryOfTab(w, tab) != null) return;
+    var uuid: [36]u8 = undefined;
+    var bytes: [16]u8 = undefined;
+    arc4random_buf(&bytes, 16);
+    control.uuidFromBytes(&uuid, bytes);
+    var l = defaultLaunch(p);
+    if (p == .claude) {
+        l.session_id = &uuid;
+        l.name = if (t.user_title) |n| n else null;
+    }
+    const cmd = control.command(gpa, l) catch return;
+    defer gpa.free(cmd);
+    if (p == .claude) recordLaunch(w.uid, t.active_pane, .claude, &uuid);
+    typeWhenReady(w.uid, t.active_pane, cmd);
+}
+
 extern "c" fn arc4random_buf(buf: *anyopaque, n: usize) void;
 
 /// Opens a history row: focus the tab already running it, else a new tab in its folder that types the resume command.
@@ -1232,6 +1418,16 @@ pub fn saveStore() void {
 const Listing = struct { arena: std.heap.ArenaAllocator, sums: []history.Summary };
 var current_listing: ?*Listing = null;
 var listing_busy = false;
+var listing_at: i64 = 0;
+
+/// Scans when no listing exists or the last one is older than `max_age` seconds. Cheap to call from a draw.
+/// shortcut: the launch strip's "Continue" reads this listing, so a chat that ended a minute ago may be missing
+/// for up to `max_age`; upgrade by scanning only the tab's own project folder when the strip opens.
+pub fn ensureListing(max_age: i64) void {
+    if (listing_busy) return;
+    if (current_listing != null and fsutil.now() - listing_at < max_age) return;
+    refreshListing();
+}
 
 /// The sessions of the last scan, with `running` set for the ones an agent tab works on right now.
 pub fn sessions() []history.Summary {
@@ -1328,9 +1524,11 @@ fn listingDone(ctx: ?*anyopaque) callconv(.c) void {
         gpa.destroy(old);
     }
     current_listing = l;
+    listing_at = fsutil.now();
     // After the first scan, so each imported id is matched to its provider.
     autoImportKore();
     if (on_history) |f| f();
+    if (on_listing) |f| f();
 }
 
 // Edits. Every one is written to history.json at once; the CLI's own files are never touched.
@@ -1724,6 +1922,97 @@ fn installedDone(_: ?*anyopaque) callconv(.c) void {
 /// Types a bare line (such as `/model`) into the agent, with the same screen checks as any other.
 pub fn typeBare(e: *Entry, text: []const u8) void {
     _ = typeIntoAgent(e, text);
+}
+
+/// Pastes `text` into the prompt of the agent in `e` without sending it, when the screen allows it. Returns
+/// why not (also shown on the target's bar) or null when it went in. The user presses Return.
+pub fn pasteIntoAgent(e: *Entry, text: []const u8) ?[]const u8 {
+    const s = surfaceOf(e) orelse return "That tab is not available.";
+    const r = e.reading() orelse return "No agent runs in that tab.";
+    var draft: files.Draft = .empty;
+    var screen: ?[]u8 = null;
+    if (r.provider == .claude) {
+        screen = s.readScreen(gpa);
+        if (screen) |sc| draft = files.claudeDraft(sc);
+    }
+    defer if (screen) |sc| gpa.free(sc);
+    const rs = st.rowState(e.state);
+    switch (control.pastePlan(r.provider, draft, rs == .working, rs == .needs_you)) {
+        .refuse => |why| {
+            setNotice(e, why);
+            return why;
+        },
+        .paste => {},
+    }
+    const clean = (control.sanitizePaste(gpa, text) catch return "Out of memory.") orelse return "There is nothing to paste.";
+    defer gpa.free(clean);
+    s.sendText(clean);
+    setNotice(e, "Pasted. Press Return to send.");
+    return null;
+}
+
+/// One agent tab as the "Send selection to" menu lists it.
+pub const Target = struct {
+    uid: u64,
+    pane: ws.Id,
+    tab: ws.Id,
+    provider: Provider,
+    state: st.RowState,
+    name: [64]u8 = undefined,
+    name_len: u8 = 0,
+
+    pub fn title(self: *const Target) []const u8 {
+        return self.name[0..self.name_len];
+    }
+};
+
+/// The agent tabs of every window, up to `out.len`, the ones of window `first_uid` first.
+pub fn agentTargets(first_uid: u64, out: []Target) usize {
+    var n: usize = 0;
+    var pass: u8 = 0;
+    while (pass < 2) : (pass += 1) {
+        for (entries.items) |e| {
+            if (n >= out.len) return n;
+            if ((e.uid == first_uid) != (pass == 0)) continue;
+            const r = e.reading() orelse continue;
+            const w = window.byUid(e.uid) orelse continue;
+            if (w.model.tab(e.tab) == null) continue;
+            const name = w.model.displayTitle(e.tab);
+            const len: u8 = @intCast(@min(name.len, 64));
+            out[n] = .{ .uid = e.uid, .pane = e.pane, .tab = e.tab, .provider = r.provider, .state = st.rowState(e.state), .name_len = len };
+            @memcpy(out[n].name[0..len], name[0..len]);
+            n += 1;
+        }
+    }
+    return n;
+}
+
+var flash: struct { uid: u64 = 0, tab: ws.Id = 0, until_ms: i64 = 0 } = .{};
+pub const flash_ms: i64 = 700;
+
+/// The row of this tab was just pasted into: the sidebar draws a ring while this holds.
+pub fn flashing(uid: u64, tab: ws.Id, now_ms: i64) bool {
+    return flash.uid == uid and flash.tab == tab and now_ms < flash.until_ms;
+}
+
+fn flashEnded(_: ?*anyopaque) callconv(.c) void {
+    for (window.wins.items) |w| if (!w.dead) @import("../ui/sidebar.zig").redraw(w);
+}
+
+/// "Send selection to": pastes `text` into the prompt of one agent tab (never sends it). The row flashes;
+/// the tab is selected (and its window brought forward) only with `select`. Null when it went in, else why not.
+pub fn sendTo(t: Target, text: []const u8, select: bool) ?[]const u8 {
+    const e = find(t.uid, t.pane) orelse return "That agent tab is gone.";
+    if (pasteIntoAgent(e, text)) |why| return why;
+    const w = window.byUid(e.uid) orelse return null;
+    flash = .{ .uid = e.uid, .tab = e.tab, .until_ms = u.nowMs() + flash_ms };
+    u.onMainAfter(@intCast(flash_ms + 50), null, flashEnded);
+    if (select) {
+        w.model.select(e.tab);
+        window.changed(w);
+        w.ns.msgSend(void, "makeKeyAndOrderFront:", .{@as(?*anyopaque, null)});
+    } else @import("../ui/sidebar.zig").redraw(w);
+    return null;
 }
 
 pub fn copyText(text: []const u8) void {

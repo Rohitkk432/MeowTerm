@@ -12,6 +12,8 @@ const wnd = @import("window.zig");
 const commands = @import("commands.zig");
 const zoom = @import("zoom.zig");
 const overlay = @import("overlay.zig");
+const presets_ui = @import("presets.zig");
+const persist = @import("../model/persist.zig");
 const gpa = std.heap.c_allocator;
 const W = look.welcome;
 
@@ -21,9 +23,45 @@ var arena: std.heap.ArenaAllocator = std.heap.ArenaAllocator.init(std.heap.c_all
 var list: []const []const u8 = &.{};
 var lit: ?usize = null;
 var hover_btn = false;
+/// The saved workspace presets, from `arena`; up to `max_presets` show under the recent folders.
+var presets: []const persist.PresetInfo = &.{};
+var lit_preset: ?usize = null;
+const max_presets: usize = 4;
+
+fn presetCount() usize {
+    return @min(presets.len, max_presets);
+}
+
+/// Where the Presets block starts: under the recent folders, or under the button when there are none.
+fn presetsTop() f64 {
+    const L = recents.welcomeLayout();
+    const shown = @min(list.len, W.recent_rows);
+    const end = if (shown > 0) L.rows_y + @as(f64, @floatFromInt(shown)) * W.recent_pitch - look.space.xs else L.button_y + W.button_h;
+    return end + W.gap;
+}
+
+fn presetRowRect(i: usize) u.Rect {
+    return .{ .x = content_x, .y = presetsTop() + W.recent_head_h + W.recent_head_gap + @as(f64, @floatFromInt(i)) * W.recent_pitch, .w = W.content_w, .h = W.recent_pitch - look.space.xs };
+}
+
+/// The window's height: the recent folders' own, plus the Presets block when there is one.
+fn totalHeight() f64 {
+    const base = recents.welcomeHeight(@min(list.len, W.recent_rows));
+    const n = presetCount();
+    if (n == 0) return base;
+    const rows_end = presetsTop() + W.recent_head_h + W.recent_head_gap + @as(f64, @floatFromInt(n)) * W.recent_pitch - look.space.xs;
+    return @max(base, rows_end + W.pad_v);
+}
+
+fn loadPresets() void {
+    presets = presets_ui.list(arena.allocator());
+}
 
 fn load() void {
     _ = arena.reset(.free_all);
+    list = &.{};
+    presets = &.{};
+    defer loadPresets();
     var db: [600]u8 = undefined;
     var pb: [700]u8 = undefined;
     const d = paths.supportDir(&db) orelse return;
@@ -86,7 +124,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     u.rectFill(b);
     const L = recents.welcomeLayout();
     drawMark(L.mark_y);
-    drawCentred("MeowTerm", L.title_y, look.font.display, pal.text, .semibold);
+    drawCentred("MeowTerm", L.title_y, look.font.display, pal.text, .rounded_semibold);
     drawCentred("Open a folder to start", L.subtitle_y, look.font.body, pal.secondary, .regular);
     const br = buttonRect();
     // The reference design's prominent button: the one primary look of `draw.button`; the symbol and the label sit over it (K2).
@@ -95,6 +133,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const sx = br.x + W.button_pad_x;
     draw.symbolAt("folder", sx + W.button_icon_box / 2, br.y + br.h / 2, W.button_icon, look.weight.medium, pal.background, 1);
     draw.textMid(button_label, sx + W.button_icon_box + W.button_icon_gap, br.y + br.h / 2, tw + 4, look.font.body, pal.background, .medium);
+    drawPresets(pal);
     if (list.len == 0) return;
     draw.textFace("Recent", content_x + look.space.lg, L.recent_y, W.content_w, look.font.caption, pal.tertiary, .medium);
     for (list[0..@min(list.len, W.recent_rows)], 0..) |f, i| {
@@ -113,6 +152,43 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const room = @max(0, r.x + r.w - 10 - (nx + nw + look.space.xl));
         const pw = @min(draw.textWidth(parent, look.font.caption, .regular) + 2, room);
         draw.textCut(parent, .head, r.x + r.w - 10 - pw, cy, pw, look.font.caption, pal.tertiary);
+    }
+}
+
+fn drawPresets(pal: @import("theme.zig").Palette) void {
+    const n = presetCount();
+    if (n == 0) return;
+    draw.textFace("Presets", content_x + look.space.lg, presetsTop(), W.content_w, look.font.caption, pal.tertiary, .medium);
+    for (presets[0..n], 0..) |p, i| {
+        const r = presetRowRect(i);
+        if (lit_preset != null and lit_preset.? == i) draw.fillRound(r, look.radius.control, pal.surface, 1);
+        const cy = r.y + r.h / 2;
+        draw.symbolAt("square.stack.3d.up", r.x + 17, cy, look.font.label, look.weight.regular, pal.secondary, 1);
+        const nx = r.x + 35;
+        var db: [96]u8 = undefined;
+        const detail = presets_ui.detail(&db, p);
+        const dw = @min(draw.textWidth(detail, look.font.caption, .regular) + 2, r.w * 0.5);
+        const nw = @min(draw.textWidth(p.name, look.font.body, .medium), @max(0, r.w - 45 - dw - look.space.xl));
+        draw.textMid(p.name, nx, cy, nw + 2, look.font.body, pal.text, .medium);
+        draw.textMid(detail, r.x + r.w - 10 - dw, cy, dw, look.font.caption, pal.tertiary, .regular);
+    }
+}
+
+fn presetAt(p: u.Point) ?usize {
+    for (0..presetCount()) |i| {
+        const r = presetRowRect(i);
+        if (p.y >= r.y and p.y < r.y + r.h and p.x >= r.x and p.x < r.x + r.w) return i;
+    }
+    return null;
+}
+
+fn openPreset(i: usize) void {
+    if (i >= presets.len) return;
+    const name = gpa.dupe(u8, presets[i].name) catch return;
+    defer gpa.free(name);
+    // Open first: closing the last window would quit the app.
+    if (presets_ui.open(name)) {
+        if (win) |w| w.msgSend(void, "close", .{});
     }
 }
 
@@ -138,6 +214,7 @@ fn rowAt(p: u.Point) ?usize {
 
 /// the reference design `.help(folder.path)`: the tooltip of a recent row is the full path.
 fn tooltipFor(_: u.Id, p: u.Point) ?[]const u8 {
+    if (presetAt(p) != null) return "Open this workspace preset in a new window";
     return if (rowAt(p)) |i| list[i] else null;
 }
 
@@ -161,6 +238,7 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
         const r = rowRect(i);
         if (p.y >= r.y and p.y < r.y + r.h and p.x >= r.x and p.x < r.x + r.w) return open(i);
     }
+    if (presetAt(p)) |i| return openPreset(i);
 }
 
 fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
@@ -173,9 +251,11 @@ fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
         const r = rowRect(i);
         if (p.y >= r.y and p.y < r.y + r.h and p.x >= r.x and p.x < r.x + r.w) row = i;
     }
-    if (over != hover_btn or row != lit) {
+    const prow = presetAt(p);
+    if (over != hover_btn or row != lit or prow != lit_preset) {
         hover_btn = over;
         lit = row;
+        lit_preset = prow;
         v.msgSend(void, "setNeedsDisplay:", .{true});
     }
 }
@@ -202,7 +282,8 @@ pub fn rezoom() void {
 pub fn show() void {
     load();
     lit = null;
-    const h = recents.welcomeHeight(@min(list.len, W.recent_rows));
+    lit_preset = null;
+    const h = totalHeight();
     if (win) |w| {
         base_h = h;
         zoom.fitWindow(w, W.w, h);

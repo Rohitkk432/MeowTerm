@@ -21,18 +21,51 @@ const runtime = @import("../ghostty/runtime.zig");
 const history_ui = @import("historyui.zig");
 const fsutil = @import("../agent/fsutil.zig");
 const usage = @import("../agent/usage.zig");
+const ll = @import("../agent/launch_layout.zig");
+const history = @import("../model/history.zig");
+const gitwatch = @import("../agent/gitwatch.zig");
+const snippets = @import("../model/snippets.zig");
+const paths = @import("../app/paths.zig");
+const agent_state = @import("../agent/state.zig");
 const Win = window.Win;
 const Part = bl.Part;
 
 var view_class: ?objc.Class = null;
 var hover_part: ?Part = null;
-var hover_launch: ?usize = null;
+/// The part of the launch strip under the pointer.
+var hover_launch: ?ll.Kind = null;
 
-pub const claude_color = theme.Color.rgb(0xF5, 0x9A, 0x55);
-pub const kiro_color = theme.Color.rgb(0x9A, 0x6B, 0xFF);
+/// Provider marks: Claude's orange and Kiro's grey, each darkened on a light theme to stay readable.
+extern fn CFAbsoluteTimeGetCurrent() f64;
+
+fn nowMs() i64 {
+    return @intFromFloat(CFAbsoluteTimeGetCurrent() * 1000.0);
+}
+
+/// One rule for every meter: the accent, amber from 70 percent, red from 85 (agent/state.zig `meterLevel`).
+fn meterColor(frac: f64, p: theme.Palette) theme.Color {
+    return switch (agent_state.meterLevel(frac)) {
+        .ok => p.accent,
+        .warn => p.warning,
+        .danger => p.danger,
+    };
+}
+
+pub fn claudeColor() theme.Color {
+    return if (window.palette.is_light) theme.Color.rgb(0xc4, 0x62, 0x3f) else theme.Color.rgb(0xd9, 0x77, 0x57);
+}
+
+pub fn kiroColor() theme.Color {
+    return if (window.palette.is_light) theme.Color.rgb(0x55, 0x56, 0x5e) else theme.Color.rgb(0xc9, 0xc9, 0xd1);
+}
+
+fn onListing() void {
+    for (window.wins.items) |w| if (!w.dead) w.agent_view.msgSend(void, "setNeedsDisplay:", .{true});
+}
 
 pub fn create(w: *Win) objc.Object {
     manager.on_change = onChange;
+    manager.on_listing = onListing;
     const class = view_class orelse blk: {
         view_class = u.defineClass("NSView", "MTAgentBar", "mt_win", .{
             .{ "isFlipped", isFlipped },
@@ -159,6 +192,7 @@ fn build(w: *Win, e: *manager.Entry, width: f64, f: *Frame) void {
         setStr(&f.effort, &f.effort_len, "Effort: {s}{s}", .{ pe orelse r.effortName().?, if (pe != null) " · pending" else "" });
         f.input.set(.effort, chipW(f.effort[0..f.effort_len], true), chipW("", false));
     }
+    f.input.set(.snippets, chipW("Snippets", true), chipW("", false));
     if (e.noticeText(now)) |n| {
         f.notice = true;
         setStr(&f.session, &f.session_len, "{s}", .{n});
@@ -166,7 +200,8 @@ fn build(w: *Win, e: *manager.Entry, width: f64, f: *Frame) void {
     if (f.session_len > 0) f.input.set(.session, draw.textWidth(f.session[0..f.session_len], z(look.font.caption), .mono) + z(34), z(34));
     if (r.context) |ctx| {
         f.context = ctx;
-        f.input.set(.context, z(120), z(120));
+        const cw = z(look.agent_bar.ctx_bar_x + look.agent_bar.ctx_bar_w + look.agent_bar.ctx_pct_gap + look.agent_bar.ctx_pct_w);
+        f.input.set(.context, cw, cw);
     }
     const btn = z(look.agent_bar.control_h);
     if (r.provider == .claude) f.input.set(.remote, btn, btn);
@@ -202,7 +237,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
 fn chip(x: f64, wd: f64, cy: f64, label: []const u8, sym: [:0]const u8, hot: bool, show_label: bool) void {
     const p = window.palette;
     const r = u.Rect{ .x = x, .y = cy - z(bl.chip_h) / 2, .w = wd, .h = z(bl.chip_h) };
-    draw.fillRound(r, z(look.radius.control), p.surface, if (hot) 1 else look.alpha.tab_hover);
+    draw.fillRound(r, z(look.radius.control), p.surface, if (hot) 1 else look.alpha.chip_rest);
     draw.strokeRound(r, z(look.radius.control), p.text, look.alpha.border, look.stroke.hairline);
     draw.symbolAt(sym, x + z(chip_pad + icon / 2), cy, z(look.font.caption), look.weight.medium, p.secondary, 1);
     if (show_label) draw.textMid(label, x + z(chip_pad + icon + look.agent_bar.chip_gap), cy, wd - z(chip_pad * 2 + icon + look.agent_bar.chip_gap + chev), z(look.font.label), p.text, .regular);
@@ -229,6 +264,7 @@ fn drawBar(w: *Win, e: *manager.Entry, b: u.Rect, p: theme.Palette) void {
             .mode => chip(it.x, it.w, cy, f.mode[0..f.mode_len], modeSymbol(r.modeId() orelse (if (r.provider == .claude) "default" else "vibe")), hot, !short),
             .model => chip(it.x, it.w, cy, f.model[0..f.model_len], "cpu", hot, !short),
             .effort => chip(it.x, it.w, cy, f.effort[0..f.effort_len], "dial.medium", hot, !short),
+            .snippets => chip(it.x, it.w, cy, "Snippets", "text.quote", hot, !short),
             .session => {
                 const copied = e.copied_until > fsutil.now();
                 const color = if (f.notice) p.accent else p.secondary;
@@ -243,7 +279,14 @@ fn drawBar(w: *Win, e: *manager.Entry, b: u.Rect, p: theme.Palette) void {
                 const bh = z(A.ctx_bar_h);
                 draw.fillRound(.{ .x = bx, .y = cy - bh / 2, .w = bw, .h = bh }, bh / 2, p.text, 0.12);
                 const frac = std.math.clamp(f.context, 0, 1);
-                if (frac > 0) draw.fillRound(.{ .x = bx, .y = cy - bh / 2, .w = @max(bh, bw * frac), .h = bh }, bh / 2, if (frac > 0.85) p.danger else p.accent, 1);
+                if (frac > 0) draw.fillRound(.{ .x = bx, .y = cy - bh / 2, .w = @max(bh, bw * frac), .h = bh }, bh / 2, meterColor(frac, p), 1);
+                // Crossing 85 percent: one 400 ms pulse of a ring round the bar. Not under Reduce Motion.
+                if (!overlay.reduceMotion() and e.ctx_pulse_ms > 0) {
+                    const t = @as(f64, @floatFromInt(nowMs() - e.ctx_pulse_ms)) / look.agent_bar.pulse_ms;
+                    if (t >= 0 and t < 1) draw.strokeRound(.{ .x = bx - z(2), .y = cy - bh / 2 - z(2), .w = bw + z(4), .h = bh + z(4) }, bh / 2 + z(2), p.danger, 1 - @abs(2 * t - 1), look.stroke.emphasis);
+                }
+                // Whisker ticks at a quarter, a half and three quarters, a point above and below the bar.
+                for (A.ctx_ticks) |t| draw.fillRect(.{ .x = bx + @round(bw * t), .y = cy - bh / 2 - z(1), .w = z(look.stroke.hairline), .h = bh + z(2) }, p.text, 0.28);
                 var pb: [8]u8 = undefined;
                 const pct = std.fmt.bufPrint(&pb, "{d:.0}%", .{frac * 100}) catch "";
                 draw.textMid(pct, bx + bw + z(look.agent_bar.ctx_pct_gap), cy, z(look.agent_bar.ctx_pct_w), z(look.font.caption), p.secondary, .regular);
@@ -264,64 +307,128 @@ fn drawBar(w: *Win, e: *manager.Entry, b: u.Rect, p: theme.Palette) void {
     }
 }
 
-const launch_providers = [_]manager.Provider{ .claude, .kiro };
-
-fn launchRects(b: u.Rect, out: *[2]u.Rect) usize {
-    const c = &runtime.settings;
-    var n: usize = 0;
-    var x: f64 = z(bl.pad);
-    if (c.agent_launch == .menu) {
-        out[0] = .{ .x = x, .y = (b.h - z(look.agent_bar.control_h)) / 2, .w = z(look.agent_bar.launch_menu_w), .h = z(look.agent_bar.control_h) };
-        return 1;
-    }
-    for (launch_providers) |p| {
-        if (!manager.enabled(p)) continue;
-        const name = control.providerName(p);
-        const wd = draw.textWidth(name, z(look.font.label), .medium) + z(look.agent_bar.launch_extra);
-        out[n] = .{ .x = x, .y = (b.h - z(look.agent_bar.control_h)) / 2, .w = wd, .h = z(look.agent_bar.control_h) };
-        x += wd + z(bl.gap);
-        n += 1;
-    }
-    return n;
+fn provOf(k: ll.Kind) ?manager.Provider {
+    return switch (k) {
+        .claude, .claude_chev => .claude,
+        .kiro, .kiro_chev => .kiro,
+        else => null,
+    };
 }
 
-fn launchProvider(i: usize) manager.Provider {
-    const c = &runtime.settings;
-    var n: usize = 0;
-    for (launch_providers) |p| {
-        if (!manager.enabled(p)) continue;
-        if (n == i) return p;
-        n += 1;
+/// What the strip shows for the active tab: the plan and the texts of the folder pill and the Continue chip.
+const LaunchFrame = struct {
+    plan: ll.Plan,
+    folder: [160]u8 = undefined,
+    folder_len: usize = 0,
+    cont_title: [140]u8 = undefined,
+    cont_len: usize = 0,
+    cont: ?history.Summary = null,
+};
+
+fn chipMainW(p: manager.Provider) f64 {
+    return z(look.agent_bar.label_x) + draw.textWidth(control.providerName(p), z(look.font.label), .medium) + z(look.agent_bar.launch_pad_r);
+}
+
+/// The newest chat in the tab's folder among the agents that are offered and installed.
+fn continueTarget(folder: []const u8) ?history.Summary {
+    var best: ?history.Summary = null;
+    for (launch_providers) |pv| {
+        if (!manager.enabled(pv) or !manager.installed(pv)) continue;
+        const s = history.latestIn(manager.storePtr(), manager.sessions(), pv, folder) orelse continue;
+        if (best == null or s.updated > best.?.updated) best = s;
     }
-    _ = c;
-    return .claude;
+    return best;
+}
+
+fn launchFrame(w: *Win, width: f64) LaunchFrame {
+    var f = LaunchFrame{ .plan = .{} };
+    var in = ll.Input{ .chev = z(look.agent_bar.launch_chev_w) };
+    if (manager.enabled(.claude)) in.claude = chipMainW(.claude);
+    if (manager.enabled(.kiro)) in.kiro = chipMainW(.kiro);
+    const cwd = w.model.activeCwd(w.model.active);
+    if (cwd) |folder| if (folder.len > 0) {
+        manager.ensureListing(600);
+        var branch: []const u8 = "";
+        if (runtime.settings.tab_git) {
+            gitwatch.touch(folder, false);
+            if (gitwatch.lookup(folder)) |g| branch = g.branch;
+        }
+        const base = std.fs.path.basename(folder);
+        const joined: ?[]const u8 = if (branch.len > 0) (std.fmt.bufPrint(&f.folder, "{s} \u{b7} {s}", .{ base, branch }) catch null) else null;
+        if (joined) |t| {
+            f.folder_len = t.len;
+        } else {
+            f.folder_len = @min(base.len, f.folder.len);
+            @memcpy(f.folder[0..f.folder_len], base[0..f.folder_len]);
+        }
+        in.folder = z(look.agent_bar.folder_pad) * 2 + z(look.agent_bar.folder_glyph) + z(look.space.xs) + draw.textWidth(f.folder[0..f.folder_len], z(look.font.caption), .regular);
+        f.cont = continueTarget(folder);
+        if (f.cont) |c| {
+            const title = history.displayTitle(manager.storePtr(), c);
+            const t = std.fmt.bufPrint(&f.cont_title, "Continue: {s}", .{title}) catch f.cont_title[0..0];
+            f.cont_len = t.len;
+            in.cont = @min(z(look.agent_bar.cont_pad) * 2 + z(look.font.caption) + z(look.space.xs) + draw.textWidth(t, z(look.font.caption), .medium), z(look.agent_bar.cont_max));
+            in.cont_min = z(look.agent_bar.cont_min);
+        }
+    };
+    f.plan = ll.plan(width, in);
+    return f;
+}
+
+const launch_providers = [_]manager.Provider{ .claude, .kiro };
+
+fn launchHot(k: ll.Kind) bool {
+    return hover_launch != null and hover_launch.? == k;
 }
 
 fn drawLaunch(w: *Win, b: u.Rect, p: theme.Palette) void {
-    _ = w;
-    var rects: [2]u.Rect = undefined;
-    const n = launchRects(b, &rects);
     const c = &runtime.settings;
+    const cy = @floor(b.h / 2);
+    const ch = z(look.agent_bar.control_h);
     if (c.agent_launch == .menu) {
-        const r = rects[0];
+        const r = u.Rect{ .x = z(bl.pad), .y = cy - ch / 2, .w = z(look.agent_bar.launch_menu_w), .h = ch };
         const hot = hover_launch != null;
-        draw.fillRound(r, z(look.radius.control), p.surface, if (hot) 1 else look.alpha.tab_hover);
+        draw.fillRound(r, z(look.radius.control), p.surface, if (hot) 1 else look.alpha.chip_rest);
         draw.strokeRound(r, z(look.radius.control), p.text, look.alpha.border, look.stroke.hairline);
         draw.symbolAt("terminal", r.x + z(look.agent_bar.mark_x), r.y + r.h / 2, z(look.font.caption), look.weight.medium, p.secondary, 1);
         draw.textMid("Start agent", r.x + z(28), r.y + r.h / 2, r.w - z(44), z(look.font.label), p.text, .regular);
         draw.symbolAt("chevron.up", r.x + r.w - z(12), r.y + r.h / 2, z(look.font.caption - 1), look.weight.medium, p.tertiary, 1);
         return;
     }
-    var i: usize = 0;
-    while (i < n) : (i += 1) {
-        const prov = launchProvider(i);
-        const r = rects[i];
-        const hot = hover_launch != null and hover_launch.? == i;
-        const ok = manager.installed(prov);
-        draw.fillRound(r, z(look.radius.control), p.surface, if (hot) 1 else look.alpha.tab_hover);
-        draw.strokeRound(r, z(look.radius.control), p.text, look.alpha.border, look.stroke.hairline);
-        draw.providerMark(prov == .claude, r.x + z(look.agent_bar.mark_x), r.y + r.h / 2, z(look.agent_bar.mark), if (ok) p.text else p.tertiary, if (prov == .claude) claude_color else kiro_color);
-        draw.textMid(control.providerName(prov), r.x + z(look.agent_bar.label_x), r.y + r.h / 2, r.w - z(34), z(look.font.label), if (ok) p.text else p.tertiary, .medium);
+    const f = launchFrame(w, b.w);
+    for (f.plan.items[0..f.plan.n]) |it| {
+        switch (it.kind) {
+            .claude, .kiro => {
+                const prov = provOf(it.kind).?;
+                const cv = f.plan.find(if (prov == .claude) .claude_chev else .kiro_chev).?;
+                const whole = u.Rect{ .x = it.x, .y = cy - ch / 2, .w = it.w + cv.w, .h = ch };
+                const ok = manager.installed(prov);
+                draw.fillRound(whole, z(look.radius.control), p.surface, look.alpha.chip_rest);
+                if (launchHot(it.kind)) draw.fillRound(.{ .x = it.x, .y = whole.y, .w = it.w, .h = ch }, z(look.radius.control), p.surface_hover, look.alpha.tool_hover);
+                if (launchHot(if (prov == .claude) .claude_chev else .kiro_chev)) draw.fillRound(.{ .x = cv.x, .y = whole.y, .w = cv.w, .h = ch }, z(look.radius.control), p.surface_hover, look.alpha.tool_hover);
+                draw.strokeRound(whole, z(look.radius.control), p.text, look.alpha.border, look.stroke.hairline);
+                draw.fillRect(.{ .x = cv.x, .y = whole.y + z(look.space.sm), .w = look.stroke.hairline, .h = ch - 2 * z(look.space.sm) }, p.text, look.alpha.border);
+                draw.providerMark(prov == .claude, it.x + z(look.agent_bar.mark_x), cy, z(look.agent_bar.mark), if (ok) p.text else p.tertiary, if (prov == .claude) claudeColor() else kiroColor());
+                draw.textMid(control.providerName(prov), it.x + z(look.agent_bar.label_x), cy, it.w - z(look.agent_bar.label_x), z(look.font.label), if (ok) p.text else p.tertiary, .medium);
+                draw.symbolAt("chevron.down", cv.x + cv.w / 2, cy, z(look.font.caption - 2), look.weight.medium, p.tertiary, 1);
+            },
+            .claude_chev, .kiro_chev => {},
+            .folder => {
+                const r = u.Rect{ .x = it.x, .y = cy - ch / 2, .w = it.w, .h = ch };
+                draw.fillRound(r, ch / 2, p.text, look.alpha.pill_rest);
+                draw.symbolAt("folder", r.x + z(look.agent_bar.folder_pad) + z(look.agent_bar.folder_glyph) / 2, cy, z(look.font.caption), look.weight.regular, p.tertiary, 1);
+                const tx = r.x + z(look.agent_bar.folder_pad) + z(look.agent_bar.folder_glyph) + z(look.space.xs);
+                draw.textMid(f.folder[0..f.folder_len], tx, cy, r.x + r.w - tx - z(look.agent_bar.folder_pad), z(look.font.caption), p.secondary, .regular);
+            },
+            .cont => {
+                const r = u.Rect{ .x = it.x, .y = cy - ch / 2, .w = it.w, .h = ch };
+                draw.fillRound(r, z(look.radius.control), p.accent, if (launchHot(.cont)) look.alpha.selected_focused else look.alpha.group_wash);
+                draw.strokeRound(r, z(look.radius.control), p.accent, look.alpha.line, look.stroke.hairline);
+                draw.symbolAt("arrow.uturn.forward", r.x + z(look.agent_bar.cont_pad) + z(look.font.caption) / 2, cy, z(look.font.caption), look.weight.medium, p.accent, 1);
+                const tx = r.x + z(look.agent_bar.cont_pad) + z(look.font.caption) + z(look.space.xs);
+                draw.textMid(f.cont_title[0..f.cont_len], tx, cy, r.x + r.w - tx - z(look.agent_bar.cont_pad), z(look.font.caption), p.accent, .medium);
+            },
+        }
     }
 }
 
@@ -331,11 +438,14 @@ fn pointOf(self: u.Id, event: u.Id) u.Point {
     return u.obj(self).msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(event).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
 }
 
-fn launchAt(b: u.Rect, p: u.Point) ?usize {
-    var rects: [2]u.Rect = undefined;
-    const n = launchRects(b, &rects);
-    for (rects[0..n], 0..) |r, i| if (p.x >= r.x and p.x < r.x + r.w and p.y >= r.y and p.y < r.y + r.h) return i;
-    return null;
+fn launchAt(w: *Win, b: u.Rect, p: u.Point) ?ll.Kind {
+    if (runtime.settings.agent_launch == .menu) {
+        const ch = z(look.agent_bar.control_h);
+        const r = u.Rect{ .x = z(bl.pad), .y = @floor(b.h / 2) - ch / 2, .w = z(look.agent_bar.launch_menu_w), .h = ch };
+        return if (p.x >= r.x and p.x < r.x + r.w and p.y >= r.y and p.y < r.y + r.h) .claude else null;
+    }
+    const f = launchFrame(w, b.w);
+    return f.plan.kindAt(p.x);
 }
 
 fn partAt(w: *Win, e: *manager.Entry, b: u.Rect, x: f64) ?Part {
@@ -355,7 +465,7 @@ fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
         hover_part = part;
         hover_launch = null;
     } else {
-        const l = launchAt(b, p);
+        const l = launchAt(w, b, p);
         changed = l != hover_launch;
         hover_launch = l;
         hover_part = null;
@@ -380,11 +490,63 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
         const it = f.plan.find(part).?;
         return barClick(w, e, part, .{ .x = it.x, .y = b.h }, self);
     }
-    const i = launchAt(b, p) orelse return;
+    const kind = launchAt(w, b, p) orelse return;
     if (runtime.settings.agent_launch == .menu) return launchMenu(w, self, .{ .x = z(bl.pad), .y = 0 });
-    const prov = launchProvider(i);
-    if (!manager.installed(prov)) return overlay.alert(w.ns, "Not installed", if (prov == .claude) "Claude Code was not found. Install it from its website, then open a new tab." else "Kiro CLI was not found. Install it from its website, then open a new tab.");
-    manager.launch(w, prov);
+    menu_win = w;
+    const option = u.obj(ev).getProperty(u64, "modifierFlags") & (1 << 19) != 0;
+    const f = launchFrame(w, b.w);
+    switch (kind) {
+        .claude, .kiro => {
+            const prov = provOf(kind).?;
+            if (!manager.installed(prov)) return notInstalled(w, prov);
+            // Option-click continues the last chat of this folder, when there is one.
+            if (option) if (lastIn(w, prov)) |last| return manager.launchResume(w, last);
+            manager.launch(w, prov);
+        },
+        .claude_chev, .kiro_chev => {
+            const prov = provOf(kind).?;
+            if (!manager.installed(prov)) return notInstalled(w, prov);
+            const cv = f.plan.find(kind).?;
+            chevronMenu(w, self, prov, .{ .x = cv.x, .y = b.h });
+        },
+        .cont => if (f.cont) |c| manager.launchResume(w, c),
+        .folder => {},
+    }
+}
+
+fn notInstalled(w: *Win, prov: manager.Provider) void {
+    overlay.alert(w.ns, "Not installed", if (prov == .claude) "Claude Code was not found. Install it from its website, then open a new tab." else "Kiro CLI was not found. Install it from its website, then open a new tab.");
+}
+
+/// The newest chat of `prov` in the active tab's folder.
+fn lastIn(w: *Win, prov: manager.Provider) ?history.Summary {
+    const folder = w.model.activeCwd(w.model.active) orelse return null;
+    return history.latestIn(manager.storePtr(), manager.sessions(), prov, folder);
+}
+
+// The chevron menu of an agent chip: a new chat, the last one of this folder, or a pick from History.
+const T_LAUNCH: i64 = 6000;
+
+fn chevronMenu(w: *Win, view_u: u.Id, prov: manager.Provider, at: u.Point) void {
+    var tb: [160]u8 = undefined;
+    const last = lastIn(w, prov);
+    const cont_title: []const u8 = if (last) |l| (std.fmt.bufPrint(&tb, "Continue last in this folder: {s}", .{history.displayTitle(manager.storePtr(), l)}) catch "Continue last in this folder") else "Continue last in this folder";
+    const base = T_LAUNCH + @as(i64, @intFromEnum(prov)) * 10;
+    const items = [_]overlay.Item{
+        .{ .title = "New session", .tag = base },
+        .{ .title = cont_title, .tag = base + 1, .enabled = last != null },
+        .{ .title = "Pick from History", .tag = base + 2 },
+    };
+    popUp(w, u.obj(view_u), at, &items);
+}
+
+fn launchPicked(w: *Win, code: i64) void {
+    const prov: manager.Provider = @enumFromInt(@as(u1, @intCast(@divTrunc(code, 10))));
+    switch (@mod(code, 10)) {
+        0 => manager.launch(w, prov),
+        1 => if (lastIn(w, prov)) |l| manager.launchResume(w, l),
+        else => history_ui.openFor(w, prov),
+    }
 }
 
 // Menus
@@ -454,6 +616,7 @@ fn barClick(w: *Win, e: *manager.Entry, part: Part, at: u.Point, view_u: u.Id) v
             for (levels, 0..) |l, i| items[i] = .{ .title = l, .tag = T_EFFORT + @as(i64, @intCast(i)), .checked = if (r.effortName()) |cur| std.mem.eql(u8, cur, l) else false };
             popUp(w, view, at, items[0..levels.len]);
         },
+        .snippets => snippetsMenu(w, e, view, at),
         .session => manager.copyResume(e),
         .remote => manager.toggleRemote(e),
         .stop => manager.stop(e),
@@ -471,6 +634,66 @@ fn barClick(w: *Win, e: *manager.Entry, part: Part, at: u.Point, view_u: u.Id) v
             popUp(w, view, at, &items);
         },
     }
+}
+
+// Snippets: ~/.config/meowterm/snippets.toml (model/snippets.zig). Choosing one pastes it into the prompt
+// with the same checks as "Send selection to" and never sends it.
+
+const T_SNIP: i64 = 7000;
+const T_SNIP_OPEN: i64 = 7999;
+var snip_arena: ?std.heap.ArenaAllocator = null;
+var snip_list: []snippets.Snippet = &.{};
+
+fn loadSnippets() void {
+    if (snip_arena) |*a| a.deinit();
+    snip_arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+    snip_list = &.{};
+    var pb: [600]u8 = undefined;
+    const path = paths.snippetsFile(&pb) orelse return;
+    const bytes = paths.readAll(snip_arena.?.allocator(), path) orelse return;
+    snip_list = snippets.parse(snip_arena.?.allocator(), bytes);
+}
+
+fn snippetProvider(p: manager.Provider) snippets.Provider {
+    return if (p == .claude) .claude else .kiro;
+}
+
+fn snippetsMenu(w: *Win, e: *manager.Entry, view: objc.Object, at: u.Point) void {
+    const r = e.reading() orelse return;
+    loadSnippets();
+    var items: [snippets.max_snippets + 2]overlay.Item = undefined;
+    var n: usize = 0;
+    for (snip_list, 0..) |sn, i| {
+        if (!snippets.offered(sn, snippetProvider(r.provider))) continue;
+        items[n] = .{ .title = sn.name, .key = if (sn.agent) |a| (if (a == .claude) "Claude" else "Kiro") else "", .tag = T_SNIP + @as(i64, @intCast(i)) };
+        n += 1;
+    }
+    if (n > 0) {
+        items[n] = .{ .rule = true };
+        n += 1;
+    }
+    items[n] = .{ .title = "Open snippets file\u{2026}", .tag = T_SNIP_OPEN };
+    n += 1;
+    popUp(w, view, at, items[0..n]);
+}
+
+/// Opens the snippets file in a MeowTerm tab. A missing file is created with a short explanation first.
+pub fn openSnippetsFile(w: *Win) void {
+    var pb: [600]u8 = undefined;
+    const path = paths.snippetsFile(&pb) orelse return;
+    if (!fsutil.exists(path)) {
+        paths.makeParents(path);
+        if (!paths.writeAll(path, snippets.template)) return overlay.alert(w.ns, "Could not create the file", "MeowTerm could not write the snippets file.");
+    }
+    @import("files.zig").openFile(w, path, true, true);
+}
+
+fn snippetPicked(w: *Win, tag: i64) void {
+    if (tag == T_SNIP_OPEN) return openSnippetsFile(w);
+    const e = manager.entryOfActive(w) orelse return;
+    const i: usize = @intCast(tag - T_SNIP);
+    if (i >= snip_list.len) return;
+    _ = manager.pasteIntoAgent(e, snip_list[i].text);
 }
 
 /// Config values of the Stay Awake menu rows, in order; the rule has none.
@@ -560,7 +783,7 @@ fn drawMeters(x0: f64, cy: f64, hot: bool, p: theme.Palette) void {
         const bh = z(meter_bar_h);
         draw.fillRound(.{ .x = x, .y = cy - bh / 2, .w = bw, .h = bh }, bh / 2, p.text, 0.12);
         const frac = std.math.clamp(s.pct / 100, 0, 1);
-        if (frac > 0) draw.fillRound(.{ .x = x, .y = cy - bh / 2, .w = @max(bh, bw * frac), .h = bh }, bh / 2, if (frac >= 0.9) p.danger else if (frac >= 0.7) p.warning else p.accent, 1);
+        if (frac > 0) draw.fillRound(.{ .x = x, .y = cy - bh / 2, .w = @max(bh, bw * frac), .h = bh }, bh / 2, meterColor(frac, p), 1);
         x += bw + z(look.space.xs);
         var pb: [8]u8 = undefined;
         const pct = std.fmt.bufPrint(&pb, "{d:.0}%", .{s.pct}) catch "";
@@ -618,6 +841,8 @@ fn usageMenu(w: *Win, view: objc.Object, at: u.Point) void {
 fn menuPicked(_: ?*anyopaque, tag: i64) void {
     const w = menu_win orelse return;
     if (w.dead) return;
+    if (tag >= T_SNIP) return snippetPicked(w, tag);
+    if (tag >= T_LAUNCH) return launchPicked(w, tag - T_LAUNCH);
     if (tag >= T_PROVIDER and tag < T_MODE) return manager.launch(w, @enumFromInt(@as(u1, @intCast(tag - T_PROVIDER))));
     const e = manager.entryOfActive(w) orelse return;
     const r = e.reading() orelse return;
@@ -648,6 +873,15 @@ fn menuPicked(_: ?*anyopaque, tag: i64) void {
 // Tooltips
 
 var awake_tip: [96]u8 = undefined;
+var ctx_tip: [120]u8 = undefined;
+
+/// "Context 78% · 156k of 200k tokens"; the token counts only when the CLI's files give them (Claude does).
+fn contextTip(e: *manager.Entry) []const u8 {
+    const r = e.reading() orelse return "How full the context is";
+    const frac = r.context orelse return "How full the context is";
+    if (r.ctx_window == 0) return std.fmt.bufPrint(&ctx_tip, "Context {d:.0}% full", .{frac * 100}) catch "";
+    return std.fmt.bufPrint(&ctx_tip, "Context {d:.0}% · {d}k of {d}k tokens", .{ frac * 100, r.ctx_used / 1000, r.ctx_window / 1000 }) catch "";
+}
 
 fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
     const w = winOf(self) orelse return null;
@@ -658,8 +892,9 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
             .mode => "Mode",
             .model => "Model",
             .effort => "Effort",
+            .snippets => "Paste a saved prompt. It is not sent: you press Return.",
             .session => "Copy the command that resumes this session",
-            .context => "How full the context is",
+            .context => contextTip(e),
             .remote => "Remote Control",
             .stop => "Stop (⌘.)",
             .reload => "Reload the agent (⌘R)",
@@ -669,10 +904,14 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
             .queue => "Picks made while the agent works run when the turn ends",
         };
     }
-    const i = launchAt(b, p) orelse return null;
+    const kind = launchAt(w, b, p) orelse return null;
     if (runtime.settings.agent_launch == .menu) return "Start an agent in this terminal";
-    const prov = launchProvider(i);
-    return if (manager.installed(prov)) "Start an agent in this terminal" else "Not installed";
+    return switch (kind) {
+        .claude, .kiro => if (manager.installed(provOf(kind).?)) "Start a new chat here. Option-click continues the last one in this folder." else "Not installed",
+        .claude_chev, .kiro_chev => "New session, continue the last one, or pick from History",
+        .folder => w.model.activeCwd(w.model.active),
+        .cont => "Resume the newest chat of this folder",
+    };
 }
 
 /// ⌘H: the history panel opens under the clock in the title row (ui/historyui.zig).

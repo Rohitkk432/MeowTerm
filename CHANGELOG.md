@@ -2,6 +2,33 @@
 
 All notable changes to MeowTerm are recorded here. The version is set in `build.zig.zon`.
 
+## 0.2.0
+
+Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised: on first launch, right click the app and choose Open, or run `xattr -dr com.apple.quarantine /Applications/MeowTerm.app`.
+
+### Added
+
+- Tuxedo skin and a built-in MeowTerm theme (teal) as the default look. Other themes change colours only.
+- Agent signals: a needs-you cue on tabs and a command to jump to the next waiting agent.
+- Command palette.
+- Pinned tabs and keyboard control of the sidebar.
+- History: search, two-line rows and filter chips, with search inside chats.
+- Agent launch strip with chevron menus and a Continue action.
+- Git branch, change state and pull request on terminal rows.
+- Captions on split panes.
+- Settings: search, markers for changed values, and reset.
+- Workspace presets: save and restore a layout from the File menu or the palette.
+- Per-agent launch defaults in Settings.
+- App icon picker.
+
+### Changed
+
+- Kiro sub-agent sessions are filtered out of History.
+
+### Removed
+
+- The file explorer.
+
 ## 0.1.0
 
 First tagged release. Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised: on first launch, right click the app and choose Open, or run `xattr -dr com.apple.quarantine /Applications/MeowTerm.app`.

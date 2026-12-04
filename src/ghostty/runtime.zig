@@ -7,6 +7,7 @@ const u = @import("../app/objc_util.zig");
 const surface_view = @import("surface_view.zig");
 const actions = @import("actions.zig");
 const theme = @import("../ui/theme.zig");
+const builtin = @import("../model/builtin_theme.zig");
 const commands = @import("../ui/commands.zig");
 const window = @import("../ui/window.zig");
 const keys = @import("../ui/keys.zig");
@@ -83,6 +84,20 @@ fn buildConfig() !c.ghostty_config_t {
     return buildOnce(true, true);
 }
 
+/// `theme = <value>` for a saved or previewed theme. The built-in MeowTerm theme is written to a theme file in MeowTerm's
+/// own support folder and named by path, so it works with no Ghostty themes folder.
+fn themeLine(out: []u8, value: []const u8) []const u8 {
+    var fb: [700]u8 = undefined;
+    var pb: [700]u8 = undefined;
+    var rb: [300]u8 = undefined;
+    const file: []const u8 = if (supportFile(&fb, "MeowTerm.theme")) |p| blk: {
+        if (builtin.fileText(&pb)) |text| _ = paths.writeAll(p, text);
+        break :blk p;
+    } else "";
+    const resolved = builtin.resolve(&rb, value, file) orelse return "";
+    return std.fmt.bufPrint(out, "theme = {s}\n", .{resolved}) catch "";
+}
+
 fn removeSupport(name: []const u8) void {
     var pb: [700]u8 = undefined;
     if (supportFile(&pb, name)) |p| _ = std.c.unlink(p);
@@ -95,17 +110,18 @@ fn buildOnce(with_overrides: bool, log_diags: bool) !c.ghostty_config_t {
     c.ghostty_config_load_recursive_files(cfg);
     // theme.conf is regenerated from the saved `theme` key on every load.
     var tb: [700]u8 = undefined;
+    // No saved theme means the built-in MeowTerm theme.
     if (supportFile(&tb, "theme.conf")) |p| {
-        var line: [200]u8 = undefined;
-        const body: []const u8 = if (settings.theme) |t| (std.fmt.bufPrint(&line, "theme = {s}\n", .{t}) catch "") else "";
+        var line: [900]u8 = undefined;
+        const body: []const u8 = themeLine(&line, builtin.effective(settings.theme));
         _ = paths.writeAll(p, body);
         if (body.len > 0) c.ghostty_config_load_file(cfg, p.ptr);
     }
     if (preview) |name| {
         var pb: [700]u8 = undefined;
-        var line: [200]u8 = undefined;
+        var line: [900]u8 = undefined;
         if (supportFile(&pb, "theme-preview.conf")) |p| {
-            _ = paths.writeAll(p, std.fmt.bufPrint(&line, "theme = {s}\n", .{name}) catch "");
+            _ = paths.writeAll(p, themeLine(&line, name));
             c.ghostty_config_load_file(cfg, p.ptr);
         }
     }

@@ -13,7 +13,7 @@ pub const pad: f64 = look.agent_bar.pad;
 /// The session id keeps at least this much room, else it is hidden.
 pub const session_min: f64 = 90;
 
-pub const Part = enum { mode, model, effort, session, context, remote, stop, reload, awake, gauge, meters, queue };
+pub const Part = enum { mode, model, effort, snippets, session, context, remote, stop, reload, awake, gauge, meters, queue };
 const n_parts = @typeInfo(Part).@"enum".field_names.len;
 
 pub const Size = struct {
@@ -52,12 +52,14 @@ pub const Plan = struct {
     }
 };
 
-const left_parts = [_]Part{ .mode, .model, .effort };
+const left_parts = [_]Part{ .mode, .model, .effort, .snippets };
 const right_parts = [_]Part{ .queue, .context, .remote, .stop, .reload, .awake, .gauge, .meters };
 
 fn visible(p: Part, level: u8) bool {
     return switch (p) {
         .effort => level < 1,
+        // The snippets chip is the last of the left group to go, after the meters.
+        .snippets => level < 4,
         .meters => level < 3,
         .gauge => level < 4,
         else => true,
@@ -67,7 +69,7 @@ fn visible(p: Part, level: u8) bool {
 fn widthOf(i: Input, p: Part, level: u8) f64 {
     const s = i.sizes[@intFromEnum(p)];
     // Only the chips carry labels; the other parts keep one size.
-    const chip = p == .mode or p == .model or p == .effort;
+    const chip = p == .mode or p == .model or p == .effort or p == .snippets;
     return if (chip and level >= 2) s.short else s.full;
 }
 
@@ -195,5 +197,16 @@ test "absent parts take no room" {
 test "one control height in both bar states, centred on a whole point" {
     try std.testing.expectEqual(look.agent_bar.control_h, chip_h);
     try std.testing.expect(height - chip_h >= 8);
-    try std.testing.expectEqual(@floor(height / 2), @as(f64, 14));
+    try std.testing.expectEqual(@floor(height / 2), @as(f64, 16));
+}
+
+test "the snippets chip sits after the chips, shows short from level 2, and is the last of the left group to go" {
+    var i = sample();
+    i.set(.snippets, 96, 26);
+    const wide = plan(1400, i);
+    try t.expect(wide.find(.snippets).?.x > wide.find(.effort).?.x);
+    try t.expectEqual(@as(f64, 96), wide.find(.snippets).?.w);
+    const short = plan(560, i);
+    try t.expect(short.level >= 2 and short.find(.snippets).?.w == 26);
+    try t.expect(plan(300, i).find(.snippets) == null);
 }

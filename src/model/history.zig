@@ -303,6 +303,11 @@ pub const Summary = struct {
     updated: i64 = 0,
     created: i64 = 0,
     folder: []const u8 = "",
+    /// The git branch the session recorded (Claude writes it on each line; Kiro does not). Empty when unknown.
+    branch: []const u8 = "",
+    /// The file that holds the conversation (Claude's `.jsonl`, Kiro's `messages.jsonl`); empty when unknown.
+    /// Only ever read, for the message count and the search inside chats.
+    path: []const u8 = "",
     /// Set by the caller when a tab runs this session and works.
     running: bool = false,
 };
@@ -310,6 +315,50 @@ pub const Summary = struct {
 pub fn displayTitle(store: *const Store, s: Summary) []const u8 {
     if (store.get(s.provider, s.id)) |m| if (m.title) |t| return t;
     return s.title;
+}
+
+/// Why the list is empty. The panel says which one, and offers what fits.
+pub const EmptyCause = enum { loading, archived, deleted, filtered, no_agent, nothing };
+
+/// `filtered`: a search or a filter is on. `agent_ready`: Claude or Kiro is installed and switched on.
+pub fn emptyCause(busy: bool, view: View, filtered: bool, agent_ready: bool) EmptyCause {
+    if (busy) return .loading;
+    if (view == .archived) return .archived;
+    if (view == .deleted) return .deleted;
+    if (filtered) return .filtered;
+    if (!agent_ready) return .no_agent;
+    return .nothing;
+}
+
+pub fn emptyTitle(c: EmptyCause) []const u8 {
+    return switch (c) {
+        .loading => "Loading\u{2026}",
+        .archived => "No archived chats",
+        .deleted => "No deleted chats",
+        .filtered => "No chats match",
+        .no_agent => "No agent is ready",
+        .nothing => "No chats yet",
+    };
+}
+
+pub fn emptyBody(c: EmptyCause) []const u8 {
+    return switch (c) {
+        .loading => "",
+        .archived => "Chats you archive are kept here.",
+        .deleted => "Chats you delete from History are listed here.",
+        .filtered => "Clear the search and the filters to see every chat.",
+        .no_agent => "Chats appear here once Claude or Kiro is installed and switched on in Settings > Agents.",
+        .nothing => "Chats from Claude and Kiro appear here once you start one in this folder.",
+    };
+}
+
+test "empty cause: busy first, then the view, then filters, then missing agents" {
+    try std.testing.expectEqual(EmptyCause.loading, emptyCause(true, .archived, true, false));
+    try std.testing.expectEqual(EmptyCause.archived, emptyCause(false, .archived, true, false));
+    try std.testing.expectEqual(EmptyCause.filtered, emptyCause(false, .live, true, false));
+    try std.testing.expectEqual(EmptyCause.no_agent, emptyCause(false, .live, false, false));
+    try std.testing.expectEqual(EmptyCause.nothing, emptyCause(false, .live, false, true));
+    try std.testing.expect(emptyBody(.nothing).len > 0 and emptyTitle(.nothing).len > 0);
 }
 
 pub const View = enum { live, archived, deleted };
@@ -326,6 +375,9 @@ pub const Query = struct {
     sort: Sort = .updated,
     /// Also match the folder name and the session id.
     extra_search: bool = true,
+    /// Asked for a session whose title and folder did not match: true when the chat's own text matched
+    /// (the search inside chats, which runs on a worker thread and fills this in when it is done).
+    content_match: ?*const fn (Provider, []const u8) bool = null,
     now: i64 = 0,
 };
 
@@ -347,7 +399,53 @@ fn matchesText(store: *const Store, s: Summary, q: Query) bool {
         if (std.ascii.findIgnoreCase(std.fs.path.basename(s.folder), needle) != null) return true;
         if (std.ascii.findIgnoreCase(s.id, needle) != null) return true;
     }
+    if (q.content_match) |f| return f(s.provider, s.id);
     return false;
+}
+
+/// Whether the title (the name shown in the row) holds the query. A row that matches only through its
+/// folder, its id or the chat's text shows another line under the title.
+pub fn titleMatches(store: *const Store, s: Summary, text: []const u8) bool {
+    const needle = std.mem.trim(u8, text, " \t");
+    return needle.len > 0 and std.ascii.findIgnoreCase(displayTitle(store, s), needle) != null;
+}
+
+/// The second line of a row: folder name, branch and message count, joined by " · ", for what is known.
+/// `folder` is the whole path (its last part is shown). The wide window has a folder column, so it passes `show_folder` false.
+pub fn metaLine(buf: []u8, folder: []const u8, branch: []const u8, messages: ?u32, show_folder: bool) []const u8 {
+    var n: usize = 0;
+    const base = std.fs.path.basename(folder);
+    if (show_folder and base.len > 0) n = put(buf, n, base);
+    if (branch.len > 0) {
+        if (n > 0) n = put(buf, n, " \u{b7} ");
+        n = put(buf, n, branch);
+    }
+    if (messages) |m| {
+        if (n > 0) n = put(buf, n, " \u{b7} ");
+        const t = std.fmt.bufPrint(buf[n..], "{d} {s}", .{ m, if (m == 1) "message" else "messages" }) catch "";
+        n += t.len;
+    }
+    return buf[0..n];
+}
+
+fn put(buf: []u8, at: usize, text: []const u8) usize {
+    const k = @min(text.len, buf.len - at);
+    @memcpy(buf[at .. at + k], text[0..k]);
+    return at + k;
+}
+
+/// The newest session of `provider` whose folder is `folder`, among those not archived or deleted.
+/// Null when there is none. "Continue last in this folder" resumes it.
+pub fn latestIn(store: *const Store, sums: []const Summary, provider: Provider, folder: []const u8) ?Summary {
+    if (folder.len == 0) return null;
+    var best: ?Summary = null;
+    for (sums) |s| {
+        if (s.provider != provider or !std.mem.eql(u8, s.folder, folder)) continue;
+        const f = flags(store, s);
+        if (f.archived or f.deleted) continue;
+        if (best == null or s.updated > best.?.updated) best = s;
+    }
+    return best;
 }
 
 fn flags(store: *const Store, s: Summary) struct { starred: bool, archived: bool, deleted: bool } {
@@ -977,4 +1075,45 @@ test "legacy import: stars, deletes, names and archive, provider by listing or i
     // Bad input imports nothing.
     const none = importKore(&st, "oops", null, "[]", "{}", &known);
     try std.testing.expectEqual(@as(usize, 0), none.starred + none.renamed + none.archived);
+}
+
+fn contentYes(_: Provider, id: []const u8) bool {
+    return std.mem.eql(u8, id, "inside");
+}
+
+test "a chat whose text matched is listed, and the title test says the row matched elsewhere" {
+    const gpa = std.testing.allocator;
+    var st = Store.init(gpa);
+    defer st.deinit();
+    const sums = [_]Summary{ sum(.claude, "t", "Parser fix", 3), sum(.claude, "inside", "Other", 2), sum(.claude, "no", "Nothing", 1) };
+    const idx = try filter(gpa, &st, &sums, .{ .text = "parser", .content_match = contentYes });
+    defer gpa.free(idx);
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, idx);
+    try std.testing.expect(titleMatches(&st, sums[0], "parser"));
+    try std.testing.expect(!titleMatches(&st, sums[1], "parser"));
+    try std.testing.expect(!titleMatches(&st, sums[0], "  "));
+}
+
+test "latestIn: newest live session of one agent in one folder" {
+    const gpa = std.testing.allocator;
+    var st = Store.init(gpa);
+    defer st.deinit();
+    var sums = [_]Summary{ sum(.claude, "old", "A", 1), sum(.claude, "new", "B", 9), sum(.kiro, "k", "C", 20), sum(.claude, "arch", "D", 30) };
+    sums[3].folder = "/w/app";
+    try st.setArchived(.claude, "arch", true, 5);
+    try std.testing.expectEqualStrings("new", latestIn(&st, &sums, .claude, "/w/app").?.id);
+    try std.testing.expectEqualStrings("k", latestIn(&st, &sums, .kiro, "/w/app").?.id);
+    try std.testing.expect(latestIn(&st, &sums, .claude, "/w/other") == null);
+    try std.testing.expect(latestIn(&st, &sums, .claude, "") == null);
+}
+
+test "meta line: folder, branch and count, whatever is known" {
+    var b: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("proj \u{b7} main \u{b7} 42 messages", metaLine(&b, "/w/proj", "main", 42, true));
+    try std.testing.expectEqualStrings("proj \u{b7} 1 message", metaLine(&b, "/w/proj", "", 1, true));
+    try std.testing.expectEqualStrings("main \u{b7} 3 messages", metaLine(&b, "/w/proj", "main", 3, false));
+    try std.testing.expectEqualStrings("billing-api", metaLine(&b, "/x/billing-api", "", null, true));
+    try std.testing.expectEqualStrings("", metaLine(&b, "", "", null, true));
+    var tiny: [4]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 4), metaLine(&tiny, "/w/projects", "", null, true).len);
 }

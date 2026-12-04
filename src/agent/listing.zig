@@ -11,7 +11,7 @@ const history = @import("../model/history.zig");
 pub const Summary = history.Summary;
 pub const chunk = 128 * 1024;
 
-const ClaudeInfo = struct { title: []const u8, updated: i64, created: i64, cwd: []const u8 };
+const ClaudeInfo = struct { title: []const u8, updated: i64, created: i64, cwd: []const u8, branch: []const u8 = "" };
 
 fn jsonStrAfter(line: []const u8, key: []const u8) ?[]const u8 {
     const p = std.mem.indexOf(u8, line, key) orelse return null;
@@ -67,6 +67,7 @@ const Acc = struct {
     updated: i64 = 0,
     created: i64 = 0,
     cwd: ?[]const u8 = null,
+    branch: ?[]const u8 = null,
 };
 
 fn feed(arena: std.mem.Allocator, buf: []const u8, drop_first: bool, st: *Acc) void {
@@ -80,6 +81,9 @@ fn feed(arena: std.mem.Allocator, buf: []const u8, drop_first: bool, st: *Acc) v
         if (line.len < 8) continue;
         if (st.cwd == null) if (jsonStrAfter(line, "\"cwd\":\"")) |c| {
             st.cwd = arena.dupe(u8, c) catch null;
+        };
+        if (st.branch == null) if (jsonStrAfter(line, "\"gitBranch\":\"")) |b| {
+            if (b.len > 0) st.branch = arena.dupe(u8, b) catch null;
         };
         if (std.mem.indexOf(u8, line, "\"type\":\"custom-title\"") != null) {
             if (jsonStrAfter(line, "\"customTitle\":\"")) |t| st.custom = arena.dupe(u8, t) catch st.custom;
@@ -109,7 +113,7 @@ pub fn claudeSummary(arena: std.mem.Allocator, head: []const u8, tail: []const u
     feed(arena, head, false, &st);
     feed(arena, tail, partial_tail, &st);
     const title = st.custom orelse st.ai orelse st.prompt orelse return null;
-    return .{ .title = title, .updated = st.updated, .created = st.created, .cwd = st.cwd orelse "" };
+    return .{ .title = title, .updated = st.updated, .created = st.created, .cwd = st.cwd orelse "", .branch = st.branch orelse "" };
 }
 
 /// Scans every project folder of Claude's config directory. `only_key` limits it to one project key.
@@ -142,6 +146,8 @@ pub fn scanClaude(arena: std.mem.Allocator, only_key: ?[]const u8) []Summary {
                 .updated = if (info.updated > 0) info.updated else if (st) |s| s.mtime else 0,
                 .created = info.created,
                 .folder = info.cwd,
+                .branch = info.branch,
+                .path = arena.dupe(u8, fpath) catch "",
             }) catch break;
         }
     }
@@ -285,7 +291,11 @@ pub fn scanKiroFiles(arena: std.mem.Allocator, subs: *std.ArrayList([]const u8))
             var jb: [1000]u8 = undefined;
             const jp = fsutil.pathZ(&jb, "{s}/{s}/session.json", .{ hp, n }) orelse continue;
             const bytes = fsutil.readFile(arena, jp, 1024 * 1024) orelse continue;
-            if (kiroClassify(arena, bytes, subs)) |s| out.append(arena, s) catch break;
+            if (kiroClassify(arena, bytes, subs)) |s| {
+                var item = s;
+                if (fsutil.pathZ(&jb, "{s}/{s}/messages.jsonl", .{ hp, n })) |mp| item.path = arena.dupe(u8, mp) catch "";
+                out.append(arena, item) catch break;
+            }
         }
     }
     return out.items;
@@ -436,4 +446,16 @@ test "E2E fixture chats list: compact claude lines with a string prompt, kiro ti
     const k = kiroFromSessionJson(a, "{\"id\":\"sess_e2e0\",\"title\":\"Refactor the sidebar\",\"lastModifiedAt\":1795000000000,\"createdAt\":1794999940000,\"workspacePaths\":[\"/w/p\"]}").?;
     try std.testing.expectEqual(@as(i64, 1795000000), k.updated);
     try std.testing.expectEqual(@as(i64, 1794999940), k.created);
+}
+
+test "claude summary records the git branch of the first line that has one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text =
+        "{\"type\":\"user\",\"cwd\":\"/w/p\",\"gitBranch\":\"\",\"timestamp\":\"2026-11-30T10:00:00.000Z\",\"message\":{\"content\":\"Hi there\"}}\n" ++
+        "{\"type\":\"assistant\",\"cwd\":\"/w/p\",\"gitBranch\":\"fix/parser\",\"timestamp\":\"2026-11-30T10:01:00.000Z\",\"message\":{}}\n" ++
+        "{\"type\":\"assistant\",\"gitBranch\":\"later\",\"timestamp\":\"2026-11-30T10:02:00.000Z\",\"message\":{}}\n";
+    try std.testing.expectEqualStrings("fix/parser", claudeSummary(a, text, "", false).?.branch);
+    try std.testing.expectEqualStrings("", claudeSummary(a, "{\"type\":\"user\",\"message\":{\"content\":\"x\"}}\n", "", false).?.branch);
 }

@@ -4,6 +4,7 @@
 const std = @import("std");
 const panes = @import("panes.zig");
 const boardhist = @import("boardhist.zig");
+const fileindex = @import("fileindex.zig");
 
 pub const Id = u64;
 pub const Dir = panes.Dir;
@@ -17,6 +18,8 @@ pub const Tab = struct {
     icon: ?[]u8 = null,
     color: ?u8 = null,
     badge: bool = false,
+    /// Pinned tabs form a block at the top of the item list, outside any group (`normalizePins`).
+    pinned: bool = false,
     panes: panes.Tree,
     active_pane: Id,
 
@@ -412,6 +415,7 @@ pub const Window = struct {
                 try self.items.items[loc.item].group.tabs.insert(self.gpa, j + 1, t);
             } else try self.items.insert(self.gpa, loc.item + 1, .{ .tab = t });
         } else try self.items.append(self.gpa, .{ .tab = t });
+        self.normalizePins();
         if (opts.focus or was_empty) self.select(id);
     }
 
@@ -861,6 +865,7 @@ pub const Window = struct {
             const g = self.group(c.group).?;
             try g.tabs.insert(self.gpa, @min(c.sub_index, g.tabs.items.len), t);
         } else try self.items.insert(self.gpa, @min(c.item_index, self.items.items.len), .{ .tab = t });
+        self.normalizePins();
         self.select(created.tab);
         return created;
     }
@@ -903,7 +908,9 @@ pub const Window = struct {
 
     /// Moves a tab to a gap. Indices in `place` count the list as it was before the move.
     pub fn moveTab(self: *Window, id: Id, place: Place) !void {
-        if (self.locate(id) == null) return;
+        const here = self.locate(id) orelse return;
+        // A pinned tab stays in the pinned block; a drop on a group does not take it.
+        if (self.tabAt(here).pinned and place == .group) return;
         const ex = self.extract(id).?;
         var p = place;
         switch (p) {
@@ -922,7 +929,48 @@ pub const Window = struct {
             self.items.append(self.gpa, .{ .tab = ex.tab }) catch {};
             return e;
         };
+        self.normalizePins();
         if (self.active == id) self.select(id);
+    }
+
+    /// Number of pinned tabs. They are the first items of the list.
+    pub fn pinnedCount(self: *const Window) usize {
+        var n: usize = 0;
+        for (self.items.items) |it| {
+            if (it != .tab or !it.tab.pinned) break;
+            n += 1;
+        }
+        return n;
+    }
+
+    /// Pins a tab (it leaves its group and joins the end of the pinned block) or unpins it (it stays just under the block).
+    pub fn setPinned(self: *Window, id: Id, pinned: bool) !void {
+        const loc = self.locate(id) orelse return error.NoSuchTab;
+        if (self.tabAt(loc).pinned == pinned) return;
+        if (pinned) {
+            const ex = self.extract(id).?;
+            var t = ex.tab;
+            t.pinned = true;
+            self.items.insert(self.gpa, self.pinnedCount(), .{ .tab = t }) catch |e| {
+                self.items.append(self.gpa, .{ .tab = t }) catch {};
+                return e;
+            };
+        } else self.tabAt(loc).pinned = false;
+        self.normalizePins();
+        if (self.active == id) self.select(id);
+    }
+
+    /// The pinned-block invariant: pinned tabs are top-level and first, in their old order; a pinned tab found in a group
+    /// (a restored file edited by hand) loses its pin.
+    pub fn normalizePins(self: *Window) void {
+        for (self.items.items) |*it| if (it.* == .group) for (it.group.tabs.items) |*t| {
+            t.pinned = false;
+        };
+        var front: usize = 0;
+        for (self.items.items, 0..) |it, i| if (it == .tab and it.tab.pinned) {
+            std.mem.rotate(Item, self.items.items[front .. i + 1], i - front);
+            front += 1;
+        };
     }
 
     /// Moves a tab so that it ends at position `index` among all tabs (0-based, clamped to the last).
@@ -942,6 +990,7 @@ pub const Window = struct {
         const it = self.items.orderedRemove(gi);
         const at = @min(if (gi < gap) gap - 1 else gap, self.items.items.len);
         try self.items.insert(self.gpa, at, it);
+        self.normalizePins();
     }
 
     pub fn firstUnusedColor(self: *const Window) u8 {
@@ -967,6 +1016,8 @@ pub const Window = struct {
     /// group holding the target and then the dragged tab. Returns the group id.
     pub fn groupOnto(self: *Window, dragged: Id, target: Id) !Id {
         if (dragged == target) return error.SameTab;
+        if (self.tab(dragged)) |d| if (d.pinned) return error.Pinned;
+        if (self.tab(target)) |d| if (d.pinned) return error.Pinned;
         const tl = self.locate(target) orelse return error.NoSuchTab;
         if (self.locate(dragged) == null) return error.NoSuchTab;
         if (tl.sub != null) {
@@ -991,6 +1042,7 @@ pub const Window = struct {
     pub fn groupTab(self: *Window, id: Id) !Id {
         const loc = self.locate(id) orelse return error.NoSuchTab;
         if (loc.sub != null) return self.items.items[loc.item].group.id;
+        if (self.tabAt(loc).pinned) return error.Pinned;
         const gid = try self.newGroupAt(loc.item, "Group");
         const g = self.group(gid).?;
         const moved = self.items.orderedRemove(loc.item + 1);
@@ -1054,6 +1106,31 @@ pub const Window = struct {
             .group => |g| {
                 try out.append(self.gpa, .{ .header = g.id });
                 for (g.tabs.items) |t| if (!g.folded or t.id == self.active) try out.append(self.gpa, .{ .tab = t.id });
+            },
+        };
+    }
+
+    /// True when `needle` fuzzy-matches the tab's title or its folder's name (type to find in the sidebar).
+    pub fn tabMatches(self: *const Window, id: Id, needle: []const u8) bool {
+        if (needle.len == 0) return true;
+        if (fileindex.fuzzy(needle, self.displayTitle(id)) != null) return true;
+        const cwd = self.activeCwd(id) orelse return false;
+        return fileindex.fuzzy(needle, std.fs.path.basename(cwd)) != null;
+    }
+
+    /// The rows left by a type-to-find query: every matching tab, folded groups included, and the header of a group that
+    /// has a match. An empty query gives `rows`.
+    pub fn rowsMatching(self: *const Window, out: *std.ArrayList(Row), needle: []const u8) !void {
+        if (needle.len == 0) return self.rows(out);
+        for (self.items.items) |it| switch (it) {
+            .tab => |t| if (self.tabMatches(t.id, needle)) try out.append(self.gpa, .{ .tab = t.id }),
+            .group => |g| {
+                var any = false;
+                for (g.tabs.items) |t| if (self.tabMatches(t.id, needle)) {
+                    if (!any) try out.append(self.gpa, .{ .header = g.id });
+                    any = true;
+                    try out.append(self.gpa, .{ .tab = t.id });
+                };
             },
         };
     }
@@ -1195,7 +1272,9 @@ pub const Window = struct {
     pub fn adoptTab(self: *Window, group_id: ?Id, t: Tab) !void {
         if (group_id) |gid| {
             const g = self.group(gid) orelse return error.NoSuchGroup;
-            try g.tabs.append(self.gpa, t);
+            var member = t;
+            member.pinned = false;
+            try g.tabs.append(self.gpa, member);
         } else try self.items.append(self.gpa, .{ .tab = t });
     }
 
@@ -1875,4 +1954,66 @@ test "a closed board comes back with its sections, folders and files" {
     try std.testing.expectEqualStrings("Review", t.panes.findSection(sids.items[1]).?.name);
     try std.testing.expectEqualStrings("/work", t.panes.find(b.pane).?.cwd.?);
     try std.testing.expectEqualStrings("/tmp/notes.md", t.panes.find(slot).?.path.?);
+}
+
+test "pinned tabs form a block at the top and stay there" {
+    var w = Window.init(t_alloc);
+    defer w.deinit();
+    const t = try makeTabs(&w, 4);
+    try w.setPinned(t[2], true);
+    try w.setPinned(t[3], true);
+    try std.testing.expectEqual(@as(usize, 2), w.pinnedCount());
+    var buf: [8]Id = undefined;
+    try std.testing.expectEqualSlices(Id, &.{ t[2], t[3], t[0], t[1] }, ids(&w, &buf));
+    // An unpinned tab dropped into the block lands under it; a pinned tab dropped low stays in the block.
+    try w.moveTab(t[0], .{ .top = 0 });
+    try std.testing.expectEqualSlices(Id, &.{ t[2], t[3], t[0], t[1] }, ids(&w, &buf));
+    try w.moveTab(t[2], .{ .top = 4 });
+    try std.testing.expectEqualSlices(Id, &.{ t[3], t[2], t[0], t[1] }, ids(&w, &buf));
+    // A new tab opened after a pinned active tab goes below the block.
+    w.select(t[3]);
+    const n = try w.newTab(.{ .where = .after_active });
+    try std.testing.expectEqual(@as(usize, 2), w.pinnedCount());
+    try std.testing.expectEqual(n.tab, ids(&w, &buf)[2]);
+    try w.setPinned(t[3], false);
+    try std.testing.expectEqual(@as(usize, 1), w.pinnedCount());
+    try w.check();
+}
+
+test "a pinned tab refuses a group and leaves its group when pinned" {
+    var w = Window.init(t_alloc);
+    defer w.deinit();
+    const t = try makeTabs(&w, 3);
+    const g = try w.groupOnto(t[1], t[0]);
+    try w.setPinned(t[1], true);
+    try std.testing.expectEqual(@as(?Id, null), w.groupOf(t[1]));
+    try std.testing.expectEqual(@as(usize, 1), w.pinnedCount());
+    try std.testing.expect(w.group(g) != null);
+    try std.testing.expectError(error.Pinned, w.groupOnto(t[1], t[2]));
+    try std.testing.expectError(error.Pinned, w.groupTab(t[1]));
+    try w.moveTab(t[1], .{ .group = .{ .id = g, .index = 0 } });
+    try std.testing.expectEqual(@as(?Id, null), w.groupOf(t[1]));
+    try w.check();
+}
+
+test "type to find keeps matching tabs and the groups that hold them" {
+    var w = Window.init(t_alloc);
+    defer w.deinit();
+    const t = try makeTabs(&w, 3);
+    try w.setUserTitle(t[0], "api refactor");
+    try w.setUserTitle(t[1], "release notes");
+    try w.setUserTitle(t[2], "scratch");
+    const g = try w.groupOnto(t[1], t[0]);
+    w.setFolded(g, true);
+    var rs: std.ArrayList(Row) = .empty;
+    defer rs.deinit(t_alloc);
+    try w.rowsMatching(&rs, "rel");
+    try std.testing.expectEqual(@as(usize, 2), rs.items.len);
+    try std.testing.expectEqual(Row{ .header = g }, rs.items[0]);
+    try std.testing.expectEqual(Row{ .tab = t[1] }, rs.items[1]);
+    rs.clearRetainingCapacity();
+    try w.rowsMatching(&rs, "zzzz");
+    try std.testing.expectEqual(@as(usize, 0), rs.items.len);
+    try w.rowsMatching(&rs, "");
+    try std.testing.expect(rs.items.len >= 2);
 }

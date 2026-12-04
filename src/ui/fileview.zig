@@ -1754,7 +1754,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const last = i + 1 == row.n;
         const lit = fv.crumb_hot == i or (open_end != null and open_end.? == row.seg_end[i]);
         const ch = crumbH();
-        if (lit) draw.fillRound(.{ .x = sl.x, .y = rh / 2 - ch / 2, .w = sl.w, .h = ch }, z(look.radius.chip), p.surface, look.alpha.row_hover_window);
+        if (lit) draw.fillRound(.{ .x = sl.x, .y = rh / 2 - ch / 2, .w = sl.w, .h = ch }, z(look.radius.chip), p.accent, look.alpha.row_hover_window);
         var tx = sl.x + z(E.crumb_pad_x);
         var room = sl.w - 2 * z(E.crumb_pad_x);
         const tint: ?theme.Color = if (last and fv.notice == .deleted) p.danger else null;
@@ -1833,7 +1833,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         for (placed[0..n]) |si| {
             const hot = fv.status_hot != null and fv.status_hot.? == si.kind;
             // the reference design StatusItem: `Row.hover(.window)` (surface at 60 percent) on the chip, the text steps to `text`.
-            if (hot and statusrow.clickable(si.kind)) draw.fillRound(.{ .x = si.x, .y = sy + sh / 2 - z(status_chip_h) / 2, .w = si.w, .h = z(status_chip_h) }, z(look.radius.chip), p.surface, look.alpha.row_hover_window);
+            if (hot and statusrow.clickable(si.kind)) draw.fillRound(.{ .x = si.x, .y = sy + sh / 2 - z(status_chip_h) / 2, .w = si.w, .h = z(status_chip_h) }, z(look.radius.chip), p.accent, look.alpha.row_hover_window);
             var tb: [96]u8 = undefined;
             const txt = statusText(fv, si.kind, &tb);
             draw.textMid(txt, si.text_x, sy + sh / 2, si.w + 2, fs2, if (hot and statusrow.clickable(si.kind)) p.text else p.secondary, .digits);

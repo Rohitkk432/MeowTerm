@@ -21,7 +21,13 @@ const panes = @import("../model/panes.zig");
 const notify = @import("../app/notify.zig");
 const panel = @import("panel.zig");
 const files = @import("files.zig");
+const palette = @import("palette.zig");
+const notifications = @import("notifications.zig");
+const sendsel = @import("sendsel.zig");
+const presets = @import("presets.zig");
 const boardui = @import("boardui.zig");
+const state_mod = @import("../agent/state.zig");
+const confirm_flag = @import("confirm.zig");
 const bridge = @import("../ipc/app_host.zig");
 const Surface = surface_view.Surface;
 const gpa = std.heap.c_allocator;
@@ -123,6 +129,13 @@ pub fn run(a: keys.Action) void {
         // Cmd+R reloads a file tab; with a terminal in front it goes on reloading the agent (R5).
         .reload_agent => if (!files.reloadActive(w)) if (agents.entryOfActive(w)) |e| agents.reload(e),
         .stay_awake => agents.cycleAwake(),
+        .jump_waiting => jumpToWaiting(w),
+        .close_idle_agents => closeIdleAgents(w),
+        .command_palette => palette.show(w),
+        .toggle_pin => togglePin(w, w.model.active),
+        .open_notifications => notifications.toggle(w),
+        .send_selection => sendsel.showForActive(w),
+        .save_preset => presets.saveFlow(w),
         .reload_config => runtime.reload(),
         .focus_sidebar => if (runtime.settings.vertical_tabs) sidebar.focusSidebar(w),
         .focus_pane => window.focusPane(w),
@@ -322,8 +335,104 @@ pub fn closeTabUser(w: *Win, id: ws.Id) void {
 }
 
 fn closeTabChecked(w: *Win, id: ws.Id) void {
+    if (agents.closeInfo(w, id)) |ci| {
+        // An idle agent with nothing running has nothing to lose: no question.
+        if (ci.state == .idle) return doClosePane2(w, id);
+        if (state_mod.closeNeedsAsk(ci.state)) return askAgentClose(w, id, ci);
+    }
     if (tabBusy(w, id) or agentWorking(w, id)) return askClose(w, .tab, id, "Close this tab?", if (agentWorking(w, id)) "An agent is working in it. Closing the tab ends it." else "A process is still running in it. Closing it ends the process.", "Close");
     doClosePane2(w, id);
+}
+
+/// The question for a tab whose agent works or waits: it names the tab and the agent, says what closing does, and keeps Keep
+/// as the default button.
+fn askAgentClose(w: *Win, id: ws.Id, ci: agents.CloseInfo) void {
+    const req = gpa.create(CloseReq) catch return;
+    req.* = .{ .uid = w.uid, .kind = .tab, .id = id };
+    var tb: [160]u8 = undefined;
+    const title = std.fmt.bufPrint(&tb, "Close \"{s}\"?", .{w.model.displayTitle(id)}) catch "Close this tab?";
+    var bb: [200]u8 = undefined;
+    const body = state_mod.closeBody(&bb, ci.provider, ci.state, ci.secs, ci.resumable);
+    if (confirm_flag.auto_answer) |answer| {
+        if (answer) closeConfirmed(req) else closeDeclined(req);
+        return;
+    }
+    overlay.dialog(w.ns, .{ .title = title, .body = body, .buttons = &.{ .{ .label = "Close", .role = .danger }, .{ .label = "Keep", .role = .default } } }, req, agentCloseAnswer);
+}
+
+fn agentCloseAnswer(ctx: ?*anyopaque, button: usize, _: []const u8) void {
+    if (button == 0) closeConfirmed(ctx) else closeDeclined(ctx);
+}
+
+/// Pins the tab, or unpins it when it is pinned (⌥⌘P and the tab menu).
+pub fn togglePin(w: *Win, id: ws.Id) void {
+    const t = w.model.tab(id) orelse return;
+    w.model.setPinned(id, !t.pinned) catch |e| return fail("pin tab", e);
+    window.changed(w);
+}
+
+/// ⇧⌘U: the tab whose agent has waited longest for you.
+pub fn jumpToWaiting(w: *Win) void {
+    if (agents.waiting(w).oldest) |id| selectTab(w, id);
+}
+
+const IdleReq = struct { uid: u64, n: usize, tabs: [overlay.max_keeps]ws.Id };
+
+/// Close Idle Agents: lists the agents idle past the Settings limit (2 hours when dimming is off), each with a Keep box. Nothing
+/// closes by itself; the tabs left unticked close when Close is chosen.
+pub fn closeIdleAgents(w: *Win) void {
+    const set = state_mod.idleDimSecs(runtime.settings.agent_idle_dim);
+    const limit: i64 = if (set > 0) set else 2 * 3600;
+    var found: [overlay.max_keeps]agents.IdleAgent = undefined;
+    const n = agents.idleAgents(w, limit, &found);
+    var eb: [12]u8 = undefined;
+    var hb: [96]u8 = undefined;
+    const over = std.fmt.bufPrint(&hb, "idle for {s} or more", .{state_mod.elapsedText(&eb, limit)}) catch "idle";
+    if (n == 0) {
+        var bb: [160]u8 = undefined;
+        return overlay.alert(w.ns, "No idle agents", std.fmt.bufPrint(&bb, "No agent in this window has been {s}.", .{over}) catch "");
+    }
+    const req = gpa.create(IdleReq) catch return;
+    req.* = .{ .uid = w.uid, .n = n, .tabs = undefined };
+    var lines: [overlay.max_keeps][]const u8 = undefined;
+    var lb: [overlay.max_keeps][160]u8 = undefined;
+    for (found[0..n], 0..) |f, i| {
+        req.tabs[i] = f.tab;
+        var tb: [12]u8 = undefined;
+        lines[i] = std.fmt.bufPrint(&lb[i], "{s} · {s}", .{ w.model.displayTitle(f.tab), state_mod.elapsedText(&tb, f.secs) }) catch "";
+    }
+    var bb: [200]u8 = undefined;
+    const body = std.fmt.bufPrint(&bb, "{d} agent{s} {s}. Tick Keep on any you want to leave open.", .{ n, if (n == 1) "" else "s", over }) catch "";
+    overlay.dialog(w.ns, .{ .title = "Close idle agents", .body = body, .list = lines[0..n], .keep_list = true, .buttons = &.{ .{ .label = "Keep all" }, .{ .label = "Close", .role = .danger } } }, req, idleAnswer);
+}
+
+fn idleAnswer(ctx: ?*anyopaque, button: usize, kept: []const u8) void {
+    const req: *IdleReq = @ptrCast(@alignCast(ctx.?));
+    defer gpa.destroy(req);
+    if (button != 1) return;
+    const w = window.byUid(req.uid) orelse return;
+    var i: usize = 0;
+    while (i < req.n) : (i += 1) {
+        var key: [8]u8 = undefined;
+        const k = std.fmt.bufPrint(&key, "{d},", .{i}) catch continue;
+        if (keptHas(kept, k)) continue;
+        // closeTabUser asks about unsaved files first; the agent is idle, so it adds no question of its own.
+        if (w.model.tab(req.tabs[i]) != null) closeTabUser(w, req.tabs[i]);
+    }
+}
+
+/// True when `kept` ("0,2,") holds the whole number `k` ("2,"): not as the tail of "12,".
+fn keptHas(kept: []const u8, k: []const u8) bool {
+    var it = std.mem.splitScalar(u8, kept, ',');
+    const want = k[0 .. k.len - 1];
+    while (it.next()) |x| if (std.mem.eql(u8, x, want)) return true;
+    return false;
+}
+
+test "kept line numbers match whole numbers" {
+    try std.testing.expect(keptHas("0,2,", "2,"));
+    try std.testing.expect(!keptHas("12,", "2,"));
+    try std.testing.expect(!keptHas("", "0,"));
 }
 
 fn doClosePane2(w: *Win, id: ws.Id) void {
@@ -444,6 +553,8 @@ pub fn activity(s: *Surface, kind: notify.Kind) void {
         u.log("badge: tab {d} has activity", .{s.tab});
         window.chrome(w);
     }
+    // A command that ended in a tab you were not looking at is an event for the bell.
+    if (kind == .finished and background_tab and !in_panel) if (w.model.tabOfPane(s.pane)) |tab| notifications.record(.finished, w, tab, "Command finished");
     notify.alert(kind, background_tab);
 }
 

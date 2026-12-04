@@ -66,8 +66,19 @@ pub fn restoreState() void {
     u.cls("NSGraphicsContext").msgSend(void, "restoreGraphicsState", .{});
 }
 
-/// `digits` is the system font with equal-width digits; `code` is the Code font card's.
-pub const Face = enum { regular, bold, medium, semibold, mono, italic, strike, digits, code };
+/// `digits` is the system font with equal-width digits; `code` is the Code font card's. `rounded` (medium) and
+/// `rounded_semibold` are SF Rounded: the Tuxedo face of names, group headers and titles.
+pub const Face = enum { regular, bold, medium, semibold, mono, italic, strike, digits, code, rounded, rounded_semibold };
+
+/// The system font at `weight` in the rounded design; the plain system font when the design is not available.
+pub fn roundedFont(size: f64, weight: f64) objc.Object {
+    const nsfont = u.cls("NSFont");
+    const base = nsfont.msgSend(objc.Object, "systemFontOfSize:weight:", .{ size, weight });
+    const desc = base.msgSend(objc.Object, "fontDescriptor", .{}).msgSend(objc.Object, "fontDescriptorWithDesign:", .{u.str("NSCTFontUIFontDesignRounded").value});
+    if (desc.value == null) return base;
+    const f = nsfont.msgSend(objc.Object, "fontWithDescriptor:size:", .{ desc.value, size });
+    return if (f.value == null) base else f;
+}
 
 fn attrs(size: f64, c: theme.Color, face: Face) objc.Object {
     return attrsCut(size, c, face, 4);
@@ -83,6 +94,8 @@ fn attrsCut(size: f64, c: theme.Color, face: Face, cut: i64) objc.Object {
         .medium => nsfont.msgSend(objc.Object, "systemFontOfSize:weight:", .{ size, @as(f64, 0.23) }),
         // NSFontWeightSemibold.
         .semibold => nsfont.msgSend(objc.Object, "systemFontOfSize:weight:", .{ size, @as(f64, 0.3) }),
+        .rounded => roundedFont(size, 0.23),
+        .rounded_semibold => roundedFont(size, 0.3),
         .mono => nsfont.msgSend(objc.Object, "monospacedSystemFontOfSize:weight:", .{ size, @as(f64, 0) }),
         .digits => nsfont.msgSend(objc.Object, "monospacedDigitSystemFontOfSize:weight:", .{ size, @as(f64, 0) }),
         .code => @import("render/common.zig").monoFont(size, false),
@@ -126,6 +139,64 @@ pub fn activityBand(r: u.Rect, tint: theme.Color, phase: f64) void {
     const grad = u.cls("NSGradient").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithColors:", .{colors.value});
     defer grad.msgSend(void, "release", .{});
     grad.msgSend(void, "drawInRect:angle:", .{ band_rect, @as(f64, 0) });
+}
+
+/// A ring with a soft glow around it: the shadow of the stroke, in the ring's own colour, `blur` points wide. Used only
+/// by the needs-you cue; nothing else glows.
+pub fn glowRing(r: u.Rect, radius: f64, c: theme.Color, glow_alpha: f64, width: f64, blur: f64) void {
+    saveState();
+    defer restoreState();
+    const sh = u.cls("NSShadow").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "init", .{});
+    defer sh.msgSend(void, "release", .{});
+    sh.msgSend(void, "setShadowBlurRadius:", .{blur});
+    sh.msgSend(void, "setShadowOffset:", .{u.Size{ .w = 0, .h = 0 }});
+    sh.msgSend(void, "setShadowColor:", .{col(c, glow_alpha).value});
+    sh.msgSend(void, "set", .{});
+    strokeRound(r, radius, c, 1, width);
+}
+
+/// A small filled pill with centred text: the "needs you" tag and the count chips. Returns nothing; the caller measures
+/// with `pillWidth` first.
+pub fn pill(r: u.Rect, label: []const u8, size: f64, bg: theme.Color, bg_alpha: f64, fg: theme.Color) void {
+    fillCapsule(r, bg, bg_alpha);
+    const tw = @min(textWidth(label, size, .medium), r.w);
+    textMid(label, r.x + (r.w - tw) / 2, r.y + r.h / 2, tw + 2, size, fg, .medium);
+}
+
+pub fn pillWidth(label: []const u8, size: f64, pad: f64) f64 {
+    return textWidth(label, size, .medium) + 2 * pad;
+}
+
+/// The working cue: three dots of `d` points, `gap` apart, starting at x, centred on cy. Each dot's opacity rises and falls
+/// once per loop, staggered; `phase_ms` is the clock. `still` draws all three at one opacity (Reduce Motion).
+pub fn pawDots(x: f64, cy: f64, d: f64, gap: f64, c: theme.Color, phase_ms: i64, still: bool) void {
+    var k: usize = 0;
+    while (k < 3) : (k += 1) {
+        const a = if (still) look.sidebar.paw_still_alpha else @import("rowanim.zig").pawAlpha(phase_ms, k);
+        col(c, a).msgSend(void, "setFill", .{});
+        const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithOvalInRect:", .{u.Rect{ .x = x + @as(f64, @floatFromInt(k)) * (d + gap), .y = cy - d / 2, .w = d, .h = d }});
+        path.msgSend(void, "fill", .{});
+    }
+}
+
+/// The paw mark of the empty states: a pad and four toes in a square `size` across, centred on (cx, cy).
+pub fn pawMark(cx: f64, cy: f64, size: f64, c: theme.Color, alpha: f64) void {
+    col(c, alpha).msgSend(void, "setFill", .{});
+    const ovals = [_][4]f64{
+        .{ -0.26, 0.12, 0.50, 0.38 }, // pad: x offset, y offset, w, h (fractions of size, from the centre)
+        .{ -0.46, -0.10, 0.17, 0.22 },
+        .{ -0.24, -0.34, 0.17, 0.24 },
+        .{ 0.07, -0.34, 0.17, 0.24 },
+        .{ 0.29, -0.10, 0.17, 0.22 },
+    };
+    for (ovals) |o| {
+        const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithOvalInRect:", .{u.Rect{ .x = cx + o[0] * size, .y = cy + o[1] * size, .w = o[2] * size, .h = o[3] * size }});
+        path.msgSend(void, "fill", .{});
+    }
+}
+
+pub fn pawWidth(d: f64, gap: f64) f64 {
+    return 3 * d + 2 * gap;
 }
 
 /// The reference design's working spinner (the small system `ProgressView`, tinted with the CLI's colour): twelve rounded spokes in a
@@ -224,19 +295,18 @@ pub fn textMid(s: []const u8, x: f64, cy: f64, w: f64, size: f64, c: theme.Color
     textFace(s, x, cy - (size + 5) / 2 + 1, w, size, c, face);
 }
 
-/// the reference design `SubtleButtonStyle`, full size: the one default (`primary`) is the text colour with the background
-/// colour on it; the rest are the surface fill with a hairline; a `danger` one has red words.
+/// Buttons, full size: the one default (`primary`) is the teal accent with the accent foreground on it; the rest are the surface fill with a hairline; a `danger` one has red words.
 pub const ButtonKind = enum { primary, normal, danger };
 
 pub fn button(r: u.Rect, label: []const u8, size: f64, radius: f64, kind: ButtonKind, hot: bool, p: theme.Palette) void {
     if (kind == .primary) {
-        fillRound(r, radius, p.text, if (hot) 0.85 else 1);
+        fillRound(r, radius, p.accent, if (hot) 0.85 else 1);
     } else {
         fillRound(r, radius, if (hot) p.surface_hover else p.surface, 1);
         strokeRound(r, radius, p.text, if (hot) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
     }
     const color = switch (kind) {
-        .primary => p.background,
+        .primary => p.accent_fg,
         .normal => p.text,
         .danger => p.danger,
     };

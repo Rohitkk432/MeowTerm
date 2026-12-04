@@ -349,7 +349,7 @@ fn drawTab(w: *Win, d: *const Data, st: *const State, i: usize, h: f64, p: theme
     const active = d.ids[i] == w.model.active;
     const hovered = st.hover_tab != null and st.hover_tab.? == i;
     const radius = z(look.radius.control); // The reference design `TabItem`: `Radius.control` for the active, hover and drop fills (N20)
-    if (active) draw.fillRound(r, radius, p.surface, 1) else if (hovered) draw.fillRound(r, radius, p.surface, look.alpha.tab_hover);
+    if (active) draw.fillRound(r, radius, p.accent, look.alpha.selected_focused) else if (hovered) draw.fillRound(r, radius, p.accent, look.alpha.tab_hover);
     const gid = w.model.groupOf(t.id);
     // A dragged tab that rested on this one: its outline and wash, in its group's colour or the one a new group takes.
     if (st.group_with != null and st.group_with.? == t.id) {
@@ -388,7 +388,7 @@ fn drawTab(w: *Win, d: *const Data, st: *const State, i: usize, h: f64, p: theme
         .mark => {},
     }
     if (roomy) {
-        if (t.isDirty() and !(hovered and st.hover_close)) draw.fillDot(close_cx, cy, z(look.sidebar.tab_dirty), p.text) else if (show_close) draw.symbolAt("xmark", close_cx, cy, z(look.font.glyph_close), look.weight.bold, p.secondary, 1);
+        if (t.pinned) draw.symbolAt("pin.fill", close_cx, cy, z(look.font.glyph_close), look.weight.regular, if (hovered or active) p.accent else p.tertiary, 1) else if (t.isDirty() and !(hovered and st.hover_close)) draw.fillDot(close_cx, cy, z(look.sidebar.tab_dirty), p.text) else if (show_close) draw.symbolAt("xmark", close_cx, cy, z(look.font.glyph_close), look.weight.bold, p.secondary, 1);
     }
 }
 
@@ -556,7 +556,7 @@ pub fn up(w: *Win, p: u.Point, h: f64, width: f64) bool {
     const id = dn.tab orelse return true;
     if (dn.close) {
         const hit = hitAt(w, &d, st, p, h);
-        if (hit == .tab_close and d.ids[hit.tab_close] == id) commands.closeTabUser(w, id);
+        if (hit == .tab_close and d.ids[hit.tab_close] == id and !(if (w.model.tab(id)) |pt| pt.pinned else false)) commands.closeTabUser(w, id);
         return true;
     }
     if (dn.started) {

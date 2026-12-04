@@ -1,6 +1,6 @@
-//! Sidebar colors derived from the terminal theme. The formulas are the reference design's
-//! (MIT). The inputs come from the loaded
-//! Ghostty config (runtime.themeColors), never from a second theme-file parser.
+//! Interface colours derived from the terminal theme (the Tuxedo skin): background and text come from the Ghostty theme,
+//! the accent is a fixed teal hue solved against the theme background, and surfaces are the background tinted with that
+//! teal. The inputs come from the loaded Ghostty config (runtime.themePalette), never from a second theme-file parser.
 const std = @import("std");
 
 pub const Color = struct {
@@ -56,7 +56,53 @@ fn readable(bg: Color, fg: Color, start: f64, contrast: f64) Color {
     return fg;
 }
 
+/// HSL to RGB, `h` in degrees.
+fn hsl(h: f64, s: f64, l: f64) Color {
+    const c = (1 - @abs(2 * l - 1)) * s;
+    const hp = @mod(h, 360) / 60;
+    const x = c * (1 - @abs(@mod(hp, 2) - 1));
+    const m = l - c / 2;
+    const rgb: [3]f64 = switch (@as(u8, @intFromFloat(@floor(hp)))) {
+        0 => .{ c, x, 0 },
+        1 => .{ x, c, 0 },
+        2 => .{ 0, c, x },
+        3 => .{ 0, x, c },
+        4 => .{ x, 0, c },
+        else => .{ c, 0, x },
+    };
+    return .{ .r = rgb[0] + m, .g = rgb[1] + m, .b = rgb[2] + m };
+}
+
+/// Tuxedo teal: fixed hue 174, lightness solved until it reads at `contrast` on `bg`. Dark panels start light and lighten,
+/// light panels start dark and darken.
+pub const teal_hue: f64 = 174;
+
+fn teal(bg: Color, light: bool, contrast: f64) Color {
+    var l: f64 = if (light) 0.40 else 0.52;
+    const sat: f64 = if (light) 0.85 else 0.48;
+    var c = hsl(teal_hue, sat, l);
+    while (ratio(c, bg) < contrast and l > 0.05 and l < 0.95) {
+        l += if (light) -0.02 else 0.02;
+        c = hsl(teal_hue, sat, l);
+    }
+    return c;
+}
+
+/// `c` moved toward `fg` until it reads at `contrast` on `bg` (a state colour keeps its hue where it can).
+fn clamp(c: Color, bg: Color, fg: Color, contrast: f64) Color {
+    var f: f64 = 0;
+    while (f <= 1) : (f += 0.05) {
+        const m = c.mix(f, fg);
+        if (ratio(m, bg) >= contrast) return m;
+    }
+    return fg;
+}
+
 pub const Palette = struct {
+    /// The window behind the panels and the gaps between them.
+    backdrop: Color,
+    /// Text on a filled accent.
+    accent_fg: Color,
     background: Color,
     surface: Color,
     surface_hover: Color,
@@ -84,21 +130,23 @@ pub const Palette = struct {
         // Bright ANSI colours on dark themes, the plain ones on light themes.
         const o: usize = if (light) 0 else 8;
         const secondary = readable(bg, fg, 0.62, 4.5);
+        const accent = teal(bg, light, 4.5);
         return .{
             .group = .{ ansi[4 + o], ansi[6 + o], ansi[2 + o], ansi[3 + o], ansi[1 + o].mix(0.5, ansi[3 + o]), ansi[1 + o], ansi[5 + o], secondary },
             .background = bg,
-            .surface = bg.mix(0.05, fg),
-            .surface_hover = bg.mix(0.09, fg),
+            .backdrop = if (light) bg.mix(0.07, Color.rgb(0, 0, 0)) else bg.mix(0.22, Color.rgb(0, 0, 0)),
+            .accent_fg = if (light) Color.rgb(0xff, 0xff, 0xff) else Color.rgb(0x0f, 0x1f, 0x1e),
+            .surface = bg.mix(0.07, accent),
+            .surface_hover = bg.mix(0.12, accent),
             .surface_raised = bg.mix(0.14, fg),
             .text = fg,
             .secondary = secondary,
-            .tertiary = readable(bg, fg, 0.5, 4.0),
-            .danger = ansi[1],
-            // the reference design takes ANSI 12 else 4; Ghostty's palette always has both.
-            .accent = ansi[12],
+            .tertiary = readable(bg, fg, 0.5, 4.5),
+            .danger = clamp(ansi[1], bg, fg, 4.5),
+            .accent = accent,
             .is_light = light,
-            .success = ansi[2],
-            .warning = ansi[3],
+            .success = clamp(ansi[2], bg, fg, 4.5),
+            .warning = clamp(ansi[3], bg, fg, 4.5),
             .keyword = ansi[5],
             .type_ = ansi[6],
             .string = ansi[2],
@@ -118,13 +166,18 @@ test "violet-reverie derives the expected sidebar colors" {
     try std.testing.expectEqualStrings("#120e1c", p.background.hex(&buf));
     // 14% of the way from #120e1c to #d5cee6.
     try std.testing.expectEqualStrings("#2d2938", p.surface_raised.hex(&buf));
-    try std.testing.expectEqualStrings("#8485e1", p.accent.hex(&buf));
     try std.testing.expect(!p.is_light);
+    // Tuxedo accent: teal, whatever the theme's own blue is, and readable on the panel.
+    try std.testing.expect(p.accent.g > p.accent.r and p.accent.g > 0.4);
+    try std.testing.expect(ratio(p.accent, p.background) >= 4.5);
+    // Surfaces are the panel tinted with the teal; the backdrop is darker than the panel.
+    try std.testing.expect(p.surface.g > p.background.g);
+    try std.testing.expect(p.backdrop.luminance() < p.background.luminance());
     // Dark theme: the blue group is bright ANSI 12, the grey group is the secondary colour.
     try std.testing.expectEqualStrings("#8485e1", p.group[0].hex(&buf));
     try std.testing.expectEqualStrings(p.secondary.hex(&buf), p.group[7].hex(&buf));
     try std.testing.expect(ratio(p.secondary, p.background) >= 4.5);
-    try std.testing.expect(ratio(p.tertiary, p.background) >= 4.0);
+    try std.testing.expect(ratio(p.tertiary, p.background) >= 4.5);
 }
 
 test "syntax roles come from the plain ANSI colours" {
@@ -134,7 +187,7 @@ test "syntax roles come from the plain ANSI colours" {
     try std.testing.expectEqual(ansi[5].r, p.keyword.r);
     try std.testing.expectEqual(ansi[6].r, p.type_.r);
     try std.testing.expectEqual(ansi[2].r, p.string.r);
-    try std.testing.expectEqual(ansi[3].r, p.warning.r);
+    try std.testing.expect(ratio(p.warning, p.background) >= 4.5);
     try std.testing.expect(ratio(p.comment, p.background) >= 3.0);
 }
 
@@ -144,4 +197,24 @@ test "a light background is light" {
     const p = Palette.derive(Color.rgb(0xfa, 0xfa, 0xfa), Color.rgb(0x20, 0x20, 0x20), &ansi);
     try std.testing.expect(p.is_light);
     try std.testing.expect(ratio(p.secondary, p.background) >= 4.5);
+    try std.testing.expect(ratio(p.accent, p.background) >= 4.5);
+    try std.testing.expect(p.accent.luminance() < p.background.luminance());
+}
+
+test "switching theme changes colours only, never a skin token" {
+    const look = @import("look.zig");
+    var ansi: [16]Color = undefined;
+    for (&ansi) |*c| c.* = Color.rgb(0x80, 0x40, 0x40);
+    const before = look.skinSnapshot();
+    const dark = Palette.derive(Color.rgb(0x1e, 0x24, 0x28), Color.rgb(0xe6, 0xe9, 0xee), &ansi);
+    look.setLight(dark.is_light);
+    const mid = look.skinSnapshot();
+    const light = Palette.derive(Color.rgb(0xfa, 0xfa, 0xfa), Color.rgb(0x26, 0x2a, 0x30), &ansi);
+    look.setLight(light.is_light);
+    const after = look.skinSnapshot();
+    look.setLight(false);
+    try std.testing.expectEqualSlices(f64, &before, &mid);
+    try std.testing.expectEqualSlices(f64, &before, &after);
+    // Both themes keep the teal hue: the accent differs only in lightness.
+    try std.testing.expect(dark.accent.g > dark.accent.r and light.accent.g > light.accent.r);
 }

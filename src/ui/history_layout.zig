@@ -30,6 +30,10 @@ pub fn searchH() f64 {
 pub fn filterH() f64 {
     return iconBtnH();
 }
+/// The panel's row of filter chips (this folder, all, Claude, Kiro) under the well, and the gap after it.
+pub fn chipRowH() f64 {
+    return filterH() + gap();
+}
 pub fn iconW() f64 {
     return sc(22);
 }
@@ -73,11 +77,28 @@ pub fn rowFillRect(list_w: f64, y: f64) Rect {
 /// The panel keeps this much of the window below it.
 pub const panel_bottom_margin: f64 = 12;
 
-/// the reference design `HistoryPanel.swift:330-352`: the 13 pt title's line with `Space.md` above and below, so 32 at
-/// 100 percent and taller as the whole-UI zoom grows the text. The panel and the modal share it. This is the
-/// fill's height; the next row starts `Space.xxs` lower (`LazyVStack(spacing: Space.xxs)`, `HistoryModal.swift:158`).
+/// The 13 pt title's line, the 11 pt second line (folder, branch, messages, or the matching text) and
+/// `history.row_pad_v` above and below: 44 at 100 percent, taller as the whole-UI zoom grows the text. The
+/// panel and the modal share it. This is the fill's height; the next row starts `Space.xxs` lower.
 pub fn rowFillH() f64 {
-    return @round(sc(look.font.body) * 1.25) + 2 * look.space.md;
+    return titleLineH() + metaLineH() + 2 * look.history.row_pad_v;
+}
+
+pub fn titleLineH() f64 {
+    return @round(sc(look.font.body) * 1.25);
+}
+
+pub fn metaLineH() f64 {
+    return @round(sc(look.font.caption) * 1.25);
+}
+
+/// Where the title's line and the second line are centred, for a row whose fill starts at `y`.
+pub fn titleCy(y: f64) f64 {
+    return y + look.history.row_pad_v + titleLineH() / 2;
+}
+
+pub fn metaCy(y: f64) f64 {
+    return y + look.history.row_pad_v + titleLineH() + metaLineH() / 2;
 }
 
 /// Row pitch: the fill and the 2 pt line of ground under it.
@@ -110,17 +131,20 @@ pub fn iconBtnW(label_w: f64) f64 {
 }
 
 /// Height of the panel: the search row, rows (hugging the list), padding; never more than `max_h`.
+/// The empty list: a paw, a title, two lines of cause and a row of buttons.
+pub const empty_list_h: f64 = 148;
+
 pub fn panelHeight(rows: usize, max_h: f64) f64 {
-    const head = pad() + searchH() + gap();
+    const head = pad() + searchH() + gap() + chipRowH();
     // the reference design: n rows and the 2 pt line between them (`HistoryPanel.swift:70-90`), none under the last.
-    const list: f64 = if (rows == 0) 56 else @as(f64, @floatFromInt(rows)) * rowH(false) - look.space.xxs;
+    const list: f64 = if (rows == 0) sc(empty_list_h) else @as(f64, @floatFromInt(rows)) * rowH(false) - look.space.xxs;
     return @min(max_h, head + list + pad());
 }
 
 pub const ListGeom = struct { top: f64, h: f64 };
 
 pub fn panelList(h: f64) ListGeom {
-    const top = pad() + searchH() + gap();
+    const top = pad() + searchH() + gap() + chipRowH();
     return .{ .top = top, .h = @max(0, h - top - pad()) };
 }
 
@@ -217,8 +241,8 @@ pub fn dateText(buf: []u8, t: i64) []const u8 {
 }
 
 test "panel height hugs the rows and stops at the window" {
-    try std.testing.expectEqual(pad() + 39 + 8 + 56 + pad(), panelHeight(0, 1000));
-    try std.testing.expectEqual(pad() + 39 + 8 + 3 * 34 - 2 + pad(), panelHeight(3, 1000));
+    try std.testing.expectEqual(pad() + 39 + 8 + 23 + 8 + sc(empty_list_h) + pad(), panelHeight(0, 1000));
+    try std.testing.expectEqual(pad() + 39 + 8 + 23 + 8 + 3 * 46 - 2 + pad(), panelHeight(3, 1000));
     try std.testing.expectEqual(@as(f64, 300), panelHeight(100, 300));
 }
 
@@ -234,13 +258,14 @@ test "the search well is Inset.search around an icon button: 8 + 23 + 8" {
     try std.testing.expectApproxEqAbs(@as(f64, 10 + 26 * 1.3), modalHeaderH(), 0.001); // padding 10 + the close box, which follows the zoom
 }
 
-test "a row fill is 32 at 100 percent, the pitch adds 2, both follow the zoom" {
-    try std.testing.expectEqual(@as(f64, 32), rowFillH());
-    try std.testing.expectEqual(@as(f64, 34), rowH(false));
+test "a row fill is 44 at 100 percent, the pitch adds 2, both follow the zoom" {
+    try std.testing.expectEqual(@as(f64, 44), rowFillH());
+    try std.testing.expectEqual(@as(f64, 46), rowH(false));
     try std.testing.expectEqual(rowH(false), rowH(true));
+    try std.testing.expect(titleCy(0) < metaCy(0) and metaCy(0) < rowFillH());
     look.scale = 1.3;
     defer look.scale = 1;
-    try std.testing.expectEqual(@as(f64, 21 + 16 + 2), rowH(true));
+    try std.testing.expectEqual(@as(f64, 21 + 18 + 14 + 2), rowH(true));
 }
 
 test "icon buttons end at the right edge, one gap apart" {

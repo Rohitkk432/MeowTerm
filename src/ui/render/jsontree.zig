@@ -210,7 +210,7 @@ fn drawTree(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         if (sel != null and sel.? == r) {
             if (focused) draw.fillRound(fill, c.z(look.radius.chip), p.accent, look.alpha.selected_focused) else draw.fillRound(fill, c.z(look.radius.chip), p.surface, 1);
         } else if (d.hover != null and d.hover.? == r) {
-            draw.fillRound(fill, c.z(look.radius.chip), p.surface, look.alpha.row_hover_window);
+            draw.fillRound(fill, c.z(look.radius.chip), p.accent, look.alpha.row_hover_window);
         }
         // Indent guides at each ancestor's chevron; the selected row's parent's is brighter.
         if (row.depth > 0) {

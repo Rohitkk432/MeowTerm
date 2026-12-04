@@ -25,6 +25,8 @@ pub const Row = struct {
     /// next call of the source's `row`.
     title_marks: []const u32 = &.{},
     detail_marks: []const u32 = &.{},
+    /// Drawn at the right end of the row in tertiary: a shortcut or an age.
+    key: []const u8 = "",
 };
 
 pub const Source = struct {
@@ -45,6 +47,8 @@ pub const Source = struct {
     placeholder_fn: ?*const fn (ctx: ?*anyopaque, buf: []u8) []const u8 = null,
     /// Return while the list is hidden: the number to hand to `pick` once the picker has closed, null to stay open.
     accept: ?*const fn (ctx: ?*anyopaque, text: []const u8) ?usize = null,
+    /// The group a row belongs to, "" for none. Its name is drawn as a caption over the first row of the group.
+    section_fn: ?*const fn (ctx: ?*anyopaque, i: usize) []const u8 = null,
     query: *const fn (ctx: ?*anyopaque, text: []const u8) void,
     count: *const fn (ctx: ?*anyopaque) usize,
     row: *const fn (ctx: ?*anyopaque, i: usize) Row,
@@ -135,11 +139,41 @@ fn headerH(s: *const State) f64 {
     return if (headerText(s).len > 0) z(look.space.sm) + z(look.font.caption) + 4 else 0;
 }
 
+/// The caption band over row `i` when it opens a group: the first row shown, or one whose group differs from the row above.
+fn captionH(s: *const State, i: usize, first: usize) f64 {
+    const f = s.src.section_fn orelse return 0;
+    const name = f(s.src.ctx, i);
+    if (name.len == 0) return 0;
+    if (i > first and std.mem.eql(u8, f(s.src.ctx, i - 1), name)) return 0;
+    return z(look.space.sm) + z(look.font.caption) + 4;
+}
+
+/// The list's height from the top of the list: rows from the first one, plus the captions of the groups among them. Fixed
+/// while the list scrolls, so the popover does not change size.
+fn bodyH(s: *const State) f64 {
+    const n = visibleRows(s);
+    if (n == 0) return rowH();
+    var h: f64 = 0;
+    for (0..n) |i| h += rowH() + captionH(s, i, 0);
+    return h;
+}
+
 fn height(s: *const State) f64 {
     if (hidden(s)) return fieldH();
-    const n = visibleRows(s);
-    const body = if (n == 0) rowH() else @as(f64, @floatFromInt(n)) * rowH();
-    return fieldH() + 1 + headerH(s) + body + z(look.space.md);
+    return fieldH() + 1 + headerH(s) + bodyH(s) + z(look.space.md);
+}
+
+/// Where row `i` (shown, at or after the scroll position) starts, counting from the top of the list.
+fn rowY(s: *const State, i: usize) f64 {
+    var y: f64 = 0;
+    var k = s.scroll;
+    while (k < i) : (k += 1) y += rowH() + captionH(s, k, s.scroll);
+    return y + captionH(s, i, s.scroll);
+}
+
+/// True when row `i` lies wholly inside the list at the present scroll position.
+fn fits(s: *const State, i: usize) bool {
+    return i >= s.scroll and rowY(s, i) + rowH() <= bodyH(s) + 0.5;
 }
 
 fn placeholder(s: *State) void {
@@ -237,7 +271,7 @@ fn move(s: *State, d: i64) void {
     const next = std.math.clamp(@as(i64, @intCast(s.sel)) + d, 0, @as(i64, @intCast(n)) - 1);
     s.sel = @intCast(next);
     if (s.sel < s.scroll) s.scroll = s.sel;
-    if (s.sel >= s.scroll + E.quick_rows) s.scroll = s.sel + 1 - E.quick_rows;
+    while (s.scroll < s.sel and !fits(s, s.sel)) s.scroll += 1;
     s.content.msgSend(void, "setNeedsDisplay:", .{true});
 }
 
@@ -296,8 +330,13 @@ fn rowAt(s: *const State, y: f64) ?usize {
     if (hidden(s)) return null;
     const top = fieldH() + 1 + headerH(s);
     if (y < top) return null;
-    const i = s.scroll + @as(usize, @intFromFloat((y - top) / rowH()));
-    return if (i < s.src.count(s.src.ctx) and i < s.scroll + E.quick_rows) i else null;
+    const n = s.src.count(s.src.ctx);
+    var i = s.scroll;
+    while (i < n and i < s.scroll + E.quick_rows) : (i += 1) {
+        const y0 = top + rowY(s, i);
+        if (y >= y0 and y < y0 + rowH()) return i;
+    }
+    return null;
 }
 
 fn pointOf(self: u.Id, ev: u.Id) u.Point {
@@ -351,18 +390,31 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const inset = z(look.space.sm);
     var i = s.scroll;
     while (i < n and i < s.scroll + E.quick_rows) : (i += 1) {
+        const cap_h = captionH(s, i, s.scroll);
+        const y0 = top + rowY(s, i) - cap_h;
+        if (y0 + cap_h + rowH() > top + bodyH(s) + 0.5) break;
+        if (cap_h > 0) {
+            const name = s.src.section_fn.?(s.src.ctx, i);
+            draw.textMid(name, z(look.space.xl), y0 + z(look.space.sm) + z(look.font.caption) / 2 + 1, b.w - 2 * z(look.space.xl), z(look.font.caption), p.tertiary, .semibold);
+        }
         const r = s.src.row(s.src.ctx, i);
-        const y = top + @as(f64, @floatFromInt(i - s.scroll)) * rowH();
+        const y = y0 + cap_h;
         const rect = u.Rect{ .x = inset, .y = y, .w = b.w - 2 * inset, .h = rowH() };
         if (i == s.sel) draw.fillRound(rect, z(look.radius.chip), p.surface_hover, 1);
         const cy = y + rowH() / 2;
         draw.symbolAt(r.symbol, rect.x + z(look.space.xl) + z(7), cy, z(look.font.label), look.weight.regular, r.tint orelse p.secondary, 1);
         var x = rect.x + z(look.space.xl) + z(look.space.xxl) + z(look.space.md);
-        const room = rect.x + rect.w - x - z(look.space.md);
-        // Matched characters in the accent (the title's in semibold; a git-tinted name keeps its tint, as the reference design's row).
+        var right_edge = rect.x + rect.w - z(look.space.md);
+        if (r.key.len > 0) {
+            const kw = draw.textWidth(r.key, z(look.font.caption), .regular);
+            draw.textMid(r.key, right_edge - kw, cy, kw + 2, z(look.font.caption), p.tertiary, .regular);
+            right_edge -= kw + z(look.space.lg);
+        }
+        const room = right_edge - x;
+        // Matched characters in the accent (the title's in semibold; a git-tinted name keeps its tint).
         const title_w = @min(drawMarked(r.title, r.title_marks, x, cy, room, z(look.font.body), r.tint orelse p.text, r.tint orelse p.accent, true) + 2, room);
         x += title_w + z(look.space.md);
-        if (r.detail.len > 0 and x < rect.x + rect.w - z(40)) _ = drawMarkedHead(r.detail, r.detail_marks, x, cy, rect.x + rect.w - x - z(look.space.md), z(look.font.label), p.tertiary, p.accent);
+        if (r.detail.len > 0 and x < right_edge - z(40)) _ = drawMarkedHead(r.detail, r.detail_marks, x, cy, right_edge - x, z(look.font.label), p.tertiary, p.accent);
     }
 }
 

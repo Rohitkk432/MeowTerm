@@ -33,7 +33,7 @@ pub const Host = struct {
     pop: ?*Pop = null,
     tip: ?objc.Object = null,
     tip_gen: u64 = 0,
-    tip_text: [320]u8 = undefined,
+    tip_text: [640]u8 = undefined,
     tip_len: usize = 0,
     tip_shown: bool = false,
     pointer: u.Point = .{ .x = 0, .y = 0 },
@@ -241,21 +241,21 @@ pub fn reduceMotion() bool {
     return u.cls("NSWorkspace").msgSend(objc.Object, "sharedWorkspace", .{}).msgSend(bool, "accessibilityDisplayShouldReduceMotion", .{});
 }
 
-/// The reference design's one shadow (`Elevation.floating`): black 35 percent, blur 18, 8 down.
+/// Elevation E2: black 38 percent (14 on a light theme), blur 24, 10 down.
 fn floatShadow(v: objc.Object) void {
     v.msgSend(void, "setWantsLayer:", .{true});
     const layer = v.getProperty(objc.Object, "layer");
     layer.msgSend(void, "setMasksToBounds:", .{false});
-    layer.msgSend(void, "setShadowOpacity:", .{@as(f32, 0.35)});
-    layer.msgSend(void, "setShadowRadius:", .{@as(f64, 9)});
-    layer.msgSend(void, "setShadowOffset:", .{u.Size{ .w = 0, .h = -8 }});
+    layer.msgSend(void, "setShadowOpacity:", .{@as(f32, if (pal().is_light) 0.14 else 0.38)});
+    layer.msgSend(void, "setShadowRadius:", .{@as(f64, 12)});
+    layer.msgSend(void, "setShadowOffset:", .{u.Size{ .w = 0, .h = -10 }});
     layer.msgSend(void, "setShadowColor:", .{u.nsColor(0, 0, 0, 1).getProperty(?*anyopaque, "CGColor")});
 }
 
 fn panelBackground(r: u.Rect, radius: f64) void {
     const p = pal();
-    draw.fillRound(r, radius, p.surface, 1);
-    draw.strokeRound(r, radius, p.text, look.alpha.border, look.stroke.hairline);
+    draw.fillRound(r, radius, p.surface_raised, 1);
+    draw.strokeRound(r, radius, p.text, look.alpha.border_focused, look.stroke.hairline);
 }
 
 fn addTracking(v: objc.Object, owner: u.Id) void {
@@ -418,11 +418,21 @@ fn tipFire(ctx: ?*anyopaque) callconv(.c) void {
 
 fn showTip(h: *Host) void {
     const text = h.tip_text[0..h.tip_len];
-    const w = @min(draw.textWidth(text, look.z(look.font.caption), .regular), lay.tip_max_w);
-    const r = lay.tooltipRect(.{ .x = h.pointer.x, .y = h.pointer.y }, w, look.z(look.font.caption + look.tooltip.line_extra), hostBounds(h));
+    // A tooltip of several lines (a tab: title, folder, agent) is as wide as its widest line and as tall as its lines.
+    var w: f64 = 0;
+    var lines: usize = 0;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |ln| {
+        w = @max(w, draw.textWidth(ln, look.z(look.font.caption), if (lines == 0) tipFace(text) else .regular));
+        lines += 1;
+    }
+    w = @min(w, lay.tip_max_w);
+    const line_h = look.z(look.font.caption + look.tooltip.line_extra);
+    const r = lay.tooltipRect(.{ .x = h.pointer.x, .y = h.pointer.y }, w, line_h * @as(f64, @floatFromInt(@max(lines, 1))), hostBounds(h));
     const v = tip_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = r.x, .y = r.y, .w = r.w, .h = r.h }});
     v.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(h))));
     h.view.msgSend(void, "addSubview:", .{v.value});
+    floatShadow(v);
     fadeIn(v);
     h.tip = v;
     h.tip_shown = true;
@@ -443,8 +453,23 @@ fn tipDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     const p = pal();
     draw.fillRound(b, look.radius.chip, p.surface_raised, 1);
-    draw.strokeRound(b, look.radius.chip, p.text, look.alpha.border, look.stroke.hairline);
-    draw.textMid(h.tip_text[0..h.tip_len], lay.tip_pad_x, b.h / 2, b.w - 2 * lay.tip_pad_x, look.z(look.font.caption), p.text, .regular);
+    draw.strokeRound(b, look.radius.chip, p.text, look.alpha.border_focused, look.stroke.hairline);
+    const text = h.tip_text[0..h.tip_len];
+    const line_h = look.z(look.font.caption + look.tooltip.line_extra);
+    var y = lay.tip_pad_y + line_h / 2;
+    var i: usize = 0;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |ln| : (i += 1) {
+        // The first line is the subject; the second reads in secondary, the rest in tertiary.
+        const c = if (i == 0) p.text else if (i == 1) p.secondary else p.tertiary;
+        draw.textMid(ln, lay.tip_pad_x, y, b.w - 2 * lay.tip_pad_x, look.z(look.font.caption), c, if (i == 0) tipFace(text) else .regular);
+        y += line_h;
+    }
+}
+
+/// A one-line tooltip keeps the regular face; the title of a longer one is semibold.
+fn tipFace(text: []const u8) draw.Face {
+    return if (std.mem.indexOfScalar(u8, text, '\n') != null) .semibold else .regular;
 }
 
 // Context menu
@@ -618,7 +643,7 @@ fn menuBody(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const x0 = lay.menu_pad;
     const w = b.w - 2 * lay.menu_pad;
     if (m.depth > 0) {
-        if (m.back_selected) draw.fillRound(.{ .x = x0, .y = y, .w = w, .h = lay.menu_row }, look.radius.control, p.surface_hover, 1);
+        if (m.back_selected) draw.fillRound(.{ .x = x0, .y = y, .w = w, .h = lay.menu_row }, look.radius.control, p.accent, look.alpha.row_hover_window);
         draw.symbolAt("chevron.left", x0 + look.space.sm + 7, y + lay.menu_row / 2, look.z(look.font.caption), look.weight.medium, p.secondary, 1);
         draw.textMid("Back", x0 + look.space.sm + 20, y + lay.menu_row / 2, w - 40, look.z(look.font.label), p.secondary, .regular);
         y += lay.menu_row;
@@ -629,7 +654,7 @@ fn menuBody(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             y += lay.rule_h;
             continue;
         }
-        if (m.selected == i) draw.fillRound(.{ .x = x0, .y = y, .w = w, .h = lay.menu_row }, look.radius.control, p.surface_hover, 1);
+        if (m.selected == i) draw.fillRound(.{ .x = x0, .y = y, .w = w, .h = lay.menu_row }, look.radius.control, p.accent, look.alpha.row_hover_window);
         const color = if (!it.enabled) p.tertiary else if (it.destructive) p.danger else it.tint orelse p.text;
         const cy = y + lay.menu_row / 2;
         var tx = x0 + look.space.sm;
@@ -776,7 +801,12 @@ pub const DialogOpts = struct {
     width: f64 = 0,
     /// A check box under the body; the callback's text is "apply" when it is ticked.
     checkbox: []const u8 = "",
+    /// Each line of `list` has its own "Keep" check box (at most `max_keeps`); the callback's text is the numbers of the
+    /// lines left ticked, each followed by a comma ("0,2,"). Nothing is ticked at first.
+    keep_list: bool = false,
 };
+
+pub const max_keeps = 32;
 
 pub const DialogFn = *const fn (ctx: ?*anyopaque, button: usize, text: []const u8) void;
 
@@ -805,6 +835,8 @@ const Dialog = struct {
     check_label: []const u8 = "",
     check_y: f64 = 0,
     checked: bool = false,
+    keep_list: bool = false,
+    keeps: [max_keeps]bool = @splat(false),
 };
 
 fn dialogTitleH() f64 {
@@ -838,6 +870,7 @@ pub fn dialog(ns: objc.Object, o: DialogOpts, ctx: ?*anyopaque, cb: DialogFn) vo
     const ls = a.alloc([]const u8, o.list.len) catch return cb(ctx, cancelled, "");
     for (o.list, 0..) |s, i| ls[i] = a.dupe(u8, s) catch "";
     d.list = ls;
+    d.keep_list = o.keep_list;
 
     const width = if (o.width > 0) o.width else if (o.list.len > 0) lay.confirm_w else look.dialog.width;
     const inner = width - 2 * lay.confirm_pad;
@@ -871,7 +904,7 @@ pub fn dialog(ns: objc.Object, o: DialogOpts, ctx: ?*anyopaque, cb: DialogFn) vo
 
     const hb = hostBounds(h);
     const card = lay.centered(width, y, hb);
-    d.scrim = makeScrim(h, .dialog, 0.35);
+    d.scrim = makeScrim(h, .dialog, look.alpha.scrim);
     d.view = dialog_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = card.x, .y = card.y, .w = card.w, .h = card.h }});
     d.view.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(d))));
     var widths: [lay.max_buttons]f64 = undefined;
@@ -958,6 +991,11 @@ fn finishDialog(h: *Host, button: usize) void {
     const d = h.dialog orelse return;
     var text_buf: [512]u8 = undefined;
     var text: []const u8 = if (d.checked) "apply" else "";
+    if (d.keep_list) {
+        var w = std.Io.Writer.fixed(&text_buf);
+        for (d.keeps[0..@min(d.list.len, max_keeps)], 0..) |on, i| if (on) w.print("{d},", .{i}) catch {};
+        text = w.buffered();
+    }
     if (d.field) |f| {
         const s = u.utf8(f.msgSend(objc.Object, "stringValue", .{}));
         const n = @min(s.len, text_buf.len);
@@ -982,9 +1020,9 @@ fn dialogDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const d = dialogOf(self) orelse return;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     const p = pal();
-    panelBackground(b, look.radius.panel);
+    panelBackground(b, look.radius.card);
     const inner = b.w - 2 * lay.confirm_pad;
-    draw.textMid(d.title, lay.confirm_pad, lay.confirm_pad + dialogTitleH() / 2, inner, look.z(look.font.body), p.text, .semibold);
+    draw.textMid(d.title, lay.confirm_pad, lay.confirm_pad + dialogTitleH() / 2, inner, look.z(look.font.title2), p.text, .rounded_semibold);
     draw.textWrapped(d.body, .{ .x = lay.confirm_pad, .y = d.body_y, .w = inner, .h = d.body_h + 4 }, look.z(look.font.label), p.secondary, .regular);
     if (d.list.len > 0) {
         const well = u.Rect{ .x = lay.confirm_pad, .y = d.list_y, .w = inner, .h = d.list_h };
@@ -995,6 +1033,16 @@ fn dialogDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         for (d.list, 0..) |line, i| {
             const y = d.list_y + look.space.md + @as(f64, @floatFromInt(i)) * listLine() - d.list_scroll;
             if (y + listLine() < d.list_y or y > d.list_y + d.list_h) continue;
+            if (d.keep_list and i < max_keeps) {
+                // A box and the word Keep at the line's end: ticked, the agent stays open.
+                const box = u.Rect{ .x = lay.confirm_pad + inner - look.space.md - checkBox(), .y = y + (listLine() - checkBox()) / 2, .w = checkBox(), .h = checkBox() };
+                if (d.keeps[i]) draw.fillRound(box, look.radius.glyph, p.accent, 1) else draw.strokeRound(box, look.radius.glyph, p.text, look.alpha.border_focused, look.stroke.hairline);
+                if (d.keeps[i]) draw.symbolAt("checkmark", box.x + box.w / 2, box.y + box.h / 2, look.z(look.dialog.check_glyph), look.weight.bold, p.accent_fg, 1);
+                const kw = draw.textWidth("Keep", look.z(look.font.caption), .regular);
+                draw.textMid("Keep", box.x - look.space.md - kw, y + listLine() / 2, kw + 2, look.z(look.font.caption), p.secondary, .regular);
+                draw.textMid(line, lay.confirm_pad + look.space.md, y + listLine() / 2, inner - 4 * look.space.md - checkBox() - kw, look.z(look.font.caption), p.text, .regular);
+                continue;
+            }
             draw.textMid(line, lay.confirm_pad + look.space.md, y + listLine() / 2, inner - 2 * look.space.md, look.z(look.font.caption), p.text, .regular);
         }
         draw.restoreState();
@@ -1002,7 +1050,7 @@ fn dialogDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     if (d.check_label.len > 0) {
         const box = u.Rect{ .x = lay.confirm_pad, .y = d.check_y + (checkH() - checkBox()) / 2, .w = checkBox(), .h = checkBox() };
         if (d.checked) draw.fillRound(box, look.radius.glyph, p.accent, 1) else draw.strokeRound(box, look.radius.glyph, p.text, look.alpha.border_focused, look.stroke.hairline);
-        if (d.checked) draw.symbolAt("checkmark", box.x + box.w / 2, box.y + box.h / 2, look.z(look.dialog.check_glyph), look.weight.bold, p.background, 1);
+        if (d.checked) draw.symbolAt("checkmark", box.x + box.w / 2, box.y + box.h / 2, look.z(look.dialog.check_glyph), look.weight.bold, p.accent_fg, 1);
         draw.textMid(d.check_label, lay.confirm_pad + checkBox() + look.space.md, d.check_y + checkH() / 2, inner - checkBox() - look.space.md, look.z(look.font.label), p.secondary, .regular);
     }
     if (d.field != null) {
@@ -1033,6 +1081,14 @@ fn dialogDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const d = dialogOf(self) orelse return;
     const pt = pointerOf(self, ev);
     if (dialogButtonAt(d, pt)) |i| return finishDialog(d.host, i);
+    if (d.keep_list and pt.y >= d.list_y and pt.y < d.list_y + d.list_h) {
+        const row: usize = @intFromFloat(@max(0, @floor((pt.y - d.list_y - look.space.md + d.list_scroll) / listLine())));
+        if (row < d.list.len and row < max_keeps) {
+            d.keeps[row] = !d.keeps[row];
+            u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+        }
+        return;
+    }
     if (d.check_label.len > 0 and pt.y >= d.check_y and pt.y < d.check_y + checkH() and pt.x >= lay.confirm_pad) {
         d.checked = !d.checked;
         u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
@@ -1125,7 +1181,7 @@ pub fn showPopover(ns: objc.Object, content: objc.Object, rect: lay.Rect, modal:
     closePop(h);
     const p = gpa.create(Pop) catch return false;
     p.* = .{ .host = h, .scrim = undefined, .chrome = undefined, .content = content, .ctx = ctx, .on_close = on_close };
-    p.scrim = makeScrim(h, .pop, if (modal) 0.35 else 0);
+    p.scrim = makeScrim(h, .pop, if (modal) look.alpha.scrim else 0);
     p.chrome = chrome_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h }});
     p.chrome.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(p))));
     content.msgSend(void, "setFrame:", .{u.Rect{ .x = 0, .y = 0, .w = rect.w, .h = rect.h }});
@@ -1139,7 +1195,7 @@ pub fn showPopover(ns: objc.Object, content: objc.Object, rect: lay.Rect, modal:
 }
 
 fn chromeDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
-    panelBackground(u.obj(self).getProperty(u.Rect, "bounds"), look.radius.panel);
+    panelBackground(u.obj(self).getProperty(u.Rect, "bounds"), look.radius.card);
 }
 
 pub fn closePopover(ns: objc.Object) void {

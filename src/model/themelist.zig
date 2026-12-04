@@ -3,6 +3,9 @@
 //!. The UI in ui/themes.zig only draws this and applies its answers.
 const std = @import("std");
 
+/// The built-in theme every new install starts with (colours in model/builtin_theme.zig).
+pub const default_theme = "MeowTerm";
+
 pub const Rgb = struct { r: u8, g: u8, b: u8 };
 
 pub const Theme = struct {
@@ -104,6 +107,22 @@ pub fn merge(gpa: std.mem.Allocator, user: []const []const u8, bundled: []const 
     return out.toOwnedSlice(gpa);
 }
 
+/// `merge`, with the built-in theme first and each name once (a folder theme of the same name is hidden by it).
+pub fn mergeWithBuiltin(gpa: std.mem.Allocator, user: []const []const u8, bundled: []const []const u8) ![][]u8 {
+    const rest = try merge(gpa, user, bundled);
+    defer gpa.free(rest);
+    var out: std.ArrayList([]u8) = .empty;
+    errdefer {
+        for (out.items) |n| gpa.free(n);
+        out.deinit(gpa);
+    }
+    try out.append(gpa, try gpa.dupe(u8, default_theme));
+    for (rest) |n| {
+        if (std.mem.eql(u8, n, default_theme)) gpa.free(n) else try out.append(gpa, n);
+    }
+    return out.toOwnedSlice(gpa);
+}
+
 pub fn matches(name: []const u8, query: []const u8) bool {
     if (query.len == 0) return true;
     if (query.len > name.len) return false;
@@ -163,15 +182,16 @@ pub const Session = struct {
     prev_buf: [128]u8 = undefined,
     prev_len: ?usize = null,
 
+    /// The saved theme; MeowTerm while none is saved.
     pub fn saved(self: *const Session) ?[]const u8 {
-        return if (self.saved_len) |n| self.saved_buf[0..n] else null;
+        return if (self.saved_len) |n| self.saved_buf[0..n] else default_theme;
     }
 
     pub fn previewing(self: *const Session) ?[]const u8 {
         return if (self.prev_len) |n| self.prev_buf[0..n] else null;
     }
 
-    /// The theme the terminals show: the preview, else the saved one, else Ghostty's own.
+    /// The theme the terminals show: the preview, else the saved one, else the built-in default.
     pub fn shown(self: *const Session) ?[]const u8 {
         return self.previewing() orelse self.saved();
     }
@@ -237,6 +257,26 @@ test "merge: each name once, sorted without regard to case, dotfiles skipped" {
     try std.testing.expectEqualStrings("Zeta", got[2]);
 }
 
+test "the built-in theme is listed first, once" {
+    const gpa = std.testing.allocator;
+    const got = try mergeWithBuiltin(gpa, &.{ "Zeta", "MeowTerm" }, &.{ "Alpha" });
+    defer {
+        for (got) |n| gpa.free(n);
+        gpa.free(got);
+    }
+    try std.testing.expectEqual(@as(usize, 3), got.len);
+    try std.testing.expectEqualStrings("MeowTerm", got[0]);
+    try std.testing.expectEqualStrings("Alpha", got[1]);
+    try std.testing.expectEqualStrings("Zeta", got[2]);
+    // With no folder at all the list still has the built-in theme.
+    const none = try mergeWithBuiltin(gpa, &.{}, &.{});
+    defer {
+        for (none) |n| gpa.free(n);
+        gpa.free(none);
+    }
+    try std.testing.expectEqual(@as(usize, 1), none.len);
+}
+
 test "search filter" {
     const gpa = std.testing.allocator;
     const names = try merge(gpa, &.{}, &.{ "Nord", "Nord Light", "Dracula", "Onenord" });
@@ -257,14 +297,14 @@ test "search filter" {
 test "preview, revert, save and close" {
     var s = Session{};
     s.setSaved(null);
-    try std.testing.expectEqual(@as(?[]const u8, null), s.shown());
+    try std.testing.expectEqualStrings("MeowTerm", s.shown().?);
     try std.testing.expect(s.preview("Nord"));
     try std.testing.expectEqualStrings("Nord", s.shown().?);
-    try std.testing.expectEqual(@as(?[]const u8, null), s.saved());
+    try std.testing.expectEqualStrings("MeowTerm", s.saved().?);
     // Revert drops the preview; a second revert has nothing to do.
     try std.testing.expect(s.revert());
     try std.testing.expect(!s.revert());
-    try std.testing.expectEqual(@as(?[]const u8, null), s.shown());
+    try std.testing.expectEqualStrings("MeowTerm", s.shown().?);
     // Save keeps it.
     try std.testing.expect(s.preview("Nord"));
     try std.testing.expectEqualStrings("Nord", s.save().?);

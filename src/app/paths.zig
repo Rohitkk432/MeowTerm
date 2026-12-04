@@ -23,6 +23,20 @@ pub fn meowtermConfig(buf: []u8) ?[:0]const u8 {
     return std.fmt.bufPrintSentinel(buf, "{s}/.config/meowterm/config", .{home()}, 0) catch null;
 }
 
+/// `~/.config/meowterm/snippets.toml`, or `$XDG_CONFIG_HOME/meowterm/snippets.toml`: the agent bar's prompt snippets.
+pub fn snippetsFile(buf: []u8) ?[:0]const u8 {
+    if (override) |d| return std.fmt.bufPrintSentinel(buf, "{s}/snippets.toml", .{d}, 0) catch null;
+    if (std.c.getenv("XDG_CONFIG_HOME")) |x| return std.fmt.bufPrintSentinel(buf, "{s}/meowterm/snippets.toml", .{std.mem.span(x)}, 0) catch null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/.config/meowterm/snippets.toml", .{home()}, 0) catch null;
+}
+
+/// `~/.config/meowterm/presets.json`, or `$XDG_CONFIG_HOME/meowterm/presets.json`: the saved workspace presets, plain text.
+pub fn presetsFile(buf: []u8) ?[:0]const u8 {
+    if (override) |d| return std.fmt.bufPrintSentinel(buf, "{s}/presets.json", .{d}, 0) catch null;
+    if (std.c.getenv("XDG_CONFIG_HOME")) |x| return std.fmt.bufPrintSentinel(buf, "{s}/meowterm/presets.json", .{std.mem.span(x)}, 0) catch null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/.config/meowterm/presets.json", .{home()}, 0) catch null;
+}
+
 /// Only set while checks run: a Ghostty config file standing in for the user's default files.
 pub fn ghosttyOverride(buf: []u8) ?[:0]const u8 {
     const d = override orelse return null;

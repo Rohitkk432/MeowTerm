@@ -6,6 +6,7 @@ const surface_view = @import("surface_view.zig");
 const notify = @import("../app/notify.zig");
 const commands = @import("../ui/commands.zig");
 const window = @import("../ui/window.zig");
+const notifications = @import("../ui/notifications.zig");
 
 pub fn action(_: c.ghostty_app_t, target: c.ghostty_target_s, act: c.ghostty_action_s) callconv(.c) bool {
     const surface: ?*surface_view.Surface = if (target.tag == c.GHOSTTY_TARGET_SURFACE)
@@ -40,6 +41,7 @@ pub fn action(_: c.ghostty_app_t, target: c.ghostty_target_s, act: c.ghostty_act
             u.log("action desktop_notification title={s} body={s}", .{ n.title, n.body });
             const from: ?notify.Target = if (surface) |s| (if (window.winOf(s)) |w| .{ .win = w.uid, .tab = s.tab } else null) else null;
             notify.post(std.mem.span(n.title), std.mem.span(n.body), from);
+            if (surface) |s| notifications.recordNotice(window.winOf(s), s.tab, std.mem.span(n.title), std.mem.span(n.body));
             if (surface) |s| commands.activity(s, .notification);
             return true;
         },

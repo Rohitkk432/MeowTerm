@@ -387,6 +387,69 @@ pub fn claudeModel(tail: []const u8) ?[]const u8 {
     return tail[s..end];
 }
 
+/// The string value that follows `key` (given with its opening quote, like `"name":"`) in `text`, up to the next
+/// unescaped quote. Null when absent or empty.
+fn strAfter(text: []const u8, key: []const u8) ?[]const u8 {
+    const p = std.mem.indexOf(u8, text, key) orelse return null;
+    const s = p + key.len;
+    var i = s;
+    while (i < text.len) : (i += 1) {
+        if (text[i] == '\\') {
+            i += 1;
+            continue;
+        }
+        if (text[i] == '"') break;
+    }
+    if (i >= text.len or i == s) return null;
+    return text[s..i];
+}
+
+/// "Edit view.zig": the tool name and what it touches, written into `buf`. A file shows its base name, a shell command
+/// its first words. `call` starts at the tool call and may run on past it.
+fn actionOf(call: []const u8, name_key: []const u8, path_keys: []const []const u8, buf: []u8) ?[]const u8 {
+    const name = strAfter(call, name_key) orelse return null;
+    var w = std.Io.Writer.fixed(buf);
+    w.writeAll(name) catch return null;
+    // The arguments sit within the first part of the call; look no further, so a later call's file is not taken.
+    const head = call[0..@min(call.len, 600)];
+    for (path_keys) |k| if (strAfter(head, k)) |v| {
+        const arg = if (std.mem.eql(u8, k, "\"command\":\"")) v[0..@min(v.len, 28)] else std.fs.path.basename(v);
+        w.print(" {s}", .{arg}) catch {};
+        break;
+    };
+    return w.buffered();
+}
+
+/// The tool a Claude agent called last, read from the end of its transcript.
+pub fn claudeLastAction(tail: []const u8, buf: []u8) ?[]const u8 {
+    const p = std.mem.lastIndexOf(u8, tail, "\"type\":\"tool_use\"") orelse return null;
+    return actionOf(tail[p..], "\"name\":\"", &.{ "\"file_path\":\"", "\"notebook_path\":\"", "\"command\":\"", "\"pattern\":\"" }, buf);
+}
+
+/// The same for a Kiro `messages.jsonl`: the last `toolName` and its `path` or `command`.
+pub fn kiroLastAction(tail: []const u8, buf: []u8) ?[]const u8 {
+    const p = std.mem.lastIndexOf(u8, tail, "\"toolName\":\"") orelse return null;
+    return actionOf(tail[p..], "\"toolName\":\"", &.{ "\"path\":\"", "\"command\":\"" }, buf);
+}
+
+test "the last tool call becomes a short action" {
+    var b: [48]u8 = undefined;
+    const claude =
+        \\{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/p/old.zig"}}]}}
+        \\{"type":"assistant","message":{"content":[{"type":"text","text":"ok"},{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":"/p/src/view.zig","old_string":"a"}}]}}
+    ;
+    try std.testing.expectEqualStrings("Edit view.zig", claudeLastAction(claude, &b).?);
+    const bash =
+        \\{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"zig build test --summary all"}}
+    ;
+    try std.testing.expectEqualStrings("Bash zig build test --summary all", claudeLastAction(bash, &b).?);
+    try std.testing.expect(claudeLastAction("{\"type\":\"user\"}", &b) == null);
+    const kiro =
+        \\{"kind":"tool_call","toolName":"fs_write","args":{"path":"/p/a/main.zig","text":"x"}}
+    ;
+    try std.testing.expectEqualStrings("fs_write main.zig", kiroLastAction(kiro, &b).?);
+}
+
 /// Claude's project key: the folder with every character but ASCII letters and digits replaced by `-`.
 pub fn claudeProjectKey(folder: []const u8, buf: []u8) ?[]const u8 {
     if (folder.len > buf.len) return null;

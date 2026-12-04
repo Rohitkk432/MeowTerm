@@ -1,9 +1,7 @@
 //! Every UI constant in one place: sizes, paddings, radii, font sizes, stroke widths, alphas and
-//! durations. A look spec (docs/reference/REF-LOOK.md) is applied by editing this file. The values follow the reference design's
-//! Metrics.swift (Radius, Space, Stroke), Typography.swift (Chrome) and Settings.swift (Size.Settings).
-//! Colours are not here: they come from the terminal theme (ui/theme.zig).
-//! Sizes that scale with the whole-UI zoom (R4) are read through `z()`; the stored values are the
-//! 100 percent values of the reference design's Metrics.swift.
+//! durations. The values are the Tuxedo skin (docs/design-system/option-b.html, docs/FINAL-ROADMAP.html section 2.9).
+//! Colours are not here: they come from the terminal theme and the teal accent (ui/theme.zig).
+//! Sizes that scale with the whole-UI zoom are read through `z()`; the stored values are the 100 percent values.
 
 /// Whole-UI zoom of the display the key window is on (R4). 1 is 100 percent. Set by `ui/zoom.zig`.
 pub var scale: f64 = 1;
@@ -13,23 +11,27 @@ pub fn z(v: f64) f64 {
     return v * scale;
 }
 
-/// the reference design `Radius`.
+/// Tuxedo radii: chip 8, control 10, panel 14, card 18. Pills are fully round.
 pub const radius = struct {
-    pub const chip: f64 = 7;
-    pub const control: f64 = 8;
-    pub const panel: f64 = 12;
-    pub const card: f64 = 14;
-    /// the reference design `Radius.glyph`: a check box.
+    /// Chips and segmented items.
+    pub const chip: f64 = 8;
+    /// Rows, fields and buttons.
+    pub const control: f64 = 10;
+    /// Sidebar, terminal card, settings cards and menus.
+    pub const panel: f64 = 14;
+    /// Dialogs and popovers.
+    pub const card: f64 = 18;
+    /// A check box.
     pub const glyph: f64 = 3;
 };
 
-/// the reference design `Size.Segment`: the Preview / Source switch of the path row.
+/// The Preview / Source switch of the path row.
 pub const segment = struct {
-    pub const height: f64 = 22;
+    pub const height: f64 = 24;
     pub const padding: f64 = 8;
 };
 
-/// the reference design `Space`.
+/// Spacing steps: 4, 8, 12, 16, 24 are layout gaps; the half steps stay inside a component.
 pub const space = struct {
     pub const xxs: f64 = 2;
     pub const xs: f64 = 4;
@@ -37,38 +39,40 @@ pub const space = struct {
     pub const md: f64 = 8;
     pub const lg: f64 = 10;
     pub const xl: f64 = 12;
-    /// the reference design `Space.xxl`.
     pub const xxl: f64 = 14;
     pub const xxxl: f64 = 16;
+    pub const xxxxl: f64 = 24;
+    /// Window edge to panel, and panel to panel.
+    pub const panel_inset: f64 = 8;
 };
 
-/// the reference design `Stroke`.
+/// Strokes: 1 pt hairline, 1.5 pt emphasis, 2 pt focus.
 pub const stroke = struct {
     pub const hairline: f64 = 1;
     pub const emphasis: f64 = 1.5;
-    /// the reference design `Stroke.quote`.
+    /// The quote bar.
     pub const quote: f64 = 2;
-    /// the reference design `Stroke.cornerMark`.
+    /// The corner marks.
     pub const corner_mark: f64 = 1.5;
-    /// The sidebar's drop outline.
-    pub const outline: f64 = 1.5;
-    /// Dash pattern of the group drop outline (Shared/Theme/Board.swift:33 `slotDash`).
+    /// The sidebar's drop outline and the keyboard focus ring.
+    pub const outline: f64 = 2;
+    /// Dash pattern of the group drop outline.
     pub const dash_on: f64 = 4;
     pub const dash_off: f64 = 3;
 };
 
-/// the reference design `Chrome` font sizes, in points.
+/// Font sizes, in points.
 pub const font = struct {
-    /// the reference design `Chrome.display`, the Welcome title.
+    /// The Welcome title.
     pub const display: f64 = 30;
     pub const body: f64 = 13;
     pub const label: f64 = 12;
     pub const caption: f64 = 11;
     /// SwiftUI `title2` on macOS, the settings page title.
     pub const title2: f64 = 17;
-    /// the reference design `Chrome.glyphClose`: the `xmark` symbol, 9 bold.
+    /// The `xmark` symbol, 9 bold.
     pub const glyph_close: f64 = 9;
-    /// The emoji mark of a tab and of a group (`Settings.swift:31`, `WorkspaceView.swift:1807`).
+    /// The emoji mark of a tab and of a group.
     pub const tab_emoji: f64 = 14;
     pub const group_emoji: f64 = 12;
 };
@@ -81,41 +85,57 @@ pub const weight = struct {
     pub const bold: f64 = 0.4;
 };
 
-/// Fractions of the text colour or opacity that the reference design uses.
+/// Opacities. `border` and `border_focused` are two-sided: white 7 and 18 percent on a dark theme, black 8 and 20 on a light
+/// one; `setLight` switches them with the palette.
 pub const alpha = struct {
-    /// the reference design `Theme.border`: the line colour at 9 percent.
-    pub const border: f64 = 0.09;
-    /// the reference design draws the dragged row itself at 85 percent and does not dim its place (3.4 row 28).
+    /// The hairline: the text colour at 7 percent (dark) or 8 percent (light).
+    pub var border: f64 = 0.07;
+    /// The strong border; also the visible line of a pane split: 18 percent (dark) or 20 percent (light).
+    pub var border_focused: f64 = 0.18;
+    /// A dragged row is drawn whole; its ghost at 85 percent.
     pub const dragged_row: f64 = 1;
     pub const drag_ghost: f64 = 0.85;
-    /// `Theme.tabHover`: the `surface` colour at 50 percent.
-    pub const tab_hover: f64 = 0.5;
-    /// `Theme.toolHover`: the `surfaceHover` colour at 60 percent.
+    /// Row and tab hover: the accent at 7 percent.
+    pub const tab_hover: f64 = 0.07;
+    /// The folder pill of the launch strip: the text colour at 6 percent.
+    pub const pill_rest: f64 = 0.06;
+    /// A chip or control at rest: the surface colour at 50 percent.
+    pub const chip_rest: f64 = 0.5;
+    /// Tool button hover: the surface-hover colour at 60 percent.
     pub const tool_hover: f64 = 0.6;
-    /// `Row.hover(.window)`: the `surface` colour at 60 percent (status items, crumbs).
-    pub const row_hover_window: f64 = 0.6;
-    /// `Theme.accentLine` and `dangerLine`.
+    /// History, menu and status-item hover: the accent at 12 percent.
+    pub const row_hover_window: f64 = 0.12;
+    /// The accent line (a keyboard ring, the sash).
     pub const line: f64 = 0.6;
     /// The line along a group's tabs.
     pub const group_line: f64 = 0.85;
     /// Fill of the tab a held tab would group with.
     pub const group_target: f64 = 0.10;
-    pub const group_wash: f64 = 0.15;
-    /// `Theme.borderFocused`; also the visible line of a pane split.
-    pub const border_focused: f64 = 0.22;
+    pub const group_wash: f64 = 0.12;
     pub const disabled: f64 = 0.4;
-    /// the reference design `Theme.Row.selectedFocused`: the accent at 16 percent on the selected row of a list that has the keyboard.
+    /// The selection pill: the accent at 16 percent.
     pub const selected_focused: f64 = 0.16;
-    /// the reference design `Theme.dimmed` and `Theme.unread`.
     pub const dimmed: f64 = 0.7;
+    /// The needs-you cue: the ring's glow, and the pill's fill.
+    pub const needs_glow: f64 = 0.55;
+    pub const needs_pill: f64 = 0.16;
     pub const unread: f64 = 0.5;
-    /// the reference design `Theme.timelineLine`: the text colour at 16 percent (the grid's header rule).
+    /// The text colour at 16 percent (the grid's header rule).
     pub const timeline_line: f64 = 0.16;
-    /// `Theme.Grid.selection`: the accent at 12 percent.
+    /// The accent at 12 percent on a selected grid row.
     pub const grid_selection: f64 = 0.12;
+    /// The scrim behind a dialog: black at 40 percent (dark) or 28 percent (light).
+    pub var scrim: f64 = 0.40;
 };
 
-/// the reference design `Size.Grid` (the CSV grid) and `Size.JSONTree`; all but the counts are x zoom.
+/// Called when the palette changes: the two-sided strokes and the scrim follow light or dark.
+pub fn setLight(light: bool) void {
+    alpha.border = if (light) 0.08 else 0.07;
+    alpha.border_focused = if (light) 0.20 else 0.18;
+    alpha.scrim = if (light) 0.28 else 0.40;
+}
+
+/// The CSV grid and the JSON tree; all but the counts are x zoom.
 pub const grid = struct {
     pub const row: f64 = 24;
     pub const cell_padding: f64 = 8;
@@ -197,24 +217,34 @@ pub const hex = struct {
     pub const leading: f64 = 16;
 };
 
+/// E1, the floating cards' shadow: opacity on dark and on light, blur radius as Core Animation takes it (half the CSS blur of
+/// 24) and how far it falls.
+pub const shadow = struct {
+    pub const e1_dark: f64 = 0.38;
+    pub const e1_light: f64 = 0.14;
+    pub const e1_radius: f64 = 12;
+    pub const e1_dy: f64 = 10;
+};
+
 pub const sidebar = struct {
     pub const default_width: f64 = 220;
     pub const min_width: f64 = 160;
     pub const max_width: f64 = 360;
     /// the reference design: icon button 28 + 2 x 6 + 2 x 6.
     pub const collapsed_width: f64 = 52;
-    pub const row_h: f64 = 30;
-    /// A detail row: lines of 16, 15 and 15 points
-    /// plus 4 above, 8 below and 4 between name and detail, plus 4 more, rounded up: 66.
-    pub const agent_row_h: f64 = 66;
+    pub const row_h: f64 = 32;
+    /// An agent row: the name and one state line, 10 points of padding.
+    pub const agent_row_h: f64 = 54;
     /// Space between two rows.
-    pub const row_gap: f64 = 4;
-    /// Space left and right of a row.
-    pub const list_pad: f64 = 6;
+    pub const row_gap: f64 = 3;
+    /// Space left and right of a row: the panel inset.
+    pub const list_pad: f64 = 8;
     pub const header_h: f64 = 24;
     /// Top bar: 4 above a 28 button.
     pub const strip_h: f64 = 32;
     pub const strip_top: f64 = 1;
+    /// The type-to-find field that takes the strip's place while a query is typed.
+    pub const find_h: f64 = 28;
     /// Same 30 square as the title row's buttons (`title_row.button`), so the two rows match.
     pub const strip_button: f64 = 30;
     pub const drag_threshold: f64 = 4;
@@ -240,12 +270,31 @@ pub const sidebar = struct {
     pub const group_dot: f64 = 8;
     /// the reference design `TabGroupTheme.point`: the working dot of a folded group.
     pub const point: f64 = 6;
+    /// A terminal row shows its git branch only when the title has at least this much room, and gives the branch at most this share of it.
+    pub const git_min_row: f64 = 150;
+    pub const git_max_share: f64 = 0.4;
     /// the reference design `Size.Editor.tabDirty`: the unsaved dot where the close mark is.
     pub const tab_dirty: f64 = 8;
-    /// An agent row's lines: the name's and the two detail lines' centres from the row top, whole points.
-    pub const agent_name_y: f64 = 14;
-    pub const agent_line1_y: f64 = 34;
-    pub const agent_line2_y: f64 = 49;
+    /// An agent row's lines: the centres of the name and of the state line from the row top, whole points.
+    pub const agent_name_y: f64 = 18;
+    pub const agent_line1_y: f64 = 37;
+    /// The needs-you pill: height, side padding, and the ring's glow radius around the row.
+    pub const pill_h: f64 = 16;
+    pub const pill_pad: f64 = 6;
+    pub const glow_blur: f64 = 14;
+    /// The model's name after a tab's name needs at least this much room.
+    pub const model_min_w: f64 = 48;
+    /// The working cue: three dots of this size, this far apart, 1.2 s loop with a 150 ms stagger.
+    pub const paw_dot: f64 = 4;
+    pub const paw_gap: f64 = 3;
+    pub const paw_loop_ms: u64 = 1200;
+    pub const paw_stagger_ms: u64 = 150;
+    pub const paw_min_alpha: f64 = 0.25;
+    /// The cue under Reduce Motion.
+    pub const paw_still_alpha: f64 = 0.6;
+    /// The count chip beside a folded group's name, and on the collapsed rail.
+    pub const chip_h: f64 = 14;
+    pub const chip_pad: f64 = 5;
     /// The line along a group's tabs: width, x from the row's left edge and the inset above and below.
     pub const group_line_w: f64 = 2;
     pub const group_line_x: f64 = 6;
@@ -272,6 +321,14 @@ pub const title_row = struct {
     pub const symbol: f64 = 13;
     /// `.padding(.trailing, Space.md)` (WorkspaceView.swift:442).
     pub const pad: f64 = 8;
+    /// From this window width Stay Awake and History carry a text label; narrower, they are icons only.
+    pub const label_min_w: f64 = 700;
+    /// A labelled button: padding at each side, and the gap between its symbol and its text.
+    pub const label_pad: f64 = 8;
+    pub const label_gap: f64 = 4;
+    /// The "waiting" chip: height and side padding.
+    pub const chip_h: f64 = 22;
+    pub const chip_pad: f64 = 10;
 };
 
 /// Haptic patterns (NSHapticFeedbackManager): alignment, level change, generic.
@@ -300,6 +357,11 @@ pub const split = struct {
     pub const grab: f64 = 3;
     /// Neither side of a split gets less than this share.
     pub const min_ratio: f64 = 0.1;
+    /// The caption strip above a pane of a split, and the tab height under which it is not drawn.
+    pub const caption_h: f64 = 18;
+    pub const caption_min_tab_h: f64 = 320;
+    /// The underline of the active pane's caption.
+    pub const caption_underline: f64 = 1.5;
 };
 
 pub const window = struct {
@@ -340,8 +402,8 @@ pub const settings = struct {
     pub const detail_pad: f64 = space.xxxl;
     pub const detail_gap: f64 = space.xl;
     pub const card_radius: f64 = radius.panel;
-    pub const row_pad_x: f64 = space.xl;
-    pub const row_pad_y: f64 = space.lg;
+    pub const row_pad_x: f64 = space.xxl;
+    pub const row_pad_y: f64 = space.xl;
     pub const row_gap: f64 = space.xl;
     pub const control_w: f64 = 220;
     /// The Choose button of a folder row (its width; the Clear button beside it is `button_h` square).
@@ -360,7 +422,7 @@ pub const settings = struct {
     pub const bar_h: f64 = 42;
     pub const bar_pad_x: f64 = space.xxxl;
     pub const button_w: f64 = 80;
-    pub const button_h: f64 = 24;
+    pub const button_h: f64 = 26;
     pub const restore_h: f64 = 32;
     pub const logo: f64 = 56;
 };
@@ -368,8 +430,8 @@ pub const settings = struct {
 /// The agent bar's launch buttons, chips and icon buttons: one height for every
 /// control in the row, in both states, centred in the bar. Chips and launch buttons share `radius.control`.
 pub const agent_bar = struct {
-    pub const height: f64 = 28;
-    pub const control_h: f64 = 20;
+    pub const height: f64 = 32;
+    pub const control_h: f64 = 22;
     pub const gap: f64 = space.sm;
     pub const pad: f64 = space.xl;
     pub const launch_menu_w: f64 = 110;
@@ -383,12 +445,25 @@ pub const agent_bar = struct {
     pub const chip_chev: f64 = 10;
     /// Launch button: mark, label and the room around them.
     pub const launch_extra: f64 = 46;
+    /// Right padding after an agent chip's name, and the width of its chevron part.
+    pub const launch_pad_r: f64 = space.lg;
+    pub const launch_chev_w: f64 = 22;
+    /// The folder pill: padding, folder glyph. The Continue chip: padding, shortest and longest width.
+    pub const folder_pad: f64 = space.md;
+    pub const folder_glyph: f64 = 12;
+    pub const cont_pad: f64 = space.md;
+    pub const cont_min: f64 = 96;
+    pub const cont_max: f64 = 280;
     /// The context meter: label box, bar, bar thickness, percent box.
     pub const ctx_label_w: f64 = 52;
     pub const ctx_bar_x: f64 = 54;
-    pub const ctx_bar_w: f64 = 44;
-    pub const ctx_bar_h: f64 = 4;
+    pub const ctx_bar_w: f64 = 56;
+    pub const ctx_bar_h: f64 = 6;
+    /// Whisker ticks on the meter at these shares of its width.
+    pub const ctx_ticks = [3]f64{ 0.25, 0.5, 0.75 };
     pub const ctx_pct_w: f64 = 30;
+    /// The ring that pulses once when the context crosses the danger line, in milliseconds.
+    pub const pulse_ms: f64 = 400;
     pub const ctx_pct_gap: f64 = space.sm;
     /// The "Queued" tag.
     pub const queue_h: f64 = 16;
@@ -403,7 +478,7 @@ pub const agent_bar = struct {
 pub const dialog = struct {
     pub const pad: f64 = 20;
     pub const width: f64 = 380;
-    pub const title_h: f64 = 18;
+    pub const title_h: f64 = 22;
     /// Title to body.
     pub const title_gap: f64 = 6;
     /// Between the body, a list, a field and a check box.
@@ -426,6 +501,23 @@ pub const dialog = struct {
 };
 
 /// The history panel and modal rows and chips.
+/// The notifications centre: a popover under the bell in the title row.
+pub const notifications = struct {
+    pub const width: f64 = 340;
+    pub const row_h: f64 = 48;
+    pub const header_h: f64 = 36;
+    pub const max_rows: usize = 8;
+    /// The empty list's height.
+    pub const empty_h: f64 = 84;
+    /// The unseen dot and the kind marker.
+    pub const dot: f64 = 8;
+    /// Centres of the two text lines of a row, from its top.
+    pub const line1_y: f64 = 16;
+    pub const line2_y: f64 = 34;
+    /// The Clear button in the header.
+    pub const clear_h: f64 = 24;
+};
+
 pub const history = struct {
     /// Text padding of the detail strip's buttons.
     pub const chip_pad: f64 = space.lg;
@@ -434,6 +526,10 @@ pub const history = struct {
     pub const logo_gap: f64 = space.md;
     /// the reference design `Inset.search`: 8 above and below the search well's content.
     pub const search_v: f64 = 8;
+    /// Above the title and below the second line of a row: two lines make a 44 pt row.
+    pub const row_pad_v: f64 = 7;
+    /// Gap between the pieces of the second line, and the chip of the matching word.
+    pub const meta_gap: f64 = space.md;
     /// The checkbox symbol (`checkmark.square.fill`, `Chrome.body`) takes about this much.
     pub const checkbox: f64 = 14;
     /// the reference design `Size.iconButtonSmall`: the modal's close button.
@@ -449,8 +545,8 @@ pub const history = struct {
 pub const tooltip = struct {
     /// Not a the reference design value: the pointer gap, padding and widest line.
     pub const gap: f64 = space.xxl;
-    pub const pad_x: f64 = space.md;
-    pub const pad_y: f64 = space.xs + 1;
+    pub const pad_x: f64 = space.lg;
+    pub const pad_y: f64 = space.sm;
     pub const max_w: f64 = 320;
     /// Line box around the caption text.
     pub const line_extra: f64 = space.xs;
@@ -668,18 +764,29 @@ pub const strip = struct {
     pub const group_line: f64 = 2;
 };
 
-test "sidebar tokens are the REF-LOOK 3.4 values" {
+/// The shape tokens of the skin: radii, spacing, strokes, type sizes and the main component sizes. A colour theme never
+/// changes any of them; `theme.zig` tests that.
+pub fn skinSnapshot() [20]f64 {
+    return .{
+        radius.chip,       radius.control,  radius.panel,        radius.card,       space.xs,         space.md,
+        space.xxxxl,       space.panel_inset, stroke.hairline,   stroke.outline,    font.body,        font.title2,
+        sidebar.row_h,     sidebar.row_gap, sidebar.list_pad,    agent_bar.height,  settings.row_pad_x, dialog.width,
+        tooltip.pad_x,     title_row.h,
+    };
+}
+
+test "sidebar tokens are the Tuxedo values" {
     const e = std.testing.expectEqual;
     try e(@as(f64, 220), sidebar.default_width);
     try e(@as(f64, 160), sidebar.min_width);
     try e(@as(f64, 360), sidebar.max_width);
     try e(@as(f64, 52), sidebar.collapsed_width); // row 2
-    try e(@as(f64, 30), sidebar.row_h); // row 3
-    try e(@as(f64, 4), sidebar.row_gap); // row 3a: pitch 34
-    try e(@as(f64, 6), sidebar.list_pad); // row 3b
+    try e(@as(f64, 32), sidebar.row_h); // row 3
+    try e(@as(f64, 3), sidebar.row_gap); // row 3a
+    try e(@as(f64, 8), sidebar.list_pad); // row 3b: the panel inset
     try e(@as(f64, 24), sidebar.header_h); // row 4
     try e(@as(f64, 32), sidebar.strip_h); // row 5
-    try e(@as(f64, 8), radius.control); // row 6
+    try e(@as(f64, 10), radius.control); // row 6
     try e(@as(f64, 12), sidebar.mark_x); // row 12
     try e(@as(f64, 14), sidebar.mark_box); // Size.logoTab
     try e(@as(f64, 16), sidebar.mark_emoji_box);
@@ -701,7 +808,7 @@ test "sidebar tokens are the REF-LOOK 3.4 values" {
     try e(@as(f64, 4), sidebar.group_line_inset);
     try e(@as(f64, 0.85), alpha.group_line);
     try e(@as(f64, 1.5), stroke.emphasis); // row 25
-    try e(@as(f64, 1.5), stroke.outline); // row 26
+    try e(@as(f64, 2), stroke.outline); // row 26
     try e(@as(f64, 0.85), alpha.drag_ghost); // row 28
     try e(@as(f64, 1), alpha.dragged_row);
     try e(@as(f64, 6), sidebar.badge); // row 33
@@ -711,8 +818,12 @@ test "sidebar tokens are the REF-LOOK 3.4 values" {
     try e(@as(f64, 12), picker.section_gap);
     try e(@as(f64, 32), picker.card_footer); // row 39
     try e(@as(f64, 42), settings.bar_h); // row 38
-    try e(@as(f64, 0.5), alpha.tab_hover); // row 8
-    try e(@as(f64, 0.09), alpha.border); // row 30
+    try e(@as(f64, 0.07), alpha.tab_hover); // row 8
+    setLight(false);
+    try e(@as(f64, 0.07), alpha.border); // row 30
+    setLight(true);
+    try e(@as(f64, 0.08), alpha.border);
+    setLight(false);
 }
 
 test "settings and welcome sizes are the reference design's" {
@@ -727,7 +838,7 @@ test "settings and welcome sizes are the reference design's" {
 
 test "z scales a size by the zoom" {
     defer scale = 1;
-    try std.testing.expectEqual(@as(f64, 30), z(sidebar.row_h));
+    try std.testing.expectEqual(@as(f64, 32), z(sidebar.row_h));
     scale = 1.5;
-    try std.testing.expectEqual(@as(f64, 45), z(sidebar.row_h));
+    try std.testing.expectEqual(@as(f64, 48), z(sidebar.row_h));
 }

@@ -33,6 +33,7 @@ fn finishedLaunching(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     notify.setup();
     bridge.start();
     window.palette = runtime.themePalette();
+    @import("../ui/look.zig").setLight(window.palette.is_light);
     var opened = false;
     if (if (runtime.settings.restore_session) session.read() else null) |restored| {
         defer std.heap.c_allocator.free(restored);
@@ -354,6 +355,9 @@ fn buildMenu(nsapp: objc.Object) void {
     item(file, "Close Tab", .close_pane, "w", cmd);
     // With no closed tab left it brings back the last closed window, as the reference design's item does.
     item(file, "Reopen Closed Tab", .reopen_tab, "T", cmd | shift);
+    item(file, "Go to Waiting Agent", .jump_waiting, "U", cmd | shift);
+    item(file, "Close Idle Agents…", .close_idle_agents, "", 0);
+    item(file, "Save Workspace as Preset…", .save_preset, "", 0);
     item(file, "Close Window", .close_window, "W", cmd | shift);
     separator(file);
     item(file, "Show Next Tab", .next_tab, "\t", ctrl);
@@ -371,6 +375,8 @@ fn buildMenu(nsapp: objc.Object) void {
     }
     separator(file);
     item(file, "Rename Tab…", .rename_tab, "R", cmd | shift);
+    item(file, "Pin or Unpin Tab", .toggle_pin, "p", cmd | alt);
+    item(file, "Notifications", .open_notifications, "", 0);
     // the reference design has no key for New Group: ⇧⌘G is Find Previous.
     item(file, "New Group", .new_group, "", 0);
     separator(file);
@@ -387,6 +393,8 @@ fn buildMenu(nsapp: objc.Object) void {
     system(edit, "Paste", "paste:", "v");
     system(edit, "Delete", "delete:", "");
     system(edit, "Select All", "selectAll:", "a");
+    separator(edit);
+    item(edit, "Send Selection to Agent\u{2026}", .send_selection, "\r", cmd | shift);
     separator(edit);
     chain(edit, "Emoji & Symbols", "orderFrontCharacterPalette:", " ", cmd | ctrl, 0);
     separator(edit);
@@ -409,6 +417,7 @@ fn buildMenu(nsapp: objc.Object) void {
     item(edit, "Copy Lines Down", .copy_lines_down, "\u{F701}", alt | shift);
     item(edit, "Toggle Word Wrap", .toggle_wrap, "z", alt);
     separator(edit);
+    item(edit, "Command Palette…", .command_palette, "k", cmd);
     item(edit, "Go to File…", .quick_open, "p", cmd);
     item(edit, "Go to Line…", .go_to_line, "g", ctrl);
     item(edit, "Fold", .fold_region, "[", cmd | alt);

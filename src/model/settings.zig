@@ -214,6 +214,9 @@ pub const items = [_]Item{
     .{ .page = .tabs, .card = "Sidebar", .title = "Width", .key = "sidebar-width", .kind = .{ .slider = .{ .min = 160, .max = 360, .step = 10, .unit = " pt" } }, .default = "220", .needs = "sidebar-visible" },
     .{ .page = .tabs, .card = "Sidebar", .title = "Icons only", .note = "Collapse the sidebar to a narrow bar.", .key = "sidebar-collapsed", .kind = .toggle, .default = "false", .needs = "sidebar-visible" },
     .{ .page = .tabs, .card = "Sidebar", .title = "Colours", .note = "From the terminal theme, or the system look.", .key = "sidebar-theme", .kind = .{ .popup = .{ .values = &.{ "terminal", "system" }, .labels = &.{ "Terminal theme", "System" }, .seg = true } }, .default = "terminal" },
+    .{ .page = .tabs, .card = "Rows", .title = "Git branch on terminal tabs", .note = "Shows the branch and a dot for uncommitted changes at the right of a terminal tab. Read in the background, at most every 5 seconds.", .key = "tab-git", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Rows", .title = "Pull request number", .note = "Also shows the branch's pull request, read with gh once a minute. Needs gh signed in and a network.", .key = "tab-git-pr", .kind = .toggle, .default = "false", .needs = "tab-git" },
+    .{ .page = .tabs, .card = "Split panes", .title = "Pane captions", .note = "A line above each pane with its folder, agent or running command. The active pane is underlined.", .key = "pane-captions", .kind = .{ .popup = .{ .values = &.{ "off", "splits", "always" }, .labels = &.{ "Off", "Splits only", "Always" }, .seg = true } }, .default = "splits" },
     .{ .page = .tabs, .card = "New tabs", .title = "Position", .key = "new-tab-position", .kind = .{ .popup = .{ .values = &.{ "end", "after-current" }, .labels = &.{ "At the end", "After current" }, .seg = true } }, .default = "after-current" },
     .{ .page = .tabs, .card = "New tabs", .title = "Starts in", .key = "new-tab-cwd", .kind = .{ .popup = .{ .values = &.{ "inherit", "home" }, .labels = &.{ "Same folder", "Home" }, .seg = true } }, .default = "inherit" },
     .{ .page = .tabs, .card = "New tabs", .title = "Tab name", .note = "What a tab shows until you rename it.", .key = "tab-title", .kind = .{ .popup = .{ .values = &.{ "terminal", "cwd", "command" }, .labels = &.{ "Terminal title", "Folder", "Command" }, .seg = true } }, .default = "terminal" },
@@ -226,6 +229,7 @@ pub const items = [_]Item{
     .{ .page = .notifications, .card = "A terminal sends a notification", .title = "Bounce the Dock icon", .key = "notify-alert-bounce", .kind = .toggle, .default = "false" },
     .{ .page = .notifications, .card = "An agent needs you", .title = "Sound", .note = "Unset: the same as a terminal notification.", .key = "notify-approval-sound", .kind = .{ .popup = .{ .values = &sounds, .labels = &sound_labels } }, .default = "none" },
     .{ .page = .notifications, .card = "An agent needs you", .title = "Bounce the Dock icon", .key = "notify-approval-bounce", .kind = .toggle, .default = "false" },
+    .{ .page = .notifications, .card = "Notifications centre", .title = "Keep history", .note = "The bell in the title row lists the last 50 events: a finished agent, an agent that needs you, a terminal notification. Kept in memory only.", .key = "notify-history", .kind = .toggle, .default = "true" },
     // Agents
     .{ .page = .agents, .card = "Launch", .title = "Start agents with", .note = "Two buttons under the terminal, or one menu.", .key = "agent-launch", .kind = .{ .popup = .{ .values = &.{ "buttons", "menu" }, .labels = &.{ "Buttons", "Menu" }, .seg = true } }, .default = "buttons" },
     .{ .page = .agents, .card = "Launch", .title = "Claude", .key = "agent-enabled-claude", .kind = .toggle, .default = "true" },
@@ -239,9 +243,12 @@ pub const items = [_]Item{
     .{ .page = .agents, .card = "Agent bar", .title = "Show the bar", .note = "Mode, model, effort and the rest, under an agent's terminal.", .key = "agent-bar", .kind = .toggle, .default = "true" },
     .{ .page = .agents, .card = "Agent bar", .title = "Usage meters", .note = "Claude's 5-hour and weekly plan use.", .key = "agent-bar-meters", .kind = .toggle, .default = "true", .needs = "agent-bar" },
     .{ .page = .agents, .card = "Agent bar", .title = "Detail in the sidebar", .note = "Provider, model, state and sub-agents under a tab's name.", .key = "agent-sidebar-detail", .kind = .toggle, .default = "true" },
+    .{ .page = .agents, .card = "Agent bar", .title = "Compact agent rows", .note = "One line per agent tab: name, mark and state.", .key = "agent-row-compact", .kind = .toggle, .default = "false", .needs = "agent-sidebar-detail" },
+    .{ .page = .agents, .card = "Agent bar", .title = "Dim idle agents", .note = "Fades an agent's row after it has been idle this long. Nothing is closed.", .key = "agent-idle-dim", .kind = .{ .popup = .{ .values = &.{ "off", "1h", "2h", "4h", "8h" }, .labels = &.{ "Off", "After 1 hour", "After 2 hours", "After 4 hours", "After 8 hours" } } }, .default = "off" },
     .{ .page = .agents, .card = "Agent bar", .title = "Stay awake", .note = "Keeps the Mac from sleeping. Pauses under 20 percent battery.", .key = "agent-stay-awake", .kind = .{ .popup = .{ .values = &.{ "off", "agents", "always", "1h", "4h" }, .labels = &.{ "Off", "While agents work", "Always", "For 1 hour", "For 4 hours" } } }, .default = "off" },
     .{ .page = .agents, .card = "After a restart", .title = "Agent tabs", .note = "Resume runs each tab's Claude or Kiro session again. It starts a billed CLI.", .key = "agent-restore", .kind = .{ .popup = .{ .values = &.{ "resume", "ask", "off" }, .labels = &.{ "Resume at once", "Type the resume command, wait for Return", "Do nothing" } } }, .default = "resume" },
     .{ .page = .agents, .card = "History", .title = "Show", .key = "history-scope", .kind = .{ .popup = .{ .values = &.{ "folder", "all" }, .labels = &.{ "This folder", "All folders" }, .seg = true } }, .default = "folder" },
+    .{ .page = .agents, .card = "History", .title = "Search inside chats", .note = "Finds words said in a chat, not only its title. Reads the newest 300 chats of the list, from 3 characters on.", .key = "history-search-content", .kind = .toggle, .default = "true" },
     .{ .page = .agents, .card = "History", .title = "Sort by", .key = "history-sort", .kind = .{ .popup = .{ .values = &.{ "updated", "created", "title", "starred" }, .labels = &.{ "Last updated", "Created", "Title", "Starred first" } } }, .default = "updated" },
     // Agents, Advanced
     .{ .page = .agents, .advanced = true, .card = "Claude flags", .title = "Extra flags", .note = "For example --chrome. No ; & | < > ` $ \\ ( ).", .key = "agent-claude-args", .kind = .text, .default = "" },
@@ -293,6 +300,10 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "welcome-at-launch")) return boolStr(cfg.welcome_at_launch);
     if (eql(u8, key, "panel-visible")) return boolStr(cfg.panel_visible);
     if (eql(u8, key, "panel-height")) return std.fmt.bufPrint(buf, "{d}", .{@as(i64, @intFromFloat(cfg.panel_height))}) catch "0";
+    if (eql(u8, key, "tab-git")) return boolStr(cfg.tab_git);
+    if (eql(u8, key, "pane-captions")) return @tagName(cfg.pane_captions);
+    if (eql(u8, key, "tab-git-pr")) return boolStr(cfg.tab_git_pr);
+    if (eql(u8, key, "notify-history")) return boolStr(cfg.notify_history);
     if (eql(u8, key, "notify-finished-sound")) return soundStr(cfg.notify_finished_sound);
     if (eql(u8, key, "notify-finished-bounce")) return boolStr(cfg.notify_finished_bounce);
     if (eql(u8, key, "notify-alert-sound")) return soundStr(cfg.notify_alert_sound);
@@ -321,12 +332,15 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "agent-bar")) return boolStr(cfg.agent_bar);
     if (eql(u8, key, "agent-bar-meters")) return boolStr(cfg.agent_bar_meters);
     if (eql(u8, key, "agent-sidebar-detail")) return boolStr(cfg.agent_sidebar_detail);
+    if (eql(u8, key, "agent-row-compact")) return boolStr(cfg.agent_row_compact);
+    if (eql(u8, key, "agent-idle-dim")) return cfg.agent_idle_dim;
     if (eql(u8, key, "agent-stay-awake")) return cfg.agent_stay_awake;
     if (eql(u8, key, "agent-kiro-checkpoint")) return boolStr(cfg.agent_kiro_checkpoint);
     if (eql(u8, key, "agent-kiro-checkpoint-prompt")) return cfg.agent_kiro_checkpoint_prompt;
     if (eql(u8, key, "history-scope")) return @tagName(cfg.history_scope);
     if (eql(u8, key, "history-sort")) return @tagName(cfg.history_sort);
     if (eql(u8, key, "history-search-extra")) return boolStr(cfg.history_search_extra);
+    if (eql(u8, key, "history-search-content")) return boolStr(cfg.history_search_content);
     if (eql(u8, key, "history-rename-in-cli")) return boolStr(cfg.history_rename_in_cli);
     return "";
 }
@@ -336,6 +350,48 @@ pub fn sliderValue(k: anytype, pos: f64, buf: []u8) []const u8 {
     var v = std.math.clamp(@round(pos / k.step) * k.step, k.min, k.max);
     if (v < k.zero_below) v = 0;
     return std.fmt.bufPrint(buf, "{d}", .{@as(i64, @intFromFloat(v))}) catch "0";
+}
+
+/// Whether a row gets the "changed" dot and a Reset button. An action row has no value, and the approval
+/// keys read as the alert keys when unset, so they have no clear default of their own.
+pub fn hasDefault(it: Item) bool {
+    if (it.kind == .action) return false;
+    return !std.mem.startsWith(u8, it.key, "notify-approval-");
+}
+
+/// Whether the current value `cur` (as `valueOf` gives it) differs from the item's default.
+pub fn isChanged(it: Item, cur: []const u8) bool {
+    return hasDefault(it) and !std.mem.eql(u8, std.mem.trim(u8, cur, " "), it.default);
+}
+
+/// Case-insensitive substring search over a row's title, note, card and key; an empty query matches nothing.
+pub fn matches(it: Item, query: []const u8) bool {
+    const q = std.mem.trim(u8, query, " ");
+    if (q.len == 0) return false;
+    for ([_][]const u8{ it.title, it.note, it.card, it.key }) |h| {
+        if (std.ascii.findIgnoreCase(h, q) != null) return true;
+    }
+    return false;
+}
+
+test "changed marker compares with the default, not for actions or approval keys" {
+    const t = Item{ .page = .general, .title = "x", .key = "restore-session", .kind = .toggle, .default = "true" };
+    try std.testing.expect(!isChanged(t, "true"));
+    try std.testing.expect(isChanged(t, "false"));
+    const a = Item{ .page = .text, .title = "x", .key = "relaunch", .kind = .{ .action = "Go" }, .default = "" };
+    try std.testing.expect(!isChanged(a, "anything"));
+    const ap = Item{ .page = .notifications, .title = "x", .key = "notify-approval-sound", .kind = .toggle, .default = "none" };
+    try std.testing.expect(!isChanged(ap, "Glass"));
+}
+
+test "settings search matches title, note, card and key, ignoring case" {
+    const t = Item{ .page = .agents, .card = "Agent bar", .title = "Usage meters", .note = "Claude's 5-hour use.", .key = "agent-bar-meters", .kind = .toggle, .default = "true" };
+    try std.testing.expect(matches(t, "METERS"));
+    try std.testing.expect(matches(t, "5-hour"));
+    try std.testing.expect(matches(t, "agent bar"));
+    try std.testing.expect(matches(t, "bar-meters"));
+    try std.testing.expect(!matches(t, "zzz"));
+    try std.testing.expect(!matches(t, "  "));
 }
 
 /// Index of `value` among a popup's values, or 0.

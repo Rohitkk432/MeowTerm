@@ -9,6 +9,7 @@ const keys = @import("../ui/keys.zig");
 const focus = @import("../ui/focus.zig");
 const window = @import("../ui/window.zig");
 const commands = @import("../ui/commands.zig");
+const sendsel = @import("../ui/sendsel.zig");
 const bridge = @import("../ipc/app_host.zig");
 const objc = u.objc;
 const gpa = std.heap.c_allocator;
@@ -62,6 +63,29 @@ pub const Surface = struct {
     pub fn sendText(self: *Surface, text: []const u8) void {
         const h = self.handle orelse return;
         c.ghostty_surface_text(h, text.ptr, text.len);
+    }
+
+    /// Runs one of Ghostty's own actions on this terminal ("copy_to_clipboard", "paste_from_clipboard", "select_all").
+    pub fn perform(self: *Surface, name: []const u8) void {
+        const h = self.handle orelse return;
+        _ = c.ghostty_surface_binding_action(h, name.ptr, name.len);
+    }
+
+    /// Whether the terminal has selected text.
+    pub fn hasSelection(self: *const Surface) bool {
+        const h = self.handle orelse return false;
+        return c.ghostty_surface_has_selection(h);
+    }
+
+    /// The selected text, owned by the caller; null when nothing is selected. Never logged.
+    pub fn readSelection(self: *const Surface, alloc: std.mem.Allocator) ?[]u8 {
+        const h = self.handle orelse return null;
+        if (!c.ghostty_surface_has_selection(h)) return null;
+        var text = std.mem.zeroes(c.ghostty_text_s);
+        if (!c.ghostty_surface_read_selection(h, &text)) return null;
+        defer c.ghostty_surface_free_text(h, &text);
+        if (text.text == null or text.text_len == 0) return null;
+        return alloc.dupe(u8, text.text[0..text.text_len]) catch null;
     }
 
     /// The visible screen as text, owned by the caller (agent footer, draft and approval checks).
@@ -533,10 +557,21 @@ fn mouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
 fn mouseUp(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     button(self, event, c.GHOSTTY_MOUSE_RELEASE, c.GHOSTTY_MOUSE_LEFT);
 }
+/// A terminal program that asked for the mouse keeps the right button; otherwise it opens MeowTerm's menu
+/// (Copy, Paste, Select All, Send Selection to an agent).
+fn rightCaptured(self: u.Id) bool {
+    const h = state(self).handle orelse return true;
+    return c.ghostty_surface_mouse_captured(h);
+}
 fn rightMouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
+    if (!rightCaptured(self)) {
+        const p = u.obj(self).msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(event).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
+        return sendsel.showAt(state(self), p);
+    }
     button(self, event, c.GHOSTTY_MOUSE_PRESS, c.GHOSTTY_MOUSE_RIGHT);
 }
 fn rightMouseUp(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
+    if (!rightCaptured(self)) return;
     button(self, event, c.GHOSTTY_MOUSE_RELEASE, c.GHOSTTY_MOUSE_RIGHT);
 }
 fn otherMouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {

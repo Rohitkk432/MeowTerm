@@ -25,6 +25,7 @@ const notify = @import("../app/notify.zig");
 const runtime = @import("../ghostty/runtime.zig");
 const wnd = @import("window.zig");
 const setctl = @import("setctl.zig");
+const snippets = @import("../model/snippets.zig");
 const Page = model.Page;
 const L = look.settings;
 const gpa = std.heap.c_allocator;
@@ -36,6 +37,18 @@ var bar_view: objc.Object = undefined;
 var save_btn: objc.Object = undefined;
 var revert_btn: objc.Object = undefined;
 var restore_btn: objc.Object = undefined;
+var undo_btn: objc.Object = undefined;
+var reset_btn: objc.Object = undefined;
+var search_inner: objc.Object = undefined;
+/// The search results page, while the search field holds a query.
+var search_view: ?objc.Object = null;
+var query_buf: [96]u8 = undefined;
+var query_len: usize = 0;
+/// The last row written from this window, so the bar can offer Undo: its item index and the value it had.
+var undo_idx: ?usize = null;
+var undo_old: [96]u8 = undefined;
+var undo_old_len: usize = 0;
+var in_undo = false;
 var delegate: objc.Object = undefined;
 var current: Page = .appearance;
 var page_views: [model.pages.len]?objc.Object = @splat(null);
@@ -117,6 +130,7 @@ fn defineClasses() void {
     }, null);
     delegate = u.defineClass("NSObject", "MTSettingsDelegate", null, .{
         .{ "mtText:", onText },
+        .{ "controlTextDidChange:", onSearchChange },
         .{ "windowWillClose:", windowWillClose },
     }, null).msgSend(objc.Object, "new", .{});
 }
@@ -148,19 +162,19 @@ fn listDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const y = rowY(i);
         const sel = p == current;
         const row = u.Rect{ .x = look.space.lg, .y = y, .w = b.w - 2 * look.space.lg, .h = L.list_row_h };
-        if (sel) {
-            // The reference design's page list is a SwiftUI sidebar `List`: the selected row is the system accent, its text white.
-            u.cls("NSColor").msgSend(objc.Object, "controlAccentColor", .{}).msgSend(void, "setFill", .{});
-            u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithRoundedRect:xRadius:yRadius:", .{ row, look.radius.control, look.radius.control }).msgSend(void, "fill", .{});
-        } else if (list_hover == i) draw.fillRound(row, look.radius.control, pal.surface_hover, 0.6);
-        const c = if (sel) theme.Color{ .r = 1, .g = 1, .b = 1 } else pal.text;
+        // Tuxedo: the selected page is a teal pill at 16 percent, its text stays the text colour; hover is the teal wash.
+        if (sel) draw.fillRound(row, look.radius.control, pal.accent, look.alpha.selected_focused) else if (list_hover == i) draw.fillRound(row, look.radius.control, pal.accent, look.alpha.row_hover_window);
+        const c = pal.text;
         drawTile(p, row.x + 8 + tile_list / 2, y + L.list_row_h / 2, tile_list);
         draw.textMid(p.title(), row.x + 8 + tile_list + 10, y + L.list_row_h / 2, row.w - tile_list - 26, look.font.body, c, .regular);
     }
 }
 
+/// The search field sits above the page rows.
+const search_h: f64 = 26;
+
 fn rowY(i: usize) f64 {
-    return look.space.lg + @as(f64, @floatFromInt(i)) * (L.list_row_h + 2);
+    return look.space.lg + search_h + look.space.md + @as(f64, @floatFromInt(i)) * (L.list_row_h + 2);
 }
 
 fn listRowAt(v: objc.Object, ev: u.Id) ?usize {
@@ -200,17 +214,45 @@ fn barDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const cy = b.h / 2;
     if (unsaved) draw.symbolAt("circle.fill", L.bar_pad_x + 6, cy, 8, look.weight.regular, pal.accent, 1) else draw.symbolAt("checkmark.circle", L.bar_pad_x + 6, cy, 13, look.weight.regular, pal.secondary, 1);
     var buf: [320]u8 = undefined;
-    const text: []const u8 = if (unsaved) (std.fmt.bufPrint(&buf, "{s}", .{themes.statusText()}) catch "Not saved") else "All changes saved";
+    const text: []const u8 = if (unsaved) (std.fmt.bufPrint(&buf, "{s}", .{themes.statusText()}) catch "Not saved") else barStatus(&buf);
     draw.textMid(text, L.bar_pad_x + 20, cy, b.w - 2 * L.bar_pad_x - 200, look.font.label, pal.secondary, .regular);
+}
+
+/// The bar's line when no theme change waits for Save: the last row written, else how many rows of this page differ.
+fn barStatus(buf: []u8) []const u8 {
+    if (undo_idx) |i| return std.fmt.bufPrint(buf, "Saved \u{00B7} {s}", .{model.items[i].title}) catch "Saved";
+    const n = if (search_view == null) changedCount(current) else 0;
+    if (n > 0) return std.fmt.bufPrint(buf, "{d} changed on this page", .{n}) catch "Changed";
+    return "All changes saved";
+}
+
+/// Rows of `p` whose value differs from the default.
+fn changedCount(p: Page) usize {
+    var n: usize = 0;
+    for (model.items) |it| {
+        if (it.page != p) continue;
+        var vb: [96]u8 = undefined;
+        if (model.isChanged(it, model.valueOf(&runtime.settings, it.key, &vb))) n += 1;
+    }
+    return n;
+}
+
+/// Shows what the bar can do now: Revert and Save for a theme waiting, else Undo and Reset page.
+fn updateBar() void {
+    if (win == null) return;
+    const un = themes.unsaved();
+    revert_btn.msgSend(void, "setHidden:", .{!un});
+    save_btn.msgSend(void, "setHidden:", .{!un});
+    undo_btn.msgSend(void, "setHidden:", .{un or undo_idx == null});
+    reset_btn.msgSend(void, "setHidden:", .{un or search_view != null or changedCount(current) == 0});
+    setctl.setEnabled(save_btn, un);
+    setctl.setEnabled(revert_btn, un);
+    bar_view.msgSend(void, "setNeedsDisplay:", .{true});
 }
 
 /// The theme module's status line changed.
 pub fn statusChanged() void {
-    if (win == null) return;
-    bar_view.msgSend(void, "setNeedsDisplay:", .{true});
-    const un = themes.unsaved();
-    setctl.setEnabled(save_btn, un);
-    setctl.setEnabled(revert_btn, un);
+    updateBar();
 }
 
 // Building controls
@@ -385,11 +427,36 @@ fn buildCard(doc: objc.Object, y_in: f64, width: f64, page_items: []const model.
     var ry: f64 = 0;
     for (page_items[first .. first + count], 0..) |it, i| {
         const h = rowHeight(it.note);
-        rowText(cd, width, ry, h, it.title, it.note, i == count - 1, controlW(it.kind));
+        var vb: [96]u8 = undefined;
+        const changed = model.isChanged(it, model.valueOf(&runtime.settings, it.key, &vb));
+        rowText(cd, width, ry, h, it.title, it.note, i == count - 1, controlW(it.kind) + if (changed) reset_w + 8 else 0);
         addControl(cd, width, ry, h, itemIndex(it.key), it);
+        if (changed) changedMark(cd, width, ry, h, itemIndex(it.key), it);
         ry += h;
     }
     return y + total + L.detail_gap;
+}
+
+const reset_w: f64 = 48;
+
+/// A changed row: a 6 pt teal dot before the title and a Reset button left of the control. shortcut: the button is
+/// always visible on a changed row (not only on hover or focus); upgrade with a tracking area per row.
+fn changedMark(cd: objc.Object, cw: f64, y: f64, h: f64, idx: usize, it: model.Item) void {
+    const mid = if (it.note.len > 0) y + L.row_pad_y + 9 else y + h / 2;
+    const dot = flipView(.{ .x = (L.row_pad_x - 6) / 2, .y = mid - 3, .w = 6, .h = 6 });
+    dot.msgSend(void, "setWantsLayer:", .{true});
+    const layer = dot.getProperty(objc.Object, "layer");
+    layer.msgSend(void, "setBackgroundColor:", .{cgColor(wnd.palette.accent, 1)});
+    layer.msgSend(void, "setCornerRadius:", .{@as(f64, 3)});
+    cd.msgSend(void, "addSubview:", .{dot.value});
+    const bx = cw - L.row_pad_x - controlW(it.kind) - 8 - reset_w;
+    const b = setctl.button(.{ .x = bx, .y = y + (h - 22) / 2, .w = reset_w, .h = 22 }, "Reset", .normal, ctxOf(idx), cbReset);
+    cd.msgSend(void, "addSubview:", .{b.value});
+}
+
+fn cbReset(ctx: ?*anyopaque, _: f64, _: bool) void {
+    commit(itemOfCtx(ctx).key, null);
+    u.onMain(null, rebuildCb);
 }
 
 fn itemIndex(key: []const u8) usize {
@@ -419,7 +486,9 @@ fn header(doc: objc.Object, p: Page, width: f64) f64 {
     const tv = tile_class().msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = L.detail_pad, .y = L.detail_pad - 2, .w = tile_head, .h = tile_head }});
     tv.setInstanceVariable("mt_page", objc.Object.fromId(@as(u.Id, @ptrFromInt(model.pageTag(p)))));
     doc.msgSend(void, "addSubview:", .{tv.value});
-    _ = label(doc, p.title(), L.detail_pad + tile_head + 12, L.detail_pad - 1, width - tile_head - 12, look.font.title2, look.weight.semibold, pal.text);
+    // Page titles are SF Rounded, like the app's other titles.
+    const title = label(doc, p.title(), L.detail_pad + tile_head + 12, L.detail_pad - 1, width - tile_head - 12, look.font.title2, look.weight.semibold, pal.text);
+    title.msgSend(void, "setFont:", .{draw.roundedFont(look.font.title2, look.weight.semibold).value});
     _ = label(doc, p.summary(), L.detail_pad + tile_head + 12, L.detail_pad + 21, width - tile_head - 12, look.font.body, look.weight.regular, pal.secondary);
     return L.detail_pad + L.header_h + 8;
 }
@@ -475,7 +544,7 @@ fn buildItemsPage(p: Page, doc: objc.Object, width: f64) f64 {
     y = disclosure(doc, y, width, na);
     if (adv_open[@intFromEnum(p)]) {
         y = cardsOf(doc, y, width, adv[0..na]);
-        if (p == .agents) y = buildHistoryData(doc, y, width);
+        if (p == .agents) y = buildSnippets(doc, buildHistoryData(doc, y, width), width);
     }
     return y;
 }
@@ -538,6 +607,39 @@ fn buildHistoryData(doc: objc.Object, y_in: f64, width: f64) f64 {
     const b = setctl.button(.{ .x = width - L.row_pad_x - 90, .y = (L.note_row_h - 24) / 2, .w = 90, .h = 24 }, "Import…", .normal, null, cbImportKore);
     cd.msgSend(void, "addSubview:", .{b.value});
     return y + L.note_row_h + L.detail_gap;
+}
+
+/// Prompt snippets: where the file is, what it holds now (names only, read-only), and a button that opens it in a tab.
+fn buildSnippets(doc: objc.Object, y_in: f64, width: f64) f64 {
+    const y = cardHead(doc, y_in, width, "Prompt snippets");
+    const cd = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = L.note_row_h });
+    var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var pb: [600]u8 = undefined;
+    const list: []snippets.Snippet = if (paths.snippetsFile(&pb)) |p| (if (paths.readAll(a, p)) |bytes| snippets.parse(a, bytes) else &.{}) else &.{};
+    var nb: [320]u8 = undefined;
+    var n: usize = 0;
+    for (list) |sn| {
+        const sep: []const u8 = if (n > 0) ", " else "";
+        const t = std.fmt.bufPrint(nb[n..], "{s}{s}", .{ sep, sn.name }) catch break;
+        n += t.len;
+        if (n > 200) break;
+    }
+    var note: [420]u8 = undefined;
+    const text = if (list.len == 0)
+        std.fmt.bufPrint(&note, "~/.config/meowterm/snippets.toml. No snippets yet: the Snippets chip in the agent bar pastes them into the prompt.", .{}) catch ""
+    else
+        std.fmt.bufPrint(&note, "{d} in ~/.config/meowterm/snippets.toml: {s}", .{ list.len, nb[0..n] }) catch "";
+    rowText(cd, width, 0, L.note_row_h, "Snippets file", text, true, 110);
+    const b = setctl.button(.{ .x = width - L.row_pad_x - 110, .y = (L.note_row_h - 24) / 2, .w = 110, .h = 24 }, "Open file", .normal, null, cbOpenSnippets);
+    cd.msgSend(void, "addSubview:", .{b.value});
+    return y + L.note_row_h + L.detail_gap;
+}
+
+fn cbOpenSnippets(_: ?*anyopaque, _: f64, _: bool) void {
+    const w = wnd.current() orelse return overlay.alert(win.?, "No terminal window", "Open a terminal window first; the file opens in a tab of it.");
+    @import("agentbar.zig").openSnippetsFile(w);
 }
 
 // Text
@@ -693,13 +795,91 @@ fn buildPage(p: Page) objc.Object {
         .about => buildAbout(doc, width),
         else => buildItemsPage(p, doc, width),
     };
+    fillScroll(sv, doc, end);
+    return sv;
+}
+
+fn fillScroll(sv: objc.Object, doc: objc.Object, end: f64) void {
     doc.msgSend(void, "setFrame:", .{u.Rect{ .x = 0, .y = 0, .w = detail_w, .h = @max(end + L.detail_pad, detail_h) }});
     sv.msgSend(void, "setDocumentView:", .{doc.value});
     sv.msgSend(void, "setHasVerticalScroller:", .{true});
     sv.msgSend(void, "setDrawsBackground:", .{false});
     sv.msgSend(void, "setAutohidesScrollers:", .{true});
     updateEnabled();
-    return sv;
+}
+
+// Search
+
+fn query() []const u8 {
+    return std.mem.trim(u8, query_buf[0..query_len], " ");
+}
+
+fn onSearchChange(_: u.Id, _: u.Sel, note: u.Id) callconv(.c) void {
+    const tf = u.obj(note).getProperty(objc.Object, "object");
+    const s = u.utf8(tf.msgSend(objc.Object, "stringValue", .{}));
+    query_len = @min(s.len, query_buf.len);
+    @memcpy(query_buf[0..query_len], s[0..query_len]);
+    u.onMain(null, searchCb);
+}
+
+/// Every row of every page that matches the query, under its page's name, in table order.
+fn buildSearch(width: f64) f64 {
+    const pal = wnd.palette;
+    const doc = flipView(.{ .x = 0, .y = 0, .w = detail_w, .h = 100 });
+    var y: f64 = L.detail_pad;
+    _ = label(doc, "Search results", L.detail_pad + 2, y, width, look.font.title2, look.weight.semibold, pal.text);
+    y += 36;
+    var any = false;
+    for (model.pages) |p| {
+        var hits: [model.items.len]model.Item = undefined;
+        var n: usize = 0;
+        for (model.items) |it| if (it.page == p and model.matches(it, query())) {
+            hits[n] = it;
+            n += 1;
+        };
+        if (n == 0) continue;
+        any = true;
+        _ = label(doc, p.title(), L.detail_pad + 2, y, width, look.font.caption, look.weight.semibold, pal.secondary);
+        y += 20;
+        y = cardsOf(doc, y, width, hits[0..n]);
+    }
+    if (!any) {
+        var nb: [160]u8 = undefined;
+        _ = label(doc, std.fmt.bufPrint(&nb, "No setting matches \"{s}\".", .{query()}) catch "No setting matches.", L.detail_pad + 2, y, width, look.font.body, look.weight.regular, pal.secondary);
+        y += 30;
+    }
+    search_view = doc;
+    return y;
+}
+
+fn dropSearch() void {
+    if (search_view) |v| {
+        v.getProperty(objc.Object, "enclosingScrollView").msgSend(void, "removeFromSuperview", .{});
+        search_view = null;
+    }
+}
+
+/// The query changed: the results page is built again, or the page that was open comes back.
+fn searchCb(_: ?*anyopaque) callconv(.c) void {
+    if (win == null) return;
+    dropSearch();
+    if (query().len == 0) return rebuildCurrent();
+    for (page_views) |maybe| if (maybe) |v| v.msgSend(void, "setHidden:", .{true});
+    clearRefs();
+    const width = detail_w - 2 * L.detail_pad;
+    const end = buildSearch(width);
+    const sv = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = detail_x, .y = 0, .w = detail_w, .h = detail_h }});
+    fillScroll(sv, search_view.?, end);
+    root.msgSend(void, "addSubview:", .{sv.value});
+    updateBar();
+}
+
+/// A page was picked: the query is cleared.
+fn clearSearch() void {
+    if (query_len == 0 and search_view == null) return;
+    dropSearch();
+    query_len = 0;
+    search_inner.msgSend(void, "setStringValue:", .{u.str("").value});
 }
 
 /// A control whose `needs` key is off is dimmed and ignores clicks.
@@ -725,6 +905,7 @@ fn clearRefs() void {
 
 /// Shows `p`. Pages are built when first shown and rebuilt when the palette changes.
 fn select(p: Page) void {
+    clearSearch();
     current = p;
     const idx: usize = @intFromEnum(p);
     for (page_views, 0..) |maybe, i| if (maybe) |v| v.msgSend(void, "setHidden:", .{i != idx});
@@ -740,13 +921,14 @@ fn select(p: Page) void {
         }
     } else if (p == .appearance) themes.shown_again();
     list_view.msgSend(void, "setNeedsDisplay:", .{true});
-    statusChanged();
+    updateBar();
 }
 
 // Actions
 
 /// Writes `key = value` (or removes the key), reloads and lets every window follow.
 pub fn commit(key: []const u8, value: ?[]const u8) void {
+    if (!in_undo) rememberOld(key);
     var pb: [600]u8 = undefined;
     const p = paths.meowtermConfig(&pb) orelse return;
     const old: []u8 = paths.readAll(gpa, p) orelse (gpa.alloc(u8, 0) catch return);
@@ -758,6 +940,63 @@ pub fn commit(key: []const u8, value: ?[]const u8) void {
     // Only a sidebar key moves the sidebars: any other key used to reset every window's sidebar to the file's values.
     if (model.movesSidebar(key)) wnd.applySettings();
     updateEnabled();
+    if (std.mem.eql(u8, key, "pane-captions")) wnd.relayoutAll();
+    updateBar();
+}
+
+/// Keeps the value `key` has now, for Undo. Only rows of the page table, and only a value that fits.
+fn rememberOld(key: []const u8) void {
+    undo_idx = null;
+    for (model.items, 0..) |it, i| {
+        if (!std.mem.eql(u8, it.key, key) or it.kind == .action) continue;
+        var vb: [96]u8 = undefined;
+        const cur = model.valueOf(&runtime.settings, key, &vb);
+        if (cur.len > undo_old.len) return;
+        @memcpy(undo_old[0..cur.len], cur);
+        undo_old_len = cur.len;
+        undo_idx = i;
+        return;
+    }
+}
+
+fn cbUndo(_: ?*anyopaque, _: f64, _: bool) void {
+    const i = undo_idx orelse return;
+    const it = model.items[i];
+    var old: [96]u8 = undefined;
+    @memcpy(old[0..undo_old_len], undo_old[0..undo_old_len]);
+    in_undo = true;
+    commit(it.key, old[0..undo_old_len]);
+    in_undo = false;
+    undo_idx = null;
+    u.onMain(null, rebuildCb);
+}
+
+fn cbResetPage(_: ?*anyopaque, _: f64, _: bool) void {
+    var nb: [160]u8 = undefined;
+    const n = changedCount(current);
+    const body = std.fmt.bufPrint(&nb, "{d} setting(s) of {s} go back to MeowTerm's own values.", .{ n, current.title() }) catch "This page's settings go back to their defaults.";
+    overlay.confirm(win.?, "Reset this page?", body, "Reset page", true, null, resetPageConfirmed, null);
+}
+
+fn resetPageConfirmed(_: ?*anyopaque) void {
+    var pb: [600]u8 = undefined;
+    const p = paths.meowtermConfig(&pb) orelse return;
+    const old: []u8 = paths.readAll(gpa, p) orelse (gpa.alloc(u8, 0) catch return);
+    var cur = old;
+    defer gpa.free(cur);
+    for (model.items) |it| {
+        if (it.page != current) continue;
+        var vb: [96]u8 = undefined;
+        if (!model.isChanged(it, model.valueOf(&runtime.settings, it.key, &vb))) continue;
+        const next = config.setKey(gpa, cur, it.key, null) catch return;
+        gpa.free(cur);
+        cur = next;
+    }
+    if (!paths.writeAll(p, cur)) return;
+    undo_idx = null;
+    runtime.reload();
+    wnd.applySettings();
+    rebuildCurrent();
 }
 
 fn cbAction(ctx: ?*anyopaque, _: f64, _: bool) void {
@@ -908,6 +1147,7 @@ fn rebuildCurrent() void {
 
 fn rebuildCb(_: ?*anyopaque) callconv(.c) void {
     if (win == null) return;
+    if (search_view != null) return searchCb(null);
     rebuildCurrent();
 }
 
@@ -922,6 +1162,7 @@ pub fn refresh() void {
     list_view.msgSend(void, "setNeedsDisplay:", .{true});
     bar_view.msgSend(void, "setNeedsDisplay:", .{true});
     themes.refresh();
+    if (search_view != null or query_len > 0) search_inner.msgSend(void, "setTextColor:", .{draw.col(pal.text, 1).value});
     if (built_for) |b| if (b.r == pal.background.r and b.g == pal.background.g and b.b == pal.background.b) return;
     built_for = pal.background;
     u.onMain(null, rebuildCb);
@@ -974,6 +1215,9 @@ pub fn show(page: ?Page) void {
             .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), list_view.value, @as(?*anyopaque, null) });
         list_view.msgSend(void, "addTrackingArea:", .{area.value});
         root.msgSend(void, "addSubview:", .{list_view.value});
+        const sf = setctl.field(.{ .x = look.space.lg, .y = look.space.lg, .w = L.list_w - 2 * look.space.lg, .h = search_h }, "", "Search settings", &search_inner);
+        search_inner.msgSend(void, "setDelegate:", .{delegate.value});
+        root.msgSend(void, "addSubview:", .{sf.value});
         // Restore Defaults under the list, full width.
         restore_btn = setctl.button(.{ .x = look.space.lg, .y = L.h - look.space.lg - L.restore_h, .w = L.list_w - 2 * look.space.lg, .h = L.restore_h }, "Restore Defaults", .normal, null, cbRestore);
         root.msgSend(void, "addSubview:", .{restore_btn.value});
@@ -982,6 +1226,10 @@ pub fn show(page: ?Page) void {
         root.msgSend(void, "addSubview:", .{bar_view.value});
         revert_btn = setctl.button(.{ .x = detail_w - L.bar_pad_x - 2 * L.button_w - look.space.md, .y = (bar_h - L.button_h) / 2, .w = L.button_w, .h = L.button_h }, "Revert", .normal, null, cbRevert);
         save_btn = setctl.button(.{ .x = detail_w - L.bar_pad_x - L.button_w, .y = (bar_h - L.button_h) / 2, .w = L.button_w, .h = L.button_h }, "Save", .primary, null, cbSave);
+        undo_btn = setctl.button(.{ .x = detail_w - L.bar_pad_x - L.button_w, .y = (bar_h - L.button_h) / 2, .w = L.button_w, .h = L.button_h }, "Undo", .normal, null, cbUndo);
+        reset_btn = setctl.button(.{ .x = detail_w - L.bar_pad_x - L.button_w - look.space.md - 96, .y = (bar_h - L.button_h) / 2, .w = 96, .h = L.button_h }, "Reset page", .normal, null, cbResetPage);
+        bar_view.msgSend(void, "addSubview:", .{undo_btn.value});
+        bar_view.msgSend(void, "addSubview:", .{reset_btn.value});
         bar_view.msgSend(void, "addSubview:", .{revert_btn.value});
         bar_view.msgSend(void, "addSubview:", .{save_btn.value});
         themes.on_status = statusChanged;

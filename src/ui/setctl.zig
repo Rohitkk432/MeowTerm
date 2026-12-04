@@ -190,7 +190,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
 
 /// Text on the accent fill: the dark or light colour that reads on it.
 fn accentText(p: theme.Palette) theme.Color {
-    return if (p.accent.relativeLuminance() > 0.45) theme.Color{ .r = 0.07, .g = 0.07, .b = 0.08 } else theme.Color{ .r = 1, .g = 1, .b = 1 };
+    return p.accent_fg;
 }
 
 // Mouse

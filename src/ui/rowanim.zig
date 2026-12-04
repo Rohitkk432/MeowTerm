@@ -3,6 +3,7 @@
 //! with an ease-out curve. Pure: the sidebar gives it the rows' keys and tops, and asks for the
 //! offset and opacity of a row at a time. Off under Reduce Motion.
 const std = @import("std");
+const look = @import("look.zig");
 
 pub const duration_ms: i64 = 150;
 
@@ -18,6 +19,13 @@ pub fn bandPhase(now_ms: i64) f64 {
 pub fn pulseAlpha(now_ms: i64, period_ms: i64, low: f64) f64 {
     const t = @as(f64, @floatFromInt(@mod(now_ms, 2 * period_ms))) / @as(f64, @floatFromInt(period_ms));
     return 1 - (1 - low) * (if (t > 1) 2 - t else t);
+}
+
+/// The working cue's dot `k` (0 to 2): a 1.2 s loop that rises to full and falls to the floor, each dot 150 ms behind the last.
+pub fn pawAlpha(now_ms: i64, k: usize) f64 {
+    const half: i64 = @intCast(look.sidebar.paw_loop_ms / 2);
+    const lag: i64 = @as(i64, @intCast(k)) * @as(i64, @intCast(look.sidebar.paw_stagger_ms));
+    return pulseAlpha(now_ms - lag, half, look.sidebar.paw_min_alpha);
 }
 
 /// The system spinner (`ProgressView().controlSize(.small)`): twelve spokes, the bright one steps round once a second.
@@ -40,6 +48,14 @@ test "the spinner's leading spoke is full and the one ahead of it is faint" {
     try std.testing.expectEqual(@as(usize, 0), spinnerStep(0));
     try std.testing.expectEqual(@as(usize, 1), spinnerStep(83));
     try std.testing.expectEqual(@as(usize, 0), spinnerStep(83 * 12));
+}
+
+test "the paw dots loop every 1.2 seconds, each 150 ms behind the one before" {
+    try std.testing.expectEqual(@as(f64, 1), pawAlpha(0, 0));
+    try std.testing.expectEqual(@as(f64, 1), pawAlpha(1200, 0));
+    try std.testing.expectApproxEqAbs(look.sidebar.paw_min_alpha, pawAlpha(600, 0), 1e-9);
+    try std.testing.expectEqual(@as(f64, 1), pawAlpha(150, 1));
+    try std.testing.expect(pawAlpha(0, 2) < pawAlpha(0, 1));
 }
 
 test "the underline band repeats every 1.6 seconds" {

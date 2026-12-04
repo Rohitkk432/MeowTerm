@@ -145,7 +145,7 @@ pub fn titleRowH() f64 {
     return look.z(look.title_row.h);
 }
 
-pub const TitleButton = enum { new_tab, settings, history, awake };
+pub const TitleButton = enum { new_tab, settings, history, awake, waiting, bell };
 
 /// Where the horizontal tab strip begins: after the traffic lights.
 pub fn rowInsetX() f64 {
@@ -169,6 +169,35 @@ pub fn stripX0() f64 {
 /// drawn or hit, as `setFullScreen` is.
 var strip_span: f64 = 0;
 var label_w: f64 = 0;
+/// Widths of the Stay Awake and History buttons while they carry a text label (0: the plain square), and of the
+/// "waiting" chip left of Stay Awake (0: not shown). Set by `titlerow.sync`.
+var awake_w: f64 = 0;
+var history_w: f64 = 0;
+var chip_w: f64 = 0;
+/// Width of the bell (the notifications centre) left of the chip, 0 while the setting keeps no history.
+var bell_w: f64 = 0;
+
+pub fn setBell(on: bool) void {
+    bell_w = if (on) look.z(look.title_row.button) else 0;
+}
+
+pub fn setTitleLabels(awake: f64, history: f64, chip: f64) void {
+    awake_w = awake;
+    history_w = history;
+    chip_w = chip;
+}
+
+/// Width of a title-row button: the square, or wider when it has a label or is the count chip.
+pub fn titleButtonW(b: TitleButton) f64 {
+    const size = look.z(look.title_row.button);
+    return switch (b) {
+        .awake => if (awake_w > 0) awake_w else size,
+        .history => if (history_w > 0) history_w else size,
+        .waiting => chip_w,
+        .bell => bell_w,
+        else => size,
+    };
+}
 
 pub fn setTitleLayout(span: f64, label: f64) void {
     strip_span = span;
@@ -181,12 +210,16 @@ pub fn setTitleLayout(span: f64, label: f64) void {
 pub fn titleButtonX(width: f64, b: TitleButton) f64 {
     const size = look.z(look.title_row.button);
     const gap = look.z(look.space.xs);
-    const history = width - look.z(look.title_row.pad) - size;
-    const awake = history - gap - size;
+    const history = width - look.z(look.title_row.pad) - titleButtonW(.history);
+    const awake = history - gap - titleButtonW(.awake);
+    const chip = awake - gap - chip_w;
+    const bell = (if (chip_w > 0) chip else awake) - gap - bell_w;
     return switch (b) {
         .history => history,
         .awake => awake,
-        .settings => awake - gap - (if (label_w > 0) label_w + gap else 0) - size,
+        .waiting => chip,
+        .bell => bell,
+        .settings => (if (bell_w > 0) bell else if (chip_w > 0) chip else awake) - gap - (if (label_w > 0) label_w + gap else 0) - size,
         .new_tab => stripX0() + (if (strip_span > 0) strip_span + gap else 0),
     };
 }
@@ -195,7 +228,7 @@ pub fn titleButtonX(width: f64, b: TitleButton) f64 {
 pub fn stripRoomEnd(width: f64) f64 {
     const size = look.z(look.title_row.button);
     const gap = look.z(look.space.xs);
-    const settings_bare = width - look.z(look.title_row.pad) - 2 * size - 2 * gap - size;
+    const settings_bare = titleButtonX(width, .awake) - (if (chip_w > 0) chip_w + gap else 0) - (if (bell_w > 0) bell_w + gap else 0) - gap - size;
     return settings_bare - look.z(look.space.xl) - size - gap;
 }
 
@@ -206,7 +239,7 @@ pub fn labelRoom(width: f64) struct { left: f64, right: f64 } {
     const plus_end = stripX0() + (if (strip_span > 0) strip_span + gap else 0) + size;
     return .{
         .left = plus_end + look.z(look.space.xl) + size + gap,
-        .right = titleButtonX(width, .awake) - gap,
+        .right = (if (bell_w > 0) titleButtonX(width, .bell) else if (chip_w > 0) titleButtonX(width, .waiting) else titleButtonX(width, .awake)) - gap,
     };
 }
 
@@ -221,9 +254,10 @@ pub fn titleButtonAt(width: f64, x: f64, y: f64) ?TitleButton {
     const size = look.z(look.title_row.button);
     const top = (titleRowH() - size) / 2;
     if (y < top or y >= top + size) return null;
-    inline for (.{ TitleButton.new_tab, TitleButton.settings, TitleButton.history, TitleButton.awake }) |b| {
+    inline for (.{ TitleButton.new_tab, TitleButton.settings, TitleButton.history, TitleButton.awake, TitleButton.waiting, TitleButton.bell }) |b| {
         const bx = titleButtonX(width, b);
-        if (x >= bx and x < bx + size and !(b == .new_tab and plus_in_sidebar)) return b;
+        const bw = titleButtonW(b);
+        if (bw > 0 and x >= bx and x < bx + bw and !(b == .new_tab and plus_in_sidebar)) return b;
     }
     return null;
 }
@@ -233,25 +267,25 @@ const t_rows = [_]ws.Row{ .{ .header = 1 }, .{ .tab = 2 }, .{ .tab = 3 } };
 test "an agent row is taller and moves the rows below it" {
     defer setTall(&.{});
     setTall(&.{2});
-    try std.testing.expectEqual(@as(f64, 70), pitch(&t_rows, 1));
-    try std.testing.expectEqual(@as(f64, 34), pitch(&t_rows, 2));
-    try std.testing.expectEqual(@as(f64, 32 + 28 + 70), rowTop(&t_rows, 2, 0));
-    // The tall row is 66 high: a point 60 down is still its body.
-    try std.testing.expectEqual(@as(?usize, 1), rowAt(32 + 28 + 60, 0, &t_rows));
+    try std.testing.expectEqual(@as(f64, 57), pitch(&t_rows, 1));
+    try std.testing.expectEqual(@as(f64, 35), pitch(&t_rows, 2));
+    try std.testing.expectEqual(@as(f64, 32 + 27 + 57), rowTop(&t_rows, 2, 0));
+    // The tall row is 54 high: a point 50 down is still its body.
+    try std.testing.expectEqual(@as(?usize, 1), rowAt(32 + 27 + 50, 0, &t_rows));
     setTall(&.{});
-    try std.testing.expectEqual(@as(f64, 34), pitch(&t_rows, 1));
+    try std.testing.expectEqual(@as(f64, 35), pitch(&t_rows, 1));
 }
 
-test "row pitch is 34 for a tab and 28 for a header" {
+test "row pitch is 35 for a tab and 27 for a header" {
     defer look.scale = 1;
-    try std.testing.expectEqual(@as(f64, 34), pitch(&t_rows, 1));
-    try std.testing.expectEqual(@as(f64, 28), pitch(&t_rows, 0));
+    try std.testing.expectEqual(@as(f64, 35), pitch(&t_rows, 1));
+    try std.testing.expectEqual(@as(f64, 27), pitch(&t_rows, 0));
     try std.testing.expectEqual(@as(f64, 32), rowTop(&t_rows, 0, 0));
-    try std.testing.expectEqual(@as(f64, 60), rowTop(&t_rows, 1, 0));
+    try std.testing.expectEqual(@as(f64, 59), rowTop(&t_rows, 1, 0));
     try std.testing.expectEqual(@as(f64, 94), rowTop(&t_rows, 2, 0));
-    try std.testing.expectEqual(@as(f64, 128), rowTop(&t_rows, 3, 0));
+    try std.testing.expectEqual(@as(f64, 129), rowTop(&t_rows, 3, 0));
     look.scale = 2;
-    try std.testing.expectEqual(@as(f64, 56), pitch(&t_rows, 0));
+    try std.testing.expectEqual(@as(f64, 54), pitch(&t_rows, 0));
     try std.testing.expectEqual(@as(f64, 64), stripH());
 }
 
@@ -260,39 +294,39 @@ test "row and zone come from arithmetic, with a scrolled list" {
     const top = stripH();
     var t = targetAt(top + 2, 0, &rows);
     try std.testing.expectEqual(Target{ .row = 0, .zone = .before }, t);
-    t = targetAt(top + 34 + 15, 0, &rows);
+    t = targetAt(top + 35 + 15, 0, &rows);
     try std.testing.expectEqual(Target{ .row = 1, .zone = .onto }, t);
-    t = targetAt(top + 2 * 34 - 3, 0, &rows);
+    t = targetAt(top + 2 * 35 - 3, 0, &rows);
     try std.testing.expectEqual(Target{ .row = 1, .zone = .after }, t);
     // Scrolled by two and a half pitches, the same pointer lands on a later row.
-    t = targetAt(top + 30, 2.5 * 34, &rows);
+    t = targetAt(top + 30, 2.5 * 35, &rows);
     try std.testing.expectEqual(Target{ .row = 3, .zone = .onto }, t);
-    t = targetAt(top + 5 * 34 + 10, 0, &rows);
+    t = targetAt(top + 5 * 35 + 10, 0, &rows);
     try std.testing.expectEqual(Target{ .row = 5, .zone = .before }, t);
     try std.testing.expect(rowAt(10, 0, &rows) == null);
-    // Inside the 4 point gap under row 0 no row is hit; inside the row one is.
-    try std.testing.expect(rowAt(top + 31, 0, &rows) == null);
+    // Inside the 3 point gap under row 0 no row is hit; inside the row one is.
+    try std.testing.expect(rowAt(top + 33, 0, &rows) == null);
     try std.testing.expectEqual(@as(?usize, 0), rowAt(top + 29, 0, &rows));
 }
 
 test "a header row is shorter than a tab row in hit testing" {
-    // Header occupies 32..56, gap to 60, the tab starts at 60.
+    // Header occupies 32..56, gap to 59, the tab starts at 59.
     try std.testing.expectEqual(@as(?usize, 0), rowAt(55, 0, &t_rows));
     try std.testing.expect(rowAt(58, 0, &t_rows) == null);
     try std.testing.expectEqual(@as(?usize, 1), rowAt(61, 0, &t_rows));
 }
 
 test "close mark hit area is 24 wide, 15 from the right edge of the row" {
-    // Row 220 wide: the row ends at 214, the mark centre is at 199.
-    try std.testing.expect(closeHitX(220, 199));
-    try std.testing.expect(closeHitX(220, 188));
-    try std.testing.expect(!closeHitX(220, 186));
+    // Row 220 wide: the row ends at 212 (8 inset), the mark centre is at 197.
+    try std.testing.expect(closeHitX(220, 197));
+    try std.testing.expect(closeHitX(220, 186));
+    try std.testing.expect(!closeHitX(220, 184));
     try std.testing.expect(!closeHitX(220, 212));
 }
 
 test "scroll limit is the end of the list minus the view" {
     try std.testing.expectEqual(@as(f64, 0), maxScroll(&t_rows, 500));
-    try std.testing.expectEqual(@as(f64, 28), maxScroll(&t_rows, 100));
+    try std.testing.expectEqual(@as(f64, 29), maxScroll(&t_rows, 100));
 }
 
 test "drag starts at 4 points" {
@@ -496,6 +530,45 @@ test "hit: collapse button, row body and close mark" {
     try std.testing.expectEqual(Part.body, hit(&t_rows, 52, true, 40, 70, 0).part);
     try std.testing.expectEqual(@as(f64, 11), stripButtonX(52, true));
     try std.testing.expectEqual(Part.strip, hit(&t_rows, 52, true, 20, 10, 0).part);
+}
+
+test "labelled buttons and the waiting chip push the row's buttons left" {
+    defer setTitleLabels(0, 0, 0);
+    defer setTitleLayout(0, 0);
+    setTitleLayout(0, 0);
+    setTitleLabels(70, 80, 60);
+    // History is 80 wide at the end (892 - 80), Stay Awake 70 before it, the chip 60 before that, 4 apart.
+    try std.testing.expectEqual(@as(f64, 812), titleButtonX(900, .history));
+    try std.testing.expectEqual(@as(f64, 738), titleButtonX(900, .awake));
+    try std.testing.expectEqual(@as(f64, 674), titleButtonX(900, .waiting));
+    try std.testing.expectEqual(TitleButton.waiting, titleButtonAt(900, 700, 20).?);
+    try std.testing.expectEqual(TitleButton.awake, titleButtonAt(900, 800, 20).?);
+    // The folder name's room ends before the chip.
+    try std.testing.expectEqual(@as(f64, 670), labelRoom(900).right);
+    // No chip: its place answers nothing.
+    setTitleLabels(70, 80, 0);
+    try std.testing.expect(titleButtonAt(900, 700, 20) == null);
+}
+
+test "the bell sits left of the chip and pushes the cog and the folder name left" {
+    defer setBell(false);
+    defer setTitleLabels(0, 0, 0);
+    defer setTitleLayout(0, 0);
+    setTitleLayout(0, 0);
+    setTitleLabels(0, 0, 0);
+    setBell(true);
+    // Stay Awake 828 to 858 as before; the bell is 30 wide, 4 before it.
+    try std.testing.expectEqual(@as(f64, 794), titleButtonX(900, .bell));
+    try std.testing.expectEqual(TitleButton.bell, titleButtonAt(900, 800, 20).?);
+    try std.testing.expectEqual(@as(f64, 794 - 4 - 30), titleButtonX(900, .settings));
+    try std.testing.expectEqual(@as(f64, 790), labelRoom(900).right);
+    // With a chip the bell moves left of it.
+    setTitleLabels(0, 0, 60);
+    try std.testing.expectEqual(@as(f64, 828 - 4 - 60 - 4 - 30), titleButtonX(900, .bell));
+    // Off: nothing answers at its place.
+    setBell(false);
+    setTitleLabels(0, 0, 0);
+    try std.testing.expectEqual(TitleButton.settings, titleButtonAt(900, 800, 20).?);
 }
 
 test "title row buttons are in order: strip, plus, cog, name, cup, clock" {

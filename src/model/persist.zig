@@ -39,6 +39,10 @@ const TabSnap = struct {
     title: ?[]const u8 = null,
     icon: ?[]const u8 = null,
     color: ?u8 = null,
+    /// Absent in older session files: not pinned.
+    pinned: bool = false,
+    /// Only in a workspace preset: "claude" or "kiro" when the tab runs that agent. A session file never sets it.
+    agent: ?[]const u8 = null,
     active_pane: usize = 0,
     panes: PaneSnap = .{},
 };
@@ -107,7 +111,15 @@ fn snapPane(a: std.mem.Allocator, n: *const panes.Node) !PaneSnap {
     }
 }
 
-fn snapTab(a: std.mem.Allocator, t: *const ws.Tab) !TabSnap {
+/// The agent a tab of a preset runs.
+pub const TabAgent = struct { tab: ws.Id, claude: bool };
+
+fn agentOf(list: []const TabAgent, tab: ws.Id) ?[]const u8 {
+    for (list) |x| if (x.tab == tab) return if (x.claude) "claude" else "kiro";
+    return null;
+}
+
+fn snapTab(a: std.mem.Allocator, t: *const ws.Tab, agents: []const TabAgent) !TabSnap {
     var leaves: std.ArrayList(ws.Id) = .empty;
     defer leaves.deinit(t.panes.gpa);
     try t.panes.leaves(&leaves);
@@ -115,9 +127,45 @@ fn snapTab(a: std.mem.Allocator, t: *const ws.Tab) !TabSnap {
         .title = t.user_title,
         .icon = t.icon,
         .color = t.color,
+        .pinned = t.pinned,
+        .agent = agentOf(agents, t.id),
         .active_pane = std.mem.indexOfScalar(ws.Id, leaves.items, t.active_pane) orelse 0,
         .panes = try snapPane(a, t.panes.root),
     };
+}
+
+/// One window as a snapshot. `agents` marks the tabs of a preset that run an agent.
+fn snapWindow(a: std.mem.Allocator, win: *const ws.Window, meta: Meta, agents: []const TabAgent) !WinSnap {
+    var items: std.ArrayList(ItemSnap) = .empty;
+    var flat: usize = 0;
+    var active: usize = 0;
+    for (win.items.items) |it| switch (it) {
+        .tab => |*t| {
+            if (t.id == win.active) active = flat;
+            flat += 1;
+            try items.append(a, .{ .tab = try snapTab(a, t, agents) });
+        },
+        .group => |*g| {
+            const tabs = try a.alloc(TabSnap, g.tabs.items.len);
+            for (g.tabs.items, tabs) |*t, *o| {
+                if (t.id == win.active) active = flat;
+                flat += 1;
+                o.* = try snapTab(a, t, agents);
+            }
+            try items.append(a, .{ .group = .{ .name = g.name, .color = g.color, .icon = g.icon, .folded = g.folded, .tabs = tabs } });
+        },
+    };
+    var panel: ?PanelSnap = null;
+    if (win.panel.shells.items.len > 0 or win.panel.height > 0) {
+        const shells = try a.alloc(ShellSnap, win.panel.shells.items.len);
+        var act: usize = 0;
+        for (win.panel.shells.items, shells, 0..) |sh, *o, i| {
+            o.* = .{ .cwd = sh.pane.cwd, .name = sh.name };
+            if (sh.pane.id == win.panel.active) act = i;
+        }
+        panel = .{ .visible = win.panel.visible, .height = win.panel.height, .maximized = win.panel.maximized, .active = act, .shells = shells };
+    }
+    return .{ .meta = meta, .folder = win.folder, .panel = panel, .active = active, .items = items.items };
 }
 
 /// The session as JSON text. The caller frees it.
@@ -126,38 +174,7 @@ pub fn serialize(gpa: std.mem.Allocator, entries: []const Entry) ![]u8 {
     defer arena.deinit();
     const a = arena.allocator();
     const wins = try a.alloc(WinSnap, entries.len);
-    for (entries, wins) |e, *out| {
-        var items: std.ArrayList(ItemSnap) = .empty;
-        var flat: usize = 0;
-        var active: usize = 0;
-        for (e.win.items.items) |it| switch (it) {
-            .tab => |*t| {
-                if (t.id == e.win.active) active = flat;
-                flat += 1;
-                try items.append(a, .{ .tab = try snapTab(a, t) });
-            },
-            .group => |*g| {
-                const tabs = try a.alloc(TabSnap, g.tabs.items.len);
-                for (g.tabs.items, tabs) |*t, *o| {
-                    if (t.id == e.win.active) active = flat;
-                    flat += 1;
-                    o.* = try snapTab(a, t);
-                }
-                try items.append(a, .{ .group = .{ .name = g.name, .color = g.color, .icon = g.icon, .folded = g.folded, .tabs = tabs } });
-            },
-        };
-        var panel: ?PanelSnap = null;
-        if (e.win.panel.shells.items.len > 0 or e.win.panel.height > 0) {
-            const shells = try a.alloc(ShellSnap, e.win.panel.shells.items.len);
-            var act: usize = 0;
-            for (e.win.panel.shells.items, shells, 0..) |sh, *o, i| {
-                o.* = .{ .cwd = sh.pane.cwd, .name = sh.name };
-                if (sh.pane.id == e.win.panel.active) act = i;
-            }
-            panel = .{ .visible = e.win.panel.visible, .height = e.win.panel.height, .maximized = e.win.panel.maximized, .active = act, .shells = shells };
-        }
-        out.* = .{ .meta = e.meta, .folder = e.win.folder, .panel = panel, .active = active, .items = items.items };
-    }
+    for (entries, wins) |e, *out| out.* = try snapWindow(a, e.win, e.meta, &.{});
     return std.json.Stringify.valueAlloc(gpa, Session{ .windows = wins }, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
 }
 
@@ -208,7 +225,62 @@ fn buildTab(w: *ws.Window, s: TabSnap) !ws.Tab {
     errdefer if (t.icon) |x| w.gpa.free(x);
     if (s.icon) |x| t.icon = try w.gpa.dupe(u8, x);
     t.color = if (s.color) |c| c % ws.color_count else null;
+    t.pinned = s.pinned;
     return t;
+}
+
+/// Adds a tab built from `t` to `w`, in group `gid`; a preset tab that runs an agent is listed in `agents`.
+fn adoptSnap(w: *ws.Window, gid: ?ws.Id, t: TabSnap, agents: ?*std.ArrayList(TabAgent)) !void {
+    const tab = try buildTab(w, t);
+    if (agents) |l| if (t.agent) |name| try l.append(w.gpa, .{ .tab = tab.id, .claude = std.mem.eql(u8, name, "claude") });
+    try w.adoptTab(gid, tab);
+}
+
+/// The window of one snapshot, or null when it holds no tab. Caller owns it.
+fn buildWindow(gpa: std.mem.Allocator, ws_: WinSnap, agents: ?*std.ArrayList(TabAgent)) !?Restored {
+    var w = ws.Window.init(gpa);
+    errdefer w.deinit();
+    if (ws_.folder) |f| try w.setFolder(f);
+    if (ws_.panel) |p| {
+        w.panel.height = p.height;
+        w.panel.maximized = p.maximized and p.shells.len > 0;
+        for (p.shells) |sh| {
+            const id = try w.newShell(sh.cwd);
+            if (sh.name) |n| try w.renameShell(id, n);
+        }
+        if (p.shells.len > 0) w.panel.active = w.panel.shells.items[@min(p.active, p.shells.len - 1)].pane.id;
+        w.panel.visible = p.visible and p.shells.len > 0;
+    }
+    for (ws_.items) |it| {
+        if (it.tab) |t| try adoptSnap(&w, null, t, agents);
+        if (it.group) |g| {
+            const gid = try w.adoptGroup(g.name, g.color, g.icon, g.folded);
+            for (g.tabs) |t| try adoptSnap(&w, gid, t, agents);
+        }
+    }
+    // A session file edited by hand may hold a pin out of place.
+    w.normalizePins();
+    var flat: usize = 0;
+    for (w.items.items) |item| switch (item) {
+        .tab => |t| {
+            if (flat == ws_.active) w.select(t.id);
+            flat += 1;
+        },
+        .group => |g| for (g.tabs.items) |t| {
+            if (flat == ws_.active) w.select(t.id);
+            flat += 1;
+        },
+    };
+    if (w.tabCount() == 0) { // a window with no tab is not restored
+        w.deinit();
+        return null;
+    }
+    if (w.active == 0) w.select(w.tabAtFlat(0).?);
+    // select unfolds the active tab's group; the saved fold state wins.
+    for (ws_.items, w.items.items) |snap, *item| {
+        if (snap.group) |g| item.group.folded = g.folded;
+    }
+    return .{ .meta = ws_.meta, .win = w };
 }
 
 /// Windows from session text. The caller owns each returned model and the slice.
@@ -221,49 +293,88 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) ![]Restored {
         out.deinit(gpa);
     }
     for (parsed.value.windows) |ws_| {
-        var w = ws.Window.init(gpa);
-        errdefer w.deinit();
-        if (ws_.folder) |f| try w.setFolder(f);
-        if (ws_.panel) |p| {
-            w.panel.height = p.height;
-            w.panel.maximized = p.maximized and p.shells.len > 0;
-            for (p.shells) |sh| {
-                const id = try w.newShell(sh.cwd);
-                if (sh.name) |n| try w.renameShell(id, n);
-            }
-            if (p.shells.len > 0) w.panel.active = w.panel.shells.items[@min(p.active, p.shells.len - 1)].pane.id;
-            w.panel.visible = p.visible and p.shells.len > 0;
-        }
-        for (ws_.items) |it| {
-            if (it.tab) |t| try w.adoptTab(null, try buildTab(&w, t));
-            if (it.group) |g| {
-                const gid = try w.adoptGroup(g.name, g.color, g.icon, g.folded);
-                for (g.tabs) |t| try w.adoptTab(gid, try buildTab(&w, t));
-            }
-        }
-        var flat: usize = 0;
-        for (w.items.items) |item| switch (item) {
-            .tab => |t| {
-                if (flat == ws_.active) w.select(t.id);
-                flat += 1;
-            },
-            .group => |g| for (g.tabs.items) |t| {
-                if (flat == ws_.active) w.select(t.id);
-                flat += 1;
-            },
-        };
-        if (w.tabCount() == 0) { // a window with no tab is not restored
-            w.deinit();
-            continue;
-        }
-        if (w.active == 0) w.select(w.tabAtFlat(0).?);
-        // select unfolds the active tab's group; the saved fold state wins.
-        for (ws_.items, w.items.items) |snap, *item| {
-            if (snap.group) |g| item.group.folded = g.folded;
-        }
-        try out.append(gpa, .{ .meta = ws_.meta, .win = w });
+        if (try buildWindow(gpa, ws_, null)) |r| try out.append(gpa, r);
     }
     return out.toOwnedSlice(gpa);
+}
+
+// Workspace presets: a named window layout in a plain JSON file next to the config. The window is saved like a session
+// window (folder, groups, tab titles, splits, each pane's folder), and a tab that runs an agent carries its name.
+
+const PresetSnap = struct { name: []const u8, window: WinSnap };
+const PresetFile = struct { version: u32 = 1, presets: []const PresetSnap = &.{} };
+
+fn readPresets(a: std.mem.Allocator, bytes: []const u8) []const PresetSnap {
+    if (bytes.len == 0) return &.{};
+    const f = std.json.parseFromSliceLeaky(PresetFile, a, bytes, .{ .ignore_unknown_fields = true }) catch return &.{};
+    return f.presets;
+}
+
+fn writePresets(gpa: std.mem.Allocator, list: []const PresetSnap) ![]u8 {
+    return std.json.Stringify.valueAlloc(gpa, PresetFile{ .presets = list }, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
+}
+
+/// `existing` (the presets file text, or empty) with `win` stored under `name`, replacing a preset of the same name
+/// (letters compared without case). Caller frees.
+pub fn savePreset(gpa: std.mem.Allocator, existing: []const u8, name: []const u8, win: *const ws.Window, agents: []const TabAgent) ![]u8 {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const old = readPresets(a, existing);
+    var list: std.ArrayList(PresetSnap) = .empty;
+    for (old) |p| if (!std.ascii.eqlIgnoreCase(p.name, name)) try list.append(a, p);
+    try list.append(a, .{ .name = name, .window = try snapWindow(a, win, .{}, agents) });
+    return writePresets(gpa, list.items);
+}
+
+/// `existing` without the preset `name`. Caller frees.
+pub fn removePreset(gpa: std.mem.Allocator, existing: []const u8, name: []const u8) ![]u8 {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var list: std.ArrayList(PresetSnap) = .empty;
+    for (readPresets(a, existing)) |p| if (!std.ascii.eqlIgnoreCase(p.name, name)) try list.append(a, p);
+    return writePresets(gpa, list.items);
+}
+
+/// What a preset list shows: the name, how many tabs, and whether tabs run agents. Strings are allocated from `a`.
+pub const PresetInfo = struct { name: []const u8, tabs: usize, claude: usize, kiro: usize };
+
+pub fn listPresets(a: std.mem.Allocator, existing: []const u8) []PresetInfo {
+    var out: std.ArrayList(PresetInfo) = .empty;
+    for (readPresets(a, existing)) |p| {
+        var info = PresetInfo{ .name = a.dupe(u8, p.name) catch continue, .tabs = 0, .claude = 0, .kiro = 0 };
+        for (p.window.items) |it| {
+            if (it.tab) |t| countTab(&info, t);
+            if (it.group) |g| for (g.tabs) |t| countTab(&info, t);
+        }
+        out.append(a, info) catch break;
+    }
+    return out.items;
+}
+
+fn countTab(info: *PresetInfo, t: TabSnap) void {
+    info.tabs += 1;
+    if (t.agent) |n| {
+        if (std.mem.eql(u8, n, "claude")) info.claude += 1 else info.kiro += 1;
+    }
+}
+
+pub const PresetOpen = struct { restored: Restored, agents: []TabAgent };
+
+/// The window of preset `name` with the tabs that start an agent, or null when there is none. The caller owns both.
+pub fn openPreset(gpa: std.mem.Allocator, existing: []const u8, name: []const u8) !?PresetOpen {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for (readPresets(a, existing)) |p| {
+        if (!std.ascii.eqlIgnoreCase(p.name, name)) continue;
+        var agents: std.ArrayList(TabAgent) = .empty;
+        errdefer agents.deinit(gpa);
+        const r = (try buildWindow(gpa, p.window, &agents)) orelse return null;
+        return .{ .restored = r, .agents = try agents.toOwnedSlice(gpa) };
+    }
+    return null;
 }
 
 /// Folder windows that are closed (R1: "tabs are saved per folder"). A closed folder window is
@@ -470,4 +581,67 @@ test "file tabs, boards and boards survive a round trip" {
     try std.testing.expectEqual(panes.Kind.slot, bt.panes.find(leaves.items[1]).?.kind);
     _ = f;
     try r.check();
+}
+
+test "a pinned tab stays pinned across a restart and an old file has none" {
+    const gpa = std.testing.allocator;
+    var w = ws.Window.init(gpa);
+    defer w.deinit();
+    const a = try w.newTab(.{ .cwd = "/tmp/a" });
+    _ = try w.newTab(.{ .cwd = "/tmp/b" });
+    try w.setPinned(a.tab, true);
+    const bytes = try serialize(gpa, &.{.{ .win = &w, .meta = .{ .x = 0, .y = 0, .w = 800, .h = 600, .sidebar_width = 220 } }});
+    defer gpa.free(bytes);
+    const got = try parse(gpa, bytes);
+    defer {
+        for (got) |*r| r.win.deinit();
+        gpa.free(got);
+    }
+    try std.testing.expectEqual(@as(usize, 1), got[0].win.pinnedCount());
+    // A file written before pins existed has no `pinned` key.
+    const old = try std.mem.replaceOwned(u8, gpa, bytes, "\"pinned\": true", "\"unknown\": 1");
+    defer gpa.free(old);
+    const got2 = try parse(gpa, old);
+    defer {
+        for (got2) |*r| r.win.deinit();
+        gpa.free(got2);
+    }
+    try std.testing.expectEqual(@as(usize, 0), got2[0].win.pinnedCount());
+}
+
+test "a preset keeps its folder, groups, titles and agent tabs, and saving the same name replaces it" {
+    const gpa = std.testing.allocator;
+    var w = ws.Window.init(gpa);
+    defer w.deinit();
+    try w.setFolder("/work/api");
+    const first = try w.newTab(.{ .cwd = "/work/api" });
+    const second = try w.newTab(.{ .cwd = "/work/api/tests" });
+    try w.setUserTitle(first.tab, "shell");
+    var agents = [_]TabAgent{.{ .tab = second.tab, .claude = true }};
+    const one = try savePreset(gpa, "", "api", &w, &agents);
+    defer gpa.free(one);
+    const two = try savePreset(gpa, one, "docs", &w, &.{});
+    defer gpa.free(two);
+    const three = try savePreset(gpa, two, "API", &w, &.{});
+    defer gpa.free(three);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const infos = listPresets(arena.allocator(), three);
+    try std.testing.expectEqual(@as(usize, 2), infos.len);
+    try std.testing.expectEqualStrings("docs", infos[0].name);
+    try std.testing.expectEqualStrings("API", infos[1].name);
+    const infos_two = listPresets(arena.allocator(), two);
+    try std.testing.expectEqual(@as(usize, 2), infos_two[0].tabs);
+    try std.testing.expectEqual(@as(usize, 1), infos_two[0].claude);
+    var opened = (try openPreset(gpa, two, "api")).?;
+    defer opened.restored.win.deinit();
+    defer gpa.free(opened.agents);
+    try std.testing.expectEqualStrings("/work/api", opened.restored.win.folder.?);
+    try std.testing.expectEqual(@as(usize, 2), opened.restored.win.tabCount());
+    try std.testing.expectEqual(@as(usize, 1), opened.agents.len);
+    try std.testing.expect(opened.agents[0].claude);
+    try std.testing.expect((try openPreset(gpa, two, "nope")) == null);
+    const gone = try removePreset(gpa, two, "api");
+    defer gpa.free(gone);
+    try std.testing.expectEqual(@as(usize, 1), listPresets(arena.allocator(), gone).len);
 }

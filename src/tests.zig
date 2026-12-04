@@ -14,6 +14,13 @@ test {
     _ = @import("app/confwatch.zig");
     _ = @import("app/logos.zig");
     _ = @import("model/themelist.zig");
+    _ = @import("model/builtin_theme.zig");
+    _ = @import("model/tabtip.zig");
+    _ = @import("model/gitstatus.zig");
+    _ = @import("model/snippets.zig");
+    _ = @import("model/panecap.zig");
+    _ = @import("model/palette.zig");
+    _ = @import("model/inbox.zig");
     _ = @import("ui/look.zig");
     _ = @import("ipc/protocol.zig");
     _ = @import("ipc/ops.zig");
@@ -30,7 +37,9 @@ test {
     _ = @import("agent/control.zig");
     _ = @import("agent/state.zig");
     _ = @import("agent/listing.zig");
+    _ = @import("agent/chattext.zig");
     _ = @import("agent/bar_layout.zig");
+    _ = @import("agent/launch_layout.zig");
     _ = @import("agent/usage.zig");
     _ = @import("agent/procinfo.zig");
     _ = @import("agent/fsutil.zig");

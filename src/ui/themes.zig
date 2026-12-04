@@ -12,6 +12,7 @@ const paths = @import("../app/paths.zig");
 const config = @import("../app/config.zig");
 const runtime = @import("../ghostty/runtime.zig");
 const tl = @import("../model/themelist.zig");
+const builtin = @import("../model/builtin_theme.zig");
 const look = @import("look.zig");
 const draw = @import("draw.zig");
 const overlay = @import("overlay.zig");
@@ -76,7 +77,7 @@ pub fn loadList() void {
     }
     for (names) |n| gpa.free(n);
     gpa.free(names);
-    names = tl.merge(gpa, user.items, bundled.items) catch &.{};
+    names = tl.mergeWithBuiltin(gpa, user.items, bundled.items) catch &.{};
     refilter();
 }
 
@@ -97,6 +98,7 @@ fn nameAt(i: usize) ?[]const u8 {
 /// The colours of a theme file for its card, read once. A missing file gives the defaults.
 fn themeFor(name: []const u8) tl.Theme {
     if (cache.get(name)) |t| return t;
+    if (std.mem.eql(u8, name, tl.default_theme)) return builtin.theme;
     var t = tl.Theme{};
     var buf: [900]u8 = undefined;
     var ub: [600]u8 = undefined;
