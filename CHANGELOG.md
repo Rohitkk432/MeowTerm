@@ -2,6 +2,14 @@
 
 All notable changes to MeowTerm are recorded here. The version is set in `build.zig.zon`.
 
+## 0.4.1
+
+Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install updates from Settings > Updates.
+
+### Added
+
+- Awake button: a Lid Closed option keeps the Mac awake with the lid closed. Contributed by aviralsharmaa (pull request #1).
+
 ## 0.4.0
 
 Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install updates from Settings > Updates.
