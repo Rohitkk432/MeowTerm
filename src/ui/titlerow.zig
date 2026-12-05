@@ -171,15 +171,15 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const bw = geometry.titleButtonW(btn);
         // The bell has no width while "Keep history" is off.
         const shown = !(btn == .new_tab and plusInSidebar(w)) and bw > 0;
-        // Stay Awake holding: a teal tint behind the button, under the hover fill.
-        const holding = btn == .awake and agents.awake_state == .holding;
+        // Stay Awake holding, or sleep off with the lid closed: a teal tint behind the button, under the hover fill.
+        const holding = btn == .awake and (agents.awake_state == .holding or agents.lid_closed);
         if (holding) draw.fillRound(.{ .x = x, .y = top, .w = bw, .h = size }, look.z(look.radius.control), pal.accent, look.alpha.selected_focused);
         if (shown and (hot or open)) draw.fillRound(.{ .x = x, .y = top, .w = bw, .h = size }, look.z(look.radius.control), pal.surface, 1);
         const name: [:0]const u8 = switch (btn) {
             .new_tab => "plus",
             .settings => "gearshape",
             .history => "clock",
-            .awake => if (agents.awake_state == .holding) "cup.and.heat.waves" else "cup.and.saucer",
+            .awake => if (holding) "cup.and.heat.waves" else "cup.and.saucer",
             .waiting => "",
             .bell => "bell",
             .artifacts => "square.grid.2x2",
@@ -219,7 +219,7 @@ fn mouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
             .new_tab => commands.newTab(w),
             .settings => settings.show(null),
             .history => agentbar.openHistory(w),
-            .awake => agents.cycleAwake(),
+            .awake => awakeMenu(w, u.obj(self), p),
             .waiting => commands.jumpToWaiting(w),
             .bell => notifications.toggle(w),
             // The same action as View > Artifacts and ⇧⌘A.
@@ -257,6 +257,18 @@ fn mouseUp(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
 const T_NEW_TAB = 1;
 const T_NEW_BOARD = 2;
 const T_AWAKE = 100;
+const T_LID_OPEN = 110;
+const T_LID_CLOSED = 111;
+
+/// A click on the cup: stay awake while the lid is open (Stay Awake, as ⌥⌘A does), or with it closed too
+/// (`pmset -a disablesleep`, behind the system's password prompt). Right-click still picks the Stay Awake mode.
+fn awakeMenu(w: *Win, view: objc.Object, p: u.Point) void {
+    const items = [_]overlay.Item{
+        .{ .title = "Lid Open", .key = "⌥⌘A", .tag = T_LID_OPEN, .checked = agents.awakeMode() != .off },
+        .{ .title = "Lid Closed", .key = "sudo", .tag = T_LID_CLOSED, .checked = agents.lid_closed },
+    };
+    overlay.showMenu(w.ns, view, p, &items, w, menuPicked);
+}
 
 fn menuPicked(ctx: ?*anyopaque, tag: i64) void {
     const w: *Win = @ptrCast(@alignCast(ctx.?));
@@ -268,6 +280,8 @@ fn menuPicked(ctx: ?*anyopaque, tag: i64) void {
             const i: usize = @intCast(tag - T_AWAKE);
             if (agentbar.awake_names[i].len > 0) settings.commit("agent-stay-awake", agentbar.awake_names[i]);
         },
+        T_LID_OPEN => agents.cycleAwake(),
+        T_LID_CLOSED => agents.toggleLidClosed(),
         else => {},
     }
 }
@@ -340,7 +354,7 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
         .new_tab => "New tab (⌘T)",
         .settings => "Settings (⌥⌘,)",
         .history => "History",
-        .awake => agents.awakeLine(&awake_tip),
+        .awake => if (agents.lid_closed) "Awake with the lid closed, until turned off" else agents.awakeLine(&awake_tip),
         .waiting => "Jump to the agent that has waited longest (⇧⌘U)",
         .bell => "Notifications",
         .artifacts => "Artifacts (⇧⌘A)",
