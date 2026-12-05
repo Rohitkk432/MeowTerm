@@ -338,6 +338,21 @@ test "the Stay Awake tooltip reads like the reference design's" {
     try std.testing.expectEqualStrings("Keeping awake · ends in 2m", awakeLine(&b, .holding, .agents, 0, 0, 120, null));
 }
 
+/// Stay Awake with the lid closed: `pmset -a disablesleep 1` turns sleep off for the whole Mac, lid shut included,
+/// until `disablesleep 0`. It needs root, so it runs through the system's administrator password prompt.
+pub fn lidClosedCmd(on: bool) [:0]const u8 {
+    return if (on)
+        "/usr/bin/osascript -e 'do shell script \"/usr/bin/pmset -a disablesleep 1\" with administrator privileges' 2>&1"
+    else
+        "/usr/bin/osascript -e 'do shell script \"/usr/bin/pmset -a disablesleep 0\" with administrator privileges' 2>&1";
+}
+
+test "the lid-closed command turns sleep off and back on as admin" {
+    try std.testing.expect(std.mem.indexOf(u8, lidClosedCmd(true), "pmset -a disablesleep 1\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, lidClosedCmd(false), "pmset -a disablesleep 0\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, lidClosedCmd(true), "with administrator privileges") != null);
+}
+
 /// What an agent row says about the agent: waiting for the person, working, or idle.
 pub const RowState = enum { needs_you, working, idle, unknown };
 

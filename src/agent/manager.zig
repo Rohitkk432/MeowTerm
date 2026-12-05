@@ -1820,6 +1820,56 @@ fn updateAwake(now: i64) void {
         t.msgSend(void, "release", .{});
         awake_token = null;
     };
+    if (now - lid_closed_at >= 5) setLidClosed(readLidClosed(), now);
+}
+
+// Stay Awake with the lid closed (`pmset -a disablesleep`). The activity above keeps the Mac awake only while the
+// lid is open; this system setting keeps it awake with the lid shut too. It outlives MeowTerm and can be changed
+// from a shell, so it is read from the system rather than remembered.
+
+extern "c" fn IOPMCopySystemPowerSettings() ?*anyopaque;
+
+/// Sleep is off for the whole Mac: it stays awake with the lid closed.
+pub var lid_closed = false;
+var lid_closed_at: i64 = 0;
+var lid_closed_busy = false;
+
+/// `SleepDisabled` in the system power settings, the value `pmset -g` prints.
+fn readLidClosed() bool {
+    const d = IOPMCopySystemPowerSettings() orelse return false;
+    const dict = u.obj(@ptrCast(@alignCast(d)));
+    defer dict.msgSend(void, "release", .{});
+    const v = dict.msgSend(u.Id, "objectForKey:", .{u.str("SleepDisabled").value});
+    return v != null and u.obj(v).msgSend(bool, "boolValue", .{});
+}
+
+fn setLidClosed(on: bool, now: i64) void {
+    lid_closed_at = now;
+    if (on == lid_closed) return;
+    lid_closed = on;
+    for (window.wins.items) |w| if (!w.dead) w.title_view.msgSend(void, "setNeedsDisplay:", .{true});
+}
+
+/// The title-row cup's Lid Closed row: turns sleep off for the whole Mac, or back on. The password prompt waits
+/// on a worker thread so the windows keep drawing.
+pub fn toggleLidClosed() void {
+    if (lid_closed_busy) return;
+    lid_closed_busy = true;
+    const t = std.Thread.spawn(.{}, lidClosedWorker, .{!lid_closed}) catch {
+        lid_closed_busy = false;
+        return;
+    };
+    t.detach();
+}
+
+fn lidClosedWorker(on: bool) void {
+    if (fsutil.runShell(gpa, st.lidClosedCmd(on), 512)) |out| gpa.free(out);
+    u.onMain(null, lidClosedDone);
+}
+
+fn lidClosedDone(_: ?*anyopaque) callconv(.c) void {
+    lid_closed_busy = false;
+    setLidClosed(readLidClosed(), fsutil.now());
 }
 
 // Usage meters
