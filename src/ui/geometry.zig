@@ -145,7 +145,7 @@ pub fn titleRowH() f64 {
     return look.z(look.title_row.h);
 }
 
-pub const TitleButton = enum { new_tab, settings, history, awake, waiting, bell };
+pub const TitleButton = enum { new_tab, settings, history, awake, waiting, bell, artifacts };
 
 /// Where the horizontal tab strip begins: after the traffic lights.
 pub fn rowInsetX() f64 {
@@ -220,6 +220,8 @@ pub fn titleButtonX(width: f64, b: TitleButton) f64 {
         .waiting => chip,
         .bell => bell,
         .settings => (if (bell_w > 0) bell else if (chip_w > 0) chip else awake) - gap - (if (label_w > 0) label_w + gap else 0) - size,
+        // Artifacts: the square just left of the cog, so it stays visible with or without a folder name.
+        .artifacts => (if (bell_w > 0) bell else if (chip_w > 0) chip else awake) - gap - (if (label_w > 0) label_w + gap else 0) - size - gap - size,
         .new_tab => stripX0() + (if (strip_span > 0) strip_span + gap else 0),
     };
 }
@@ -229,7 +231,7 @@ pub fn stripRoomEnd(width: f64) f64 {
     const size = look.z(look.title_row.button);
     const gap = look.z(look.space.xs);
     const settings_bare = titleButtonX(width, .awake) - (if (chip_w > 0) chip_w + gap else 0) - (if (bell_w > 0) bell_w + gap else 0) - gap - size;
-    return settings_bare - look.z(look.space.xl) - size - gap;
+    return settings_bare - size - gap - look.z(look.space.xl) - size - gap;
 }
 
 /// The folder name's room: from past the cog to Stay Awake, and the left edge it can use at the least.
@@ -238,7 +240,7 @@ pub fn labelRoom(width: f64) struct { left: f64, right: f64 } {
     const gap = look.z(look.space.xs);
     const plus_end = stripX0() + (if (strip_span > 0) strip_span + gap else 0) + size;
     return .{
-        .left = plus_end + look.z(look.space.xl) + size + gap,
+        .left = plus_end + look.z(look.space.xl) + size + gap + size + gap,
         .right = (if (bell_w > 0) titleButtonX(width, .bell) else if (chip_w > 0) titleButtonX(width, .waiting) else titleButtonX(width, .awake)) - gap,
     };
 }
@@ -254,7 +256,7 @@ pub fn titleButtonAt(width: f64, x: f64, y: f64) ?TitleButton {
     const size = look.z(look.title_row.button);
     const top = (titleRowH() - size) / 2;
     if (y < top or y >= top + size) return null;
-    inline for (.{ TitleButton.new_tab, TitleButton.settings, TitleButton.history, TitleButton.awake, TitleButton.waiting, TitleButton.bell }) |b| {
+    inline for (.{ TitleButton.new_tab, TitleButton.settings, TitleButton.artifacts, TitleButton.history, TitleButton.awake, TitleButton.waiting, TitleButton.bell }) |b| {
         const bx = titleButtonX(width, b);
         const bw = titleButtonW(b);
         if (bw > 0 and x >= bx and x < bx + bw and !(b == .new_tab and plus_in_sidebar)) return b;
@@ -597,10 +599,12 @@ test "title row buttons are in order: strip, plus, cog, name, cup, clock" {
     setTitleLayout(300, 60);
     try std.testing.expectEqual(@as(f64, 828 - 4 - 60 - 4 - 30), titleButtonX(900, .settings));
     const room = labelRoom(900);
-    try std.testing.expectEqual(@as(f64, 82 + 304 + 30 + 12 + 30 + 4), room.left);
+    try std.testing.expectEqual(@as(f64, 82 + 304 + 30 + 12 + 30 + 4 + 30 + 4), room.left);
     try std.testing.expectEqual(@as(f64, 824), room.right);
     // The strip may run to the plus, a spacer of 12 and the cog without a name.
-    try std.testing.expectEqual(@as(f64, 794 - 12 - 30 - 4), stripRoomEnd(900));
+    try std.testing.expectEqual(@as(f64, 794 - 12 - 30 - 4 - 30 - 4), stripRoomEnd(900));
+    // Artifacts sits 4 left of the cog.
+    try std.testing.expectEqual(@as(f64, 794 - 34), titleButtonX(900, .artifacts));
     // Full screen hides the traffic lights: the row starts 10 in.
     setTitleLayout(0, 0);
     setFullScreen(true);

@@ -12,6 +12,15 @@ dist/
 vendor/ghostty/*.a
 .ghostty-src/
 
+# Zig cache output at the repository root
+/c/
+/h/
+/o/
+/z/
+
+# Internal round reports (kept locally, not published)
+docs/artifact-*-report.md
+
 # Test and E2E output, local scratch
 docs/e2e/
 docs/evidence/

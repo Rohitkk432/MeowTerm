@@ -192,7 +192,6 @@ fn build(w: *Win, e: *manager.Entry, width: f64, f: *Frame) void {
         setStr(&f.effort, &f.effort_len, "Effort: {s}{s}", .{ pe orelse r.effortName().?, if (pe != null) " · pending" else "" });
         f.input.set(.effort, chipW(f.effort[0..f.effort_len], true), chipW("", false));
     }
-    f.input.set(.snippets, chipW("Snippets", true), chipW("", false));
     if (e.noticeText(now)) |n| {
         f.notice = true;
         setStr(&f.session, &f.session_len, "{s}", .{n});
@@ -264,7 +263,6 @@ fn drawBar(w: *Win, e: *manager.Entry, b: u.Rect, p: theme.Palette) void {
             .mode => chip(it.x, it.w, cy, f.mode[0..f.mode_len], modeSymbol(r.modeId() orelse (if (r.provider == .claude) "default" else "vibe")), hot, !short),
             .model => chip(it.x, it.w, cy, f.model[0..f.model_len], "cpu", hot, !short),
             .effort => chip(it.x, it.w, cy, f.effort[0..f.effort_len], "dial.medium", hot, !short),
-            .snippets => chip(it.x, it.w, cy, "Snippets", "text.quote", hot, !short),
             .session => {
                 const copied = e.copied_until > fsutil.now();
                 const color = if (f.notice) p.accent else p.secondary;
@@ -616,7 +614,6 @@ fn barClick(w: *Win, e: *manager.Entry, part: Part, at: u.Point, view_u: u.Id) v
             for (levels, 0..) |l, i| items[i] = .{ .title = l, .tag = T_EFFORT + @as(i64, @intCast(i)), .checked = if (r.effortName()) |cur| std.mem.eql(u8, cur, l) else false };
             popUp(w, view, at, items[0..levels.len]);
         },
-        .snippets => snippetsMenu(w, e, view, at),
         .session => manager.copyResume(e),
         .remote => manager.toggleRemote(e),
         .stop => manager.stop(e),
@@ -636,46 +633,7 @@ fn barClick(w: *Win, e: *manager.Entry, part: Part, at: u.Point, view_u: u.Id) v
     }
 }
 
-// Snippets: ~/.config/meowterm/snippets.toml (model/snippets.zig). Choosing one pastes it into the prompt
-// with the same checks as "Send selection to" and never sends it.
-
-const T_SNIP: i64 = 7000;
-const T_SNIP_OPEN: i64 = 7999;
-var snip_arena: ?std.heap.ArenaAllocator = null;
-var snip_list: []snippets.Snippet = &.{};
-
-fn loadSnippets() void {
-    if (snip_arena) |*a| a.deinit();
-    snip_arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
-    snip_list = &.{};
-    var pb: [600]u8 = undefined;
-    const path = paths.snippetsFile(&pb) orelse return;
-    const bytes = paths.readAll(snip_arena.?.allocator(), path) orelse return;
-    snip_list = snippets.parse(snip_arena.?.allocator(), bytes);
-}
-
-fn snippetProvider(p: manager.Provider) snippets.Provider {
-    return if (p == .claude) .claude else .kiro;
-}
-
-fn snippetsMenu(w: *Win, e: *manager.Entry, view: objc.Object, at: u.Point) void {
-    const r = e.reading() orelse return;
-    loadSnippets();
-    var items: [snippets.max_snippets + 2]overlay.Item = undefined;
-    var n: usize = 0;
-    for (snip_list, 0..) |sn, i| {
-        if (!snippets.offered(sn, snippetProvider(r.provider))) continue;
-        items[n] = .{ .title = sn.name, .key = if (sn.agent) |a| (if (a == .claude) "Claude" else "Kiro") else "", .tag = T_SNIP + @as(i64, @intCast(i)) };
-        n += 1;
-    }
-    if (n > 0) {
-        items[n] = .{ .rule = true };
-        n += 1;
-    }
-    items[n] = .{ .title = "Open snippets file\u{2026}", .tag = T_SNIP_OPEN };
-    n += 1;
-    popUp(w, view, at, items[0..n]);
-}
+// The snippets file (model/snippets.zig) is edited from Settings; the agent bar has no snippets control.
 
 /// Opens the snippets file in a MeowTerm tab. A missing file is created with a short explanation first.
 pub fn openSnippetsFile(w: *Win) void {
@@ -686,14 +644,6 @@ pub fn openSnippetsFile(w: *Win) void {
         if (!paths.writeAll(path, snippets.template)) return overlay.alert(w.ns, "Could not create the file", "MeowTerm could not write the snippets file.");
     }
     @import("files.zig").openFile(w, path, true, true);
-}
-
-fn snippetPicked(w: *Win, tag: i64) void {
-    if (tag == T_SNIP_OPEN) return openSnippetsFile(w);
-    const e = manager.entryOfActive(w) orelse return;
-    const i: usize = @intCast(tag - T_SNIP);
-    if (i >= snip_list.len) return;
-    _ = manager.pasteIntoAgent(e, snip_list[i].text);
 }
 
 /// Config values of the Stay Awake menu rows, in order; the rule has none.
@@ -841,7 +791,6 @@ fn usageMenu(w: *Win, view: objc.Object, at: u.Point) void {
 fn menuPicked(_: ?*anyopaque, tag: i64) void {
     const w = menu_win orelse return;
     if (w.dead) return;
-    if (tag >= T_SNIP) return snippetPicked(w, tag);
     if (tag >= T_LAUNCH) return launchPicked(w, tag - T_LAUNCH);
     if (tag >= T_PROVIDER and tag < T_MODE) return manager.launch(w, @enumFromInt(@as(u1, @intCast(tag - T_PROVIDER))));
     const e = manager.entryOfActive(w) orelse return;
@@ -892,7 +841,6 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
             .mode => "Mode",
             .model => "Model",
             .effort => "Effort",
-            .snippets => "Paste a saved prompt. It is not sent: you press Return.",
             .session => "Copy the command that resumes this session",
             .context => contextTip(e),
             .remote => "Remote Control",

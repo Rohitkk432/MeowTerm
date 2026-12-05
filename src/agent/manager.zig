@@ -10,6 +10,8 @@ const u = @import("../app/objc_util.zig");
 const objc = u.objc;
 const ws = @import("../model/workspace.zig");
 const window = @import("../ui/window.zig");
+const overlay = @import("../ui/overlay.zig");
+const resources = @import("../app/resources.zig");
 const Win = window.Win;
 const runtime = @import("../ghostty/runtime.zig");
 const surface_view = @import("../ghostty/surface_view.zig");
@@ -1234,12 +1236,83 @@ pub fn installed(p: Provider) bool {
     return found;
 }
 
+// The limit and the Memory guard for agents MeowTerm starts (Settings > Resources). Only a new chat is gated: a running
+// one is never touched, and a command typed by hand is not counted.
+
+const Again = struct {
+    kind: enum { launch, resume_here, open_session, in_tab },
+    uid: u64,
+    provider: Provider,
+    tab: ws.Id = 0,
+    id: [64]u8 = undefined,
+    id_len: u8 = 0,
+    folder: [700]u8 = undefined,
+    folder_len: u16 = 0,
+
+    fn summary(self: *const Again) history.Summary {
+        return .{ .provider = self.provider, .id = self.id[0..self.id_len], .title = "", .folder = self.folder[0..self.folder_len] };
+    }
+};
+
+var gate_bypass = false;
+var gate_msg: [260]u8 = undefined;
+
+/// Whether `again` may start now. When not, the user has been told why (a full limit) or asked (low memory).
+fn mayStart(w: *Win, again: Again) bool {
+    if (gate_bypass) return true;
+    const c = cfg();
+    if (resources.agentLimitReached(entries.items.len, c.max_agents)) {
+        const m = std.fmt.bufPrint(&gate_msg, "{d} chats are running and Max concurrent agents (Settings, Resources) is {d}. Stop one, or raise the limit.", .{ entries.items.len, c.max_agents }) catch "The agent limit is reached.";
+        overlay.alert(w.ns, "Agent limit reached", m);
+        return false;
+    }
+    if (resources.paused(fsutil.now(), c.memory_guard, c.memory_floor_mb)) |why| {
+        const job = gpa.create(Again) catch return true;
+        job.* = again;
+        const m = std.fmt.bufPrint(&gate_msg, "The Memory guard is on: {s}. A new chat adds to it. Nothing that runs now is stopped.", .{why.text()}) catch "Memory is low.";
+        overlay.confirm(w.ns, "Start a new chat anyway?", m, "Start anyway", false, job, againYes, againNo);
+        return false;
+    }
+    return true;
+}
+
+fn againNo(ctx: ?*anyopaque) void {
+    const a: *Again = @ptrCast(@alignCast(ctx.?));
+    gpa.destroy(a);
+}
+
+fn againYes(ctx: ?*anyopaque) void {
+    const a: *Again = @ptrCast(@alignCast(ctx.?));
+    defer gpa.destroy(a);
+    const w = window.byUid(a.uid) orelse return;
+    gate_bypass = true;
+    defer gate_bypass = false;
+    switch (a.kind) {
+        .launch => launch(w, a.provider),
+        .resume_here => launchResume(w, a.summary()),
+        .open_session => openSession(w, a.summary()),
+        .in_tab => startInTab(w, a.tab, a.provider),
+    }
+}
+
+fn againFor(kind: @FieldType(Again, "kind"), w: *Win, provider: Provider, tab: ws.Id, s: ?history.Summary) Again {
+    var a = Again{ .kind = kind, .uid = w.uid, .provider = provider, .tab = tab };
+    if (s) |sm| {
+        a.id_len = @intCast(@min(sm.id.len, a.id.len));
+        @memcpy(a.id[0..a.id_len], sm.id[0..a.id_len]);
+        a.folder_len = @intCast(@min(sm.folder.len, a.folder.len));
+        @memcpy(a.folder[0..a.folder_len], sm.folder[0..a.folder_len]);
+    }
+    return a;
+}
+
 /// Types the start command for `p` into the active pane of `w` (an empty shell prompt). The command
 /// takes the mode, model and effort from the config; the reference design's badge ignored them.
 pub fn launch(w: *Win, p: Provider) void {
     const t = w.model.tab(w.model.active) orelse return;
     const s = w.surfaces.get(t.active_pane) orelse return;
     if (entryOfTab(w, w.model.active) != null) return;
+    if (!mayStart(w, againFor(.launch, w, p, 0, null))) return;
     var uuid: [36]u8 = undefined;
     var bytes: [16]u8 = undefined;
     arc4random_buf(&bytes, 16);
@@ -1262,6 +1335,7 @@ pub fn launchResume(w: *Win, s: history.Summary) void {
     const t = w.model.tab(w.model.active) orelse return;
     if (entryOfTab(w, w.model.active) != null) return;
     if (!control.safeWord(s.id)) return;
+    if (!mayStart(w, againFor(.resume_here, w, s.provider, 0, s))) return;
     var rl = resumeLaunch(s.provider, s.id);
     if (std.mem.eql(u8, cfg().agent_claude_mode, "last")) rl.mode = null;
     const cmd = control.command(gpa, rl) catch return;
@@ -1274,6 +1348,7 @@ pub fn launchResume(w: *Win, s: history.Summary) void {
 pub fn startInTab(w: *Win, tab: ws.Id, p: Provider) void {
     const t = w.model.tab(tab) orelse return;
     if (entryOfTab(w, tab) != null) return;
+    if (!mayStart(w, againFor(.in_tab, w, p, tab, null))) return;
     var uuid: [36]u8 = undefined;
     var bytes: [16]u8 = undefined;
     arc4random_buf(&bytes, 16);
@@ -1308,6 +1383,7 @@ fn openSessionIn(w: *Win, s: history.Summary) ?ws.Created {
         };
     }
     if (!control.safeWord(s.id)) return null;
+    if (!mayStart(w, againFor(.open_session, w, s.provider, 0, s))) return null;
     const folder: ?[]const u8 = if (s.folder.len > 0 and fsutil.exists(pathZStack(s.folder))) s.folder else (w.model.folder orelse runtime.defaultFolder());
     const created = w.model.newTab(.{ .cwd = folder, .focus = true }) catch return null;
     window.changed(w);

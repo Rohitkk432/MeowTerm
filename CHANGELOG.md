@@ -2,6 +2,21 @@
 
 All notable changes to MeowTerm are recorded here. The version is set in `build.zig.zon`.
 
+## 0.4.0
+
+Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install updates from Settings > Updates.
+
+### Added
+
+- Artifacts organizer (Cmd+Shift+A, or the grid button beside Settings): indexes Claude and Kiro artifacts, including web artifacts, with search, one sort and filter control, thumbnail previews, folders (move, copy, paste), and an in-app viewer. A setting chooses whether an artifact opens in a new tab, a new window or the current tab.
+- Memory guard: reads the Mac's memory pressure and holds back new background work (such as artifact scanning) while memory is low. It never stops or limits a running process.
+- History: chats are grouped.
+
+### Fixed
+
+- Artifacts failed to open because the viewer's network-block rule used a pattern WebKit does not support. The rule is now split per scheme and the viewer still blocks all network access.
+- The Artifacts tab title was struck through.
+
 ## 0.3.0
 
 Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised: On macOS 15, open System Settings > Privacy & Security and choose Open Anyway for MeowTerm, or run `xattr -dr com.apple.quarantine /Applications/MeowTerm.app`. Version 0.2.0 has no updater, so install this version by hand once; later versions can be installed by the app.

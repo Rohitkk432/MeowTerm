@@ -125,6 +125,7 @@ pub fn run(a: keys.Action) void {
         .zoom_reset => if (!files.imageKey(w, .fit)) zoom.reset(),
         .open_welcome => welcome.show(),
         .history_toggle => agentbar.openHistory(w),
+        .artifacts_toggle => @import("artifactui.zig").show(w, null),
         .stop_agent => if (agents.entryOfActive(w)) |e| agents.stop(e),
         // Cmd+R reloads a file tab; with a terminal in front it goes on reloading the agent (R5).
         .reload_agent => if (!files.reloadActive(w)) if (agents.entryOfActive(w)) |e| agents.reload(e),

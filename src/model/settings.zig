@@ -16,6 +16,8 @@ pub const Page = enum {
     agents,
     notifications,
     shortcuts,
+    /// Live memory figures, the Memory guard and the agent limit (app/resources.zig).
+    resources,
     /// Automatic updates (app/updater.zig).
     updates,
     about,
@@ -29,6 +31,7 @@ pub const Page = enum {
             .agents => "Agents",
             .notifications => "Notifications",
             .shortcuts => "Shortcuts",
+            .resources => "Resources",
             .updates => "Updates",
             .about => "About",
         };
@@ -44,6 +47,7 @@ pub const Page = enum {
             .agents => "Defaults for new Claude and Kiro chats, the agent bar and history.",
             .notifications => "Sounds and Dock bounces while MeowTerm is in the background.",
             .shortcuts => "Every key MeowTerm knows, and where it comes from.",
+            .resources => "Memory in use, the Memory guard and how many agents MeowTerm starts.",
             .updates => "New versions of MeowTerm, checked against a signature before they install.",
             .about => "Version and licence.",
         };
@@ -59,6 +63,7 @@ pub const Page = enum {
             .agents => "sparkles",
             .notifications => "bell",
             .shortcuts => "keyboard",
+            .resources => "memorychip",
             .updates => "arrow.down.circle",
             .about => "info.circle",
         };
@@ -74,6 +79,7 @@ pub const Page = enum {
             .agents => 0xFF375F,
             .notifications => 0xFF453A,
             .shortcuts => 0x636366,
+            .resources => 0x5E5CE6,
             .updates => 0x34C759,
             .about => 0x30B0C7,
         };
@@ -159,6 +165,9 @@ pub fn cardNote(card: []const u8) []const u8 {
         .{ "Tab icons", "An emoji in place of the agent's logo on its tabs." },
         .{ "History options", "Search and naming details." },
         .{ "Restart", "Fonts already in use change only when MeowTerm starts again." },
+        .{ "Artifacts", "The library of Kiro, Claude and web artifacts." },
+        .{ "Memory guard", "Holds MeowTerm's own background work back while the Mac is short of memory." },
+        .{ "Agents", "How many chats MeowTerm starts at once." },
         .{ "Updates", "Checked on GitHub. An update installs only when its checksum and signature are right." },
     };
     for (pairs) |pr| if (eql(u8, pr[0], card)) return pr[1];
@@ -214,6 +223,7 @@ pub const items = [_]Item{
     .{ .page = .general, .card = "Start", .title = "Reopen tabs at launch", .note = "Brings back your tabs, groups and splits.", .key = "restore-session", .kind = .toggle, .default = "true" },
     .{ .page = .general, .card = "Terminal panel", .title = "Show in new windows", .key = "panel-visible", .kind = .toggle, .default = "false" },
     .{ .page = .general, .card = "Terminal panel", .title = "Default height", .note = "0 is automatic: 240 points or 40 percent. At least 120 otherwise.", .key = "panel-height", .kind = .{ .slider = .{ .min = 0, .max = 800, .step = 20, .unit = " pt", .zero_below = 120 } }, .default = "0" },
+    .{ .page = .general, .card = "Artifacts", .title = "Open artifacts in", .note = "Where a double-click in the Artifacts library, or a pick in the quick switcher, shows an artifact.", .key = "artifact-open", .kind = .{ .popup = .{ .values = &.{ "new-tab", "new-window", "current-tab" }, .labels = &.{ "New tab", "New window", "Current tab" }, .seg = true } }, .default = "new-tab" },
     .{ .page = .general, .card = "Closing", .title = "Confirm before quitting", .note = "Cmd+Q asks first and says what would end. Also set by Don't ask again in that question.", .key = "quit-confirm", .kind = .toggle, .default = "true" },
     .{ .page = .general, .card = "Closing", .title = "Confirm before closing", .note = "Ghostty asks only when a command is running.", .key = "close-confirm", .kind = .{ .popup = .{ .values = &.{ "ghostty", "always", "never" }, .labels = &.{ "When busy", "Always", "Never" }, .seg = true } }, .default = "ghostty" },
     // Tabs and sidebar
@@ -239,6 +249,10 @@ pub const items = [_]Item{
     .{ .page = .notifications, .card = "An agent needs you", .title = "Bounce the Dock icon", .key = "notify-approval-bounce", .kind = .toggle, .default = "false" },
     .{ .page = .notifications, .card = "Notifications centre", .title = "Keep history", .note = "The bell in the title row lists the last 50 events: a finished agent, an agent that needs you, a terminal notification. Kept in memory only.", .key = "notify-history", .kind = .toggle, .default = "true" },
     // Updates
+    // Resources: the live figures are drawn by ui/settings.zig above these cards.
+    .{ .page = .resources, .card = "Memory guard", .title = "Memory guard", .note = "At warning or critical memory pressure, or with less available RAM than the floor, MeowTerm pauses its own background indexing, thumbnails and web fetches and asks before starting a new agent. It never stops, suspends or limits a process that is already running.", .key = "memory-guard", .kind = .toggle, .default = "true" },
+    .{ .page = .resources, .card = "Memory guard", .title = "Available RAM floor", .note = "The guard acts when available RAM falls under this. Off: only macOS's pressure state counts.", .key = "memory-floor-mb", .kind = .{ .popup = .{ .values = &.{ "0", "512", "1024", "2048", "4096" }, .labels = &.{ "Off", "512 MB", "1 GB", "2 GB", "4 GB" } } }, .default = "1024", .needs = "memory-guard" },
+    .{ .page = .resources, .card = "Agents", .title = "Max concurrent agents", .note = "MeowTerm refuses to start another Claude or Kiro chat from its own buttons, History, palette and presets once this many run. Chats you start by typing the command yourself are not stopped.", .key = "max-agents", .kind = .{ .popup = .{ .values = &.{ "1", "2", "3", "4", "5", "6", "7", "8", "unlimited" }, .labels = &.{ "1", "2", "3", "4", "5", "6", "7", "8", "Unlimited" } } }, .default = "4" },
     .{ .page = .updates, .card = "Updates", .title = "Mode", .note = "Automatic downloads and prepares an update in the background, then asks to restart. Manual tells you and waits for you.", .key = "update-mode", .kind = .{ .popup = .{ .values = &.{ "automatic", "manual", "off" }, .labels = &.{ "Automatic", "Manual", "Off" }, .seg = true } }, .default = "automatic" },
     .{ .page = .updates, .card = "Updates", .title = "Check every", .key = "update-interval", .kind = .{ .popup = .{ .values = &.{ "1", "6", "12", "24" }, .labels = &.{ "Hour", "6 hours", "12 hours", "Day" } } }, .default = "6" },
     .{ .page = .updates, .card = "Updates", .title = "Include pre-releases", .note = "Beta and release-candidate builds. Off offers only finished releases.", .key = "update-prereleases", .kind = .toggle, .default = "false" },
@@ -305,6 +319,11 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "sidebar-collapsed")) return boolStr(cfg.sidebar_collapsed);
     if (eql(u8, key, "tab-title")) return @tagName(cfg.tab_title);
     if (eql(u8, key, "new-tab-position")) return if (cfg.new_tab_position == .end) "end" else "after-current";
+    if (eql(u8, key, "artifact-open")) return switch (cfg.artifact_open) {
+        .new_tab => "new-tab",
+        .new_window => "new-window",
+        .current_tab => "current-tab",
+    };
     if (eql(u8, key, "new-tab-cwd")) return @tagName(cfg.new_tab_cwd);
     if (eql(u8, key, "tab-numbering")) return boolStr(cfg.tab_numbering);
     if (eql(u8, key, "close-confirm")) return @tagName(cfg.close_confirm);
@@ -317,6 +336,9 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "pane-captions")) return @tagName(cfg.pane_captions);
     if (eql(u8, key, "tab-git-pr")) return boolStr(cfg.tab_git_pr);
     if (eql(u8, key, "quit-confirm")) return boolStr(cfg.quit_confirm);
+    if (eql(u8, key, "memory-guard")) return boolStr(cfg.memory_guard);
+    if (eql(u8, key, "memory-floor-mb")) return std.fmt.bufPrint(buf, "{d}", .{cfg.memory_floor_mb}) catch "1024";
+    if (eql(u8, key, "max-agents")) return if (cfg.max_agents == 0) "unlimited" else std.fmt.bufPrint(buf, "{d}", .{cfg.max_agents}) catch "4";
     if (eql(u8, key, "update-mode")) return cfg.update_mode;
     if (eql(u8, key, "update-interval")) return std.fmt.bufPrint(buf, "{d}", .{cfg.update_interval_h}) catch "6";
     if (eql(u8, key, "update-prereleases")) return boolStr(cfg.update_prereleases);

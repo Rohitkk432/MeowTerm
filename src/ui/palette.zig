@@ -5,6 +5,7 @@ const std = @import("std");
 const ws = @import("../model/workspace.zig");
 const pm = @import("../model/palette.zig");
 const history = @import("../model/history.zig");
+const artifactui = @import("artifactui.zig");
 const fileindex = @import("../model/fileindex.zig");
 const textfile = @import("../model/textfile.zig");
 const manager = @import("../agent/manager.zig");
@@ -32,6 +33,7 @@ const listed = [_]keys.Action{
     .new_tab,
     .new_window,
     .history_toggle,
+    .artifacts_toggle,
     .jump_waiting,
     .open_notifications,
     .toggle_pin,
@@ -79,6 +81,8 @@ const Palette = struct {
     /// Items before the chats.
     base: usize = 0,
     sums: std.ArrayList(history.Summary) = .empty,
+    /// Artifacts that match the query, copied into `hist_arena`.
+    arts: []const artifactui.Match = &.{},
     hits: std.ArrayList(pm.Hit) = .empty,
     needle: [fileindex.max_query]u8 = undefined,
     needle_len: usize = 0,
@@ -179,10 +183,16 @@ fn build(p: *Palette, w: *Win) !void {
 }
 
 /// The newest chats, copied: a scan that ends while the palette is open frees the list the manager hands out.
-fn snapshotHistory(p: *Palette) void {
+fn snapshotHistory(p: *Palette, text: []const u8) void {
     p.items.shrinkRetainingCapacity(p.base);
     p.sums.clearRetainingCapacity();
     _ = p.hist_arena.reset(.retain_capacity);
+    // Artifacts: only once something is typed, so the empty palette stays as it was.
+    p.arts = &.{};
+    if (std.mem.trim(u8, text, " \t").len > 0) {
+        p.arts = artifactui.matches(p.hist_arena.allocator(), text, 12);
+        for (p.arts, 0..) |m, i| p.items.append(gpa, .{ .kind = .artifact, .title = m.title, .detail = m.detail, .id = i }) catch break;
+    }
     const sums = manager.sessions();
     if (sums.len == 0) return;
     const store = manager.storePtr();
@@ -209,7 +219,7 @@ fn snapshotHistory(p: *Palette) void {
 
 fn query(ctx: ?*anyopaque, text: []const u8) void {
     const p = of(ctx);
-    snapshotHistory(p);
+    snapshotHistory(p, text);
     p.needle_len = pm.compact(text, &p.needle).len;
     pm.rank(gpa, p.items.items, text, &p.hits) catch p.hits.clearRetainingCapacity();
 }
@@ -232,6 +242,7 @@ fn row(ctx: ?*anyopaque, i: usize) picker.Row {
         .tab => if (w) |win| tabSymbol(win, it.id) else "terminal",
         .action => "command",
         .history => "clock.arrow.circlepath",
+        .artifact => "doc.richtext",
     } };
     p.marks_n = 0;
     if (p.needle_len > 0) if (fileindex.match(p.needle[0..p.needle_len], it.title, &p.marks)) |m| {
@@ -257,6 +268,7 @@ fn pick(ctx: ?*anyopaque, i: usize) void {
             else => if (commands.fromCode(it.id)) |act| commands.run(act),
         },
         .history => if (it.id < p.sums.items.len) manager.openSession(w, p.sums.items[it.id]),
+        .artifact => if (it.id < p.arts.len) artifactui.openById(w, p.arts[it.id].id),
     }
 }
 

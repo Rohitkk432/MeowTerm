@@ -1,4 +1,7 @@
 test {
+    _ = @import("model/artifacts.zig");
+    _ = @import("model/artscan.zig");
+    _ = @import("model/artrender.zig");
     _ = @import("model/semver.zig");
     _ = @import("model/updsig.zig");
     _ = @import("model/update.zig");
@@ -23,6 +26,8 @@ test {
     _ = @import("model/tabtip.zig");
     _ = @import("model/gitstatus.zig");
     _ = @import("model/snippets.zig");
+    _ = @import("app/resources.zig");
+    _ = @import("model/artpreview.zig");
     _ = @import("model/panecap.zig");
     _ = @import("model/palette.zig");
     _ = @import("model/inbox.zig");

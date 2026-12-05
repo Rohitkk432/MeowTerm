@@ -162,7 +162,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     if (lab) |l| draw.textCut(l.name, .middle, l.r.x, l.r.y + l.r.h / 2, l.r.w, z(look.font.label), pal.secondary);
     const size = look.z(look.title_row.button);
     const top = (b.h - size) / 2;
-    inline for (.{ geometry.TitleButton.new_tab, geometry.TitleButton.settings, geometry.TitleButton.history, geometry.TitleButton.awake, geometry.TitleButton.bell }) |btn| {
+    inline for (.{ geometry.TitleButton.new_tab, geometry.TitleButton.settings, geometry.TitleButton.artifacts, geometry.TitleButton.history, geometry.TitleButton.awake, geometry.TitleButton.bell }) |btn| {
         const x = geometry.titleButtonX(b.w, btn);
         const hot = w.title_state.hover != null and w.title_state.hover.? == btn;
         // the reference design: the clock stays in the hover look while History is open.
@@ -182,6 +182,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             .awake => if (agents.awake_state == .holding) "cup.and.heat.waves" else "cup.and.saucer",
             .waiting => "",
             .bell => "bell",
+            .artifacts => "square.grid.2x2",
         };
         // The cup is faint while off, secondary while it holds, the text colour on hover (StayAwakeButton.swift:27).
         const tint = if (holding) pal.accent else if (btn == .awake and !hot) pal.tertiary else if (hot or open) pal.text else pal.secondary;
@@ -221,6 +222,8 @@ fn mouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
             .awake => agents.cycleAwake(),
             .waiting => commands.jumpToWaiting(w),
             .bell => notifications.toggle(w),
+            // The same action as View > Artifacts and ⇧⌘A.
+            .artifacts => @import("artifactui.zig").show(w, null),
         }
         return;
     }
@@ -340,5 +343,6 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
         .awake => agents.awakeLine(&awake_tip),
         .waiting => "Jump to the agent that has waited longest (⇧⌘U)",
         .bell => "Notifications",
+        .artifacts => "Artifacts (⇧⌘A)",
     };
 }

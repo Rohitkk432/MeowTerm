@@ -508,6 +508,146 @@ pub fn filter(gpa: std.mem.Allocator, store: *const Store, sums: []const Summary
 }
 
 /// The count on the Archived toggle: archived sessions that match every filter but the view.
+// Project-folder groups
+
+/// The key of the Ungrouped section in the saved collapse list. No folder path is spelled like this.
+pub const ungrouped_key = "?";
+
+/// One section of the list: the sessions of one project folder, or the Ungrouped ones.
+pub const Group = struct {
+    /// The folder path, empty for Ungrouped.
+    folder: []const u8,
+    /// All the sessions the filters let through, whether the section is folded or not.
+    count: usize,
+    /// The newest `updated` among them.
+    latest: i64,
+    folded: bool,
+    /// Where this section's shown sessions start in `Grouped.order` (none when folded).
+    start: usize,
+
+    pub fn key(self: Group) []const u8 {
+        return if (self.folder.len == 0) ungrouped_key else self.folder;
+    }
+};
+
+/// One display line: a section header, or one session (an index into `Grouped.order`).
+pub const Line = struct { group: usize, item: ?usize = null };
+
+pub const Grouped = struct {
+    /// Session indices into `sums`, section by section. Folded sections contribute none.
+    order: []usize,
+    groups: []Group,
+    lines: []Line,
+
+    pub fn deinit(self: *Grouped, gpa: std.mem.Allocator) void {
+        gpa.free(self.order);
+        gpa.free(self.groups);
+        gpa.free(self.lines);
+        self.* = .{ .order = &.{}, .groups = &.{}, .lines = &.{} };
+    }
+};
+
+/// Splits the filtered sessions `visible` (already in the user's sort order) by project folder. A session whose folder is
+/// empty or for which `exists` says no goes to Ungrouped. Sections are ordered by their newest session, newest first,
+/// with Ungrouped last; the sessions inside one keep their incoming order. `fold` says which sections are folded.
+pub fn groupSessions(
+    gpa: std.mem.Allocator,
+    sums: []const Summary,
+    visible: []const usize,
+    ctx: anytype,
+    comptime exists: fn (@TypeOf(ctx), []const u8) bool,
+    comptime fold: fn (@TypeOf(ctx), []const u8) bool,
+) !Grouped {
+    var groups: std.ArrayList(Group) = .empty;
+    defer groups.deinit(gpa);
+    // The section of each visible row, found once per row.
+    const which = try gpa.alloc(usize, visible.len);
+    defer gpa.free(which);
+    var known: std.StringHashMapUnmanaged(bool) = .empty;
+    defer known.deinit(gpa);
+    for (visible, 0..) |si, i| {
+        const f = sums[si].folder;
+        var folder: []const u8 = "";
+        if (f.len > 0) {
+            const gop = try known.getOrPut(gpa, f);
+            if (!gop.found_existing) gop.value_ptr.* = exists(ctx, f);
+            if (gop.value_ptr.*) folder = f;
+        }
+        var at: ?usize = null;
+        for (groups.items, 0..) |g, gi| if (std.mem.eql(u8, g.folder, folder)) {
+            at = gi;
+            break;
+        };
+        if (at == null) {
+            try groups.append(gpa, .{ .folder = folder, .count = 0, .latest = 0, .folded = false, .start = 0 });
+            at = groups.items.len - 1;
+        }
+        const g = &groups.items[at.?];
+        g.count += 1;
+        g.latest = @max(g.latest, sums[si].updated);
+        which[i] = at.?;
+    }
+    // Order the sections; remember where each one was so the rows can be moved after it.
+    const rank = try gpa.alloc(usize, groups.items.len);
+    defer gpa.free(rank);
+    const sorted = try gpa.alloc(Group, groups.items.len);
+    errdefer gpa.free(sorted);
+    const idx = try gpa.alloc(usize, groups.items.len);
+    defer gpa.free(idx);
+    for (idx, 0..) |*x, i| x.* = i;
+    const Ctx = struct {
+        gs: []const Group,
+        fn lt(c: @This(), a: usize, b: usize) bool {
+            const x = c.gs[a];
+            const y = c.gs[b];
+            if ((x.folder.len == 0) != (y.folder.len == 0)) return y.folder.len == 0;
+            if (x.latest != y.latest) return x.latest > y.latest;
+            return std.mem.lessThan(u8, x.folder, y.folder);
+        }
+    };
+    std.mem.sort(usize, idx, Ctx{ .gs = groups.items }, Ctx.lt);
+    for (idx, 0..) |old, new| {
+        rank[old] = new;
+        sorted[new] = groups.items[old];
+        sorted[new].folded = fold(ctx, sorted[new].key());
+    }
+    var order: std.ArrayList(usize) = .empty;
+    errdefer order.deinit(gpa);
+    var lines: std.ArrayList(Line) = .empty;
+    errdefer lines.deinit(gpa);
+    for (sorted, 0..) |*g, gi| {
+        try lines.append(gpa, .{ .group = gi });
+        g.start = order.items.len;
+        if (g.folded) continue;
+        for (visible, 0..) |si, i| {
+            if (rank[which[i]] != gi) continue;
+            try lines.append(gpa, .{ .group = gi, .item = order.items.len });
+            try order.append(gpa, si);
+        }
+    }
+    return .{ .order = try order.toOwnedSlice(gpa), .groups = sorted, .lines = try lines.toOwnedSlice(gpa) };
+}
+
+/// The display line that shows session `item` (an index into `order`).
+pub fn lineOfItem(lines: []const Line, item: usize) ?usize {
+    for (lines, 0..) |l, i| if (l.item != null and l.item.? == item) return i;
+    return null;
+}
+
+/// The saved list of folded sections: one key per line.
+pub fn parseFolded(gpa: std.mem.Allocator, bytes: []const u8, out: *std.ArrayList([]u8)) void {
+    var it = std.mem.splitScalar(u8, bytes, '\n');
+    while (it.next()) |line| {
+        const t = std.mem.trim(u8, line, " \t\r");
+        if (t.len == 0 or out.items.len >= 500) continue;
+        const d = gpa.dupe(u8, t) catch return;
+        out.append(gpa, d) catch {
+            gpa.free(d);
+            return;
+        };
+    }
+}
+
 pub fn archivedCount(store: *const Store, sums: []const Summary, q: Query) usize {
     var n: usize = 0;
     for (sums) |s| {
@@ -1116,4 +1256,76 @@ test "meta line: folder, branch and count, whatever is known" {
     try std.testing.expectEqualStrings("", metaLine(&b, "", "", null, true));
     var tiny: [4]u8 = undefined;
     try std.testing.expectEqual(@as(usize, 4), metaLine(&tiny, "/w/projects", "", null, true).len);
+}
+
+const TestFs = struct {
+    gone: []const u8 = "/gone",
+    folded: []const u8 = "",
+    fn exists(self: TestFs, f: []const u8) bool {
+        return !std.mem.eql(u8, f, self.gone);
+    }
+    fn fold(self: TestFs, k: []const u8) bool {
+        return self.folded.len > 0 and std.mem.eql(u8, k, self.folded);
+    }
+};
+
+test "groups: by folder, newest section first, Ungrouped last, missing folders ungrouped" {
+    const gpa = std.testing.allocator;
+    var sums = [_]Summary{
+        .{ .provider = .claude, .id = "a", .title = "a", .updated = 10, .folder = "/w/alpha" },
+        .{ .provider = .claude, .id = "b", .title = "b", .updated = 50, .folder = "/w/beta" },
+        .{ .provider = .kiro, .id = "c", .title = "c", .updated = 30, .folder = "/w/alpha" },
+        .{ .provider = .kiro, .id = "d", .title = "d", .updated = 99, .folder = "" },
+        .{ .provider = .kiro, .id = "e", .title = "e", .updated = 70, .folder = "/gone" },
+    };
+    const vis = [_]usize{ 3, 4, 1, 2, 0 };
+    var g = try groupSessions(gpa, &sums, &vis, TestFs{}, TestFs.exists, TestFs.fold);
+    defer g.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 3), g.groups.len);
+    try std.testing.expectEqualStrings("/w/beta", g.groups[0].folder);
+    try std.testing.expectEqualStrings("/w/alpha", g.groups[1].folder);
+    try std.testing.expectEqual(@as(i64, 30), g.groups[1].latest);
+    try std.testing.expectEqual(@as(usize, 2), g.groups[1].count);
+    try std.testing.expectEqualStrings("", g.groups[2].folder);
+    try std.testing.expectEqual(@as(usize, 2), g.groups[2].count);
+    try std.testing.expectEqualStrings(ungrouped_key, g.groups[2].key());
+    // Rows keep the incoming order inside a section: 2 before 0 here, 3 before 4 in Ungrouped.
+    try std.testing.expectEqualSlices(usize, &.{ 1, 2, 0, 3, 4 }, g.order);
+    try std.testing.expectEqual(@as(usize, 3 + 5), g.lines.len);
+    try std.testing.expect(g.lines[0].item == null and g.lines[1].item.? == 0);
+    try std.testing.expectEqual(@as(?usize, 4), lineOfItem(g.lines, 2));
+}
+
+test "groups: a folded section keeps its count but shows no rows" {
+    const gpa = std.testing.allocator;
+    var sums = [_]Summary{
+        .{ .provider = .claude, .id = "a", .title = "a", .updated = 10, .folder = "/w/alpha" },
+        .{ .provider = .claude, .id = "b", .title = "b", .updated = 50, .folder = "/w/beta" },
+    };
+    const vis = [_]usize{ 1, 0 };
+    var g = try groupSessions(gpa, &sums, &vis, TestFs{ .folded = "/w/beta" }, TestFs.exists, TestFs.fold);
+    defer g.deinit(gpa);
+    try std.testing.expect(g.groups[0].folded and g.groups[0].count == 1);
+    try std.testing.expectEqualSlices(usize, &.{0}, g.order);
+    try std.testing.expectEqual(@as(usize, 3), g.lines.len);
+    try std.testing.expect(lineOfItem(g.lines, 0).? == 2);
+}
+
+test "groups: nothing visible gives nothing" {
+    const gpa = std.testing.allocator;
+    var g = try groupSessions(gpa, &.{}, &.{}, TestFs{}, TestFs.exists, TestFs.fold);
+    defer g.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 0), g.lines.len);
+}
+
+test "folded list parses one key per line" {
+    const gpa = std.testing.allocator;
+    var out: std.ArrayList([]u8) = .empty;
+    defer {
+        for (out.items) |x| gpa.free(x);
+        out.deinit(gpa);
+    }
+    parseFolded(gpa, "/w/a\n\n ? \r\n/w/b", &out);
+    try std.testing.expectEqual(@as(usize, 3), out.items.len);
+    try std.testing.expectEqualStrings("?", out.items[1]);
 }

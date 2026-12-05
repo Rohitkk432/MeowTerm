@@ -276,3 +276,147 @@ pub fn buildQuickLook(path: []const u8) ?objc.Object {
     view.msgSend(void, "setAutoresizingMask:", .{@as(u64, 2 | 16)});
     return view;
 }
+
+// Artifact pages (the Artifacts tab). The pages come from outside MeowTerm (Claude Code writes them), so this view is
+// stricter than `buildHtml`: a content rule list blocks every http, https, ws, wss and ftp load (compiled once; WebKit
+// enforces it outside the page), a navigation delegate cancels link clicks, the store is private, JavaScript is off
+// unless the caller says so, and a page loaded from a file can read only the folder it is given.
+
+const BlockDesc = extern struct { reserved: c_ulong = 0, size: c_ulong };
+extern var _NSConcreteGlobalBlock: anyopaque;
+const BLOCK_IS_GLOBAL: c_int = 1 << 28;
+
+const RuleFn = fn (*anyopaque, u.Id, u.Id) callconv(.c) void;
+const RuleBlock = extern struct { isa: *const anyopaque, flags: c_int, reserved: c_int = 0, invoke: *const RuleFn, desc: *const BlockDesc };
+const rule_desc: BlockDesc = .{ .size = @sizeOf(RuleBlock) };
+var rule_block: RuleBlock = undefined;
+var rules: ?objc.Object = null;
+const RulesState = enum { idle, compiling, ready, failed };
+var rules_state: RulesState = .idle;
+/// Called on the main thread when the rule list is ready (or failed).
+pub var on_rules: ?*const fn () void = null;
+
+// WebKit's content-rule regex has no alternation: a `|` fails the compile with "Disjunctions are not supported yet", which
+// left the list in the failed state. One rule per scheme instead.
+const rule_json = "[" ++
+    "{\"trigger\":{\"url-filter\":\"^https?://\"},\"action\":{\"type\":\"block\"}}," ++
+    "{\"trigger\":{\"url-filter\":\"^wss?://\"},\"action\":{\"type\":\"block\"}}," ++
+    "{\"trigger\":{\"url-filter\":\"^ftp://\"},\"action\":{\"type\":\"block\"}}" ++
+    "]";
+const rule_id = "mt-artifacts-v2";
+
+test "network block rules use no regex alternation" {
+    try std.testing.expect(std.mem.indexOfScalar(u8, rule_json, '|') == null);
+    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, rule_json, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 3), parsed.value.array.items.len);
+}
+
+fn rulesDone(_: *anyopaque, list: u.Id, _: u.Id) callconv(.c) void {
+    if (list != null) {
+        const o = u.obj(list);
+        _ = o.msgSend(u.Id, "retain", .{});
+        rules = o;
+        rules_state = .ready;
+    } else {
+        rules_state = .failed;
+        u.log("artifacts: content rule list failed to compile", .{});
+    }
+    if (on_rules) |f| f();
+}
+
+/// Starts compiling the network block list once.
+pub fn ensureRules() void {
+    if (rules_state != .idle) return;
+    const store_cls = objc.getClass("WKContentRuleListStore") orelse {
+        rules_state = .failed;
+        return;
+    };
+    rules_state = .compiling;
+    rule_block = .{ .isa = &_NSConcreteGlobalBlock, .flags = BLOCK_IS_GLOBAL, .invoke = &rulesDone, .desc = &rule_desc };
+    const store = store_cls.msgSend(objc.Object, "defaultStore", .{});
+    store.msgSend(void, "compileContentRuleListForIdentifier:encodedContentRuleList:completionHandler:", .{ u.str(rule_id).value, u.str(rule_json).value, &rule_block });
+}
+
+/// Artifact pages load only once the network block is in place.
+pub fn rulesReady() bool {
+    return rules_state == .ready;
+}
+
+pub fn rulesFailed() bool {
+    return rules_state == .failed;
+}
+
+const PolicyFn = fn (*anyopaque, i64) callconv(.c) void;
+const PolicyBlock = extern struct { isa: *const anyopaque, flags: c_int, reserved: c_int, invoke: *const PolicyFn };
+var nav_delegate: ?objc.Object = null;
+
+/// The first load is allowed. A click on a link is cancelled, except a `#` jump inside the page.
+fn decidePolicy(_: u.Id, _: u.Sel, _: u.Id, action: u.Id, handler: *PolicyBlock) callconv(.c) void {
+    const a = u.obj(action);
+    const kind = a.getProperty(i64, "navigationType");
+    var allow = kind == -1;
+    if (!allow and kind == 0) {
+        const url = a.getProperty(objc.Object, "request").getProperty(objc.Object, "URL");
+        if (url.value != null) {
+            const str = url.getProperty(objc.Object, "absoluteString");
+            if (str.value != null) {
+                const s = u.utf8(str);
+                allow = std.mem.indexOfScalar(u8, s, '#') != null and (std.mem.startsWith(u8, s, "about:blank#") or std.mem.startsWith(u8, s, "file://"));
+            }
+        }
+    }
+    handler.invoke(handler, if (allow) 1 else 0);
+}
+
+fn navDelegate() objc.Object {
+    if (nav_delegate) |d| return d;
+    const cls_ = u.defineClass("NSObject", "MTArtifactNav", null, .{
+        .{ "webView:decidePolicyForNavigationAction:decisionHandler:", decidePolicy },
+    }, "WKNavigationDelegate");
+    nav_delegate = cls_.msgSend(objc.Object, "new", .{});
+    return nav_delegate.?;
+}
+
+fn newHardened(script: ?[]const u8, scripts: bool) ?objc.Object {
+    if (objc.getClass("WKWebView") == null or !rulesReady()) return null;
+    const cfg = objc.getClass("WKWebViewConfiguration").?.msgSend(objc.Object, "new", .{});
+    cfg.msgSend(void, "setWebsiteDataStore:", .{objc.getClass("WKWebsiteDataStore").?.msgSend(objc.Object, "nonPersistentDataStore", .{}).value});
+    const ucc = cfg.getProperty(objc.Object, "userContentController");
+    ucc.msgSend(void, "addContentRuleList:", .{rules.?.value});
+    if (script) |src| {
+        const us = objc.getClass("WKUserScript").?.msgSend(objc.Object, "alloc", .{})
+            .msgSend(objc.Object, "initWithSource:injectionTime:forMainFrameOnly:", .{ u.strn(src).value, @as(i64, 0), true });
+        ucc.msgSend(void, "addUserScript:", .{us.value});
+    }
+    cfg.getProperty(objc.Object, "defaultWebpagePreferences").msgSend(void, "setAllowsContentJavaScript:", .{scripts});
+    const wv = objc.getClass("WKWebView").?.msgSend(objc.Object, "alloc", .{})
+        .msgSend(objc.Object, "initWithFrame:configuration:", .{ u.Rect{ .x = 0, .y = 0, .w = 100, .h = 100 }, cfg.value });
+    wv.msgSend(void, "setNavigationDelegate:", .{navDelegate().value});
+    wv.msgSend(void, "setValue:forKey:", .{ u.cls("NSNumber").msgSend(u.Id, "numberWithBool:", .{false}), u.str("drawsBackground").value });
+    wv.msgSend(void, "setAutoresizingMask:", .{@as(u64, 2 | 16)});
+    return wv;
+}
+
+/// A page from MeowTerm's own HTML string (a Claude file with the theme added, Markdown, a diff, an image): no base URL, so it
+/// reads no file at all. `scripts` is the per-content choice.
+pub fn buildArtifactHtml(html: []const u8, scripts: bool) ?objc.Object {
+    const wv = newHardened(null, scripts) orelse return null;
+    _ = wv.msgSend(u.Id, "loadHTMLString:baseURL:", .{ u.strn(html).value, @as(?*anyopaque, null) });
+    return wv;
+}
+
+/// A page of a trusted source (Kiro) loaded from its file: scripts run, the network is still blocked, and the page can read
+/// only `root`, its own artifact folder. `theme_css` (a `:root{--bg:...}` rule) is added at document start.
+pub fn buildArtifactFile(path: []const u8, root: []const u8, theme_css: []const u8) ?objc.Object {
+    var js: std.ArrayList(u8) = .empty;
+    defer js.deinit(gpa);
+    js.appendSlice(gpa, "(() => { const s = document.createElement('style'); s.textContent = ") catch return null;
+    jsString(gpa, &js, theme_css) catch return null;
+    js.appendSlice(gpa, "; (document.head || document.documentElement).appendChild(s); })();") catch return null;
+    const wv = newHardened(js.items, true) orelse return null;
+    const file_url = u.cls("NSURL").msgSend(objc.Object, "fileURLWithPath:", .{u.strn(path).value});
+    const dir_url = u.cls("NSURL").msgSend(objc.Object, "fileURLWithPath:isDirectory:", .{ u.strn(root).value, true });
+    _ = wv.msgSend(u.Id, "loadFileURL:allowingReadAccessToURL:", .{ file_url.value, dir_url.value });
+    return wv;
+}

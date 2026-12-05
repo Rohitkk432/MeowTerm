@@ -9,6 +9,8 @@ const control = @import("../agent/control.zig");
 pub const TabTitle = enum { terminal, cwd, command };
 pub const NewTabPosition = enum { end, after_current };
 pub const NewTabCwd = enum { inherit, home };
+/// Where an artifact opens: a new tab next to the current one, a new window, or in the current Artifacts tab.
+pub const ArtifactOpen = enum { new_tab, new_window, current_tab };
 pub const CloseConfirm = enum { ghostty, always, never };
 pub const SidebarTheme = enum { terminal, system };
 pub const WindowBinding = enum { folder, plain };
@@ -74,10 +76,18 @@ pub const Config = struct {
     update_prereleases: bool = false,
     /// Cmd+Q asks first (model/quitconfirm.zig).
     quit_confirm: bool = true,
+    /// The Memory guard (app/resources.zig): at warning or critical memory pressure, or with less available RAM than
+    /// `memory_floor_mb`, background indexing, thumbnails and web fetches wait and a new agent asks first.
+    memory_guard: bool = true,
+    /// Available RAM, in megabytes, under which the guard acts. 0: only macOS's pressure state counts.
+    memory_floor_mb: u32 = 1024,
+    /// The most agents MeowTerm launches at once. 0: no limit.
+    max_agents: u32 = 4,
     /// The icons-only sidebar.
     sidebar_collapsed: bool = false,
     new_tab_position: NewTabPosition = .after_current,
     new_tab_cwd: NewTabCwd = .inherit,
+    artifact_open: ArtifactOpen = .new_tab,
     close_confirm: CloseConfirm = .ghostty,
     /// A name from /System/Library/Sounds, or null for `none`. The reference design keeps one pair per event:
     /// "A command finishes" and "A terminal sends a notification" (the bell included).
@@ -220,6 +230,8 @@ fn applyKey(cfg: *Config, a: std.mem.Allocator, binds: *std.ArrayList(keys.Bind)
         cfg.tab_numbering = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "new-tab-position")) {
         cfg.new_tab_position = if (eql(u8, value, "end")) .end else if (eql(u8, value, "after-current")) .after_current else return "expected end or after-current";
+    } else if (eql(u8, key, "artifact-open")) {
+        cfg.artifact_open = if (eql(u8, value, "new-tab")) .new_tab else if (eql(u8, value, "new-window")) .new_window else if (eql(u8, value, "current-tab")) .current_tab else return "expected new-tab, new-window or current-tab";
     } else if (eql(u8, key, "new-tab-cwd")) {
         cfg.new_tab_cwd = std.meta.stringToEnum(NewTabCwd, value) orelse return "expected inherit or home";
     } else if (eql(u8, key, "close-confirm")) {
@@ -337,6 +349,18 @@ fn applyAgentKey(cfg: *Config, a: std.mem.Allocator, key: []const u8, value: []c
         cfg.tab_git_pr = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "quit-confirm")) {
         cfg.quit_confirm = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "memory-guard")) {
+        cfg.memory_guard = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "memory-floor-mb")) {
+        cfg.memory_floor_mb = for ([_]u32{ 0, 512, 1024, 2048, 4096 }) |m| {
+            if (std.fmt.parseInt(u32, value, 10) catch 99999 == m) break m;
+        } else return "expected 0, 512, 1024, 2048 or 4096 (megabytes)";
+    } else if (eql(u8, key, "max-agents")) {
+        cfg.max_agents = if (eql(u8, value, "unlimited")) 0 else blk: {
+            const n = std.fmt.parseInt(u32, value, 10) catch return "expected 1 to 8 or unlimited";
+            if (n < 1 or n > 8) return "expected 1 to 8 or unlimited";
+            break :blk n;
+        };
     } else if (eql(u8, key, "update-mode")) {
         cfg.update_mode = for ([_][]const u8{ "automatic", "manual", "off" }) |m| {
             if (eql(u8, value, m)) break m;
@@ -529,6 +553,44 @@ test "setKey replaces, appends and removes" {
     const d = try setKey(gpa, "theme = A\ntheme = B\nx = 1\n", "theme", null);
     defer gpa.free(d);
     try std.testing.expectEqualStrings("x = 1\n", d);
+}
+
+test "memory guard keys: defaults, values and refusals" {
+    const gpa = std.testing.allocator;
+    var d = try parse(gpa, "");
+    defer d.deinit();
+    try std.testing.expect(d.memory_guard);
+    try std.testing.expectEqual(@as(u32, 1024), d.memory_floor_mb);
+    try std.testing.expectEqual(@as(u32, 4), d.max_agents);
+    var c = try parse(gpa, "memory-guard = false\nmemory-floor-mb = 0\nmax-agents = unlimited\n");
+    defer c.deinit();
+    try std.testing.expect(!c.memory_guard);
+    try std.testing.expectEqual(@as(u32, 0), c.memory_floor_mb);
+    try std.testing.expectEqual(@as(u32, 0), c.max_agents);
+    var e = try parse(gpa, "max-agents = 8\n");
+    defer e.deinit();
+    try std.testing.expectEqual(@as(u32, 8), e.max_agents);
+    var bad = try parse(gpa, "max-agents = 9\nmemory-floor-mb = 7\n");
+    defer bad.deinit();
+    try std.testing.expectEqual(@as(u32, 4), bad.max_agents);
+    try std.testing.expectEqual(@as(u32, 1024), bad.memory_floor_mb);
+}
+
+test "artifact-open: default new tab, three values, others refused" {
+    const gpa = std.testing.allocator;
+    var d = try parse(gpa, "");
+    defer d.deinit();
+    try std.testing.expectEqual(ArtifactOpen.new_tab, d.artifact_open);
+    var w = try parse(gpa, "artifact-open = new-window\n");
+    defer w.deinit();
+    try std.testing.expectEqual(ArtifactOpen.new_window, w.artifact_open);
+    var c = try parse(gpa, "artifact-open = current-tab\n");
+    defer c.deinit();
+    try std.testing.expectEqual(ArtifactOpen.current_tab, c.artifact_open);
+    var bad = try parse(gpa, "artifact-open = popup\n");
+    defer bad.deinit();
+    try std.testing.expectEqual(ArtifactOpen.new_tab, bad.artifact_open);
+    try std.testing.expect(bad.diags.len > 0);
 }
 
 test "agent and history keys: defaults, values, and refusal of words that would break a shell line" {

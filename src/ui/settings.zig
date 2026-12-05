@@ -28,6 +28,7 @@ const setctl = @import("setctl.zig");
 const snippets = @import("../model/snippets.zig");
 const Page = model.Page;
 const updater = @import("../app/updater.zig");
+const resources = @import("../app/resources.zig");
 const L = look.settings;
 const gpa = std.heap.c_allocator;
 
@@ -758,6 +759,77 @@ fn buildShortcuts(doc: objc.Object, width: f64) f64 {
     return y + L.note_row_h + L.detail_gap;
 }
 
+// Resources: live memory figures, refreshed every two seconds while the page is in front.
+
+const res_rows = [_][]const u8{ "Physical RAM", "RAM in use", "RAM available", "Swap used", "MeowTerm memory", "Memory pressure" };
+var res_vals: [res_rows.len]?objc.Object = @splat(null);
+var res_armed = false;
+
+fn setRes(i: usize, text: []const u8) void {
+    const v = res_vals[i] orelse return;
+    v.msgSend(void, "setStringValue:", .{u.strn(text).value});
+}
+
+fn refreshResources() void {
+    const snap = resources.read();
+    var b: [6][32]u8 = undefined;
+    setRes(0, resources.bytesText(&b[0], snap.total));
+    setRes(1, resources.bytesText(&b[1], snap.used()));
+    setRes(2, resources.bytesText(&b[2], snap.available));
+    var sw: [72]u8 = undefined;
+    const swap = if (snap.swap_used != null and snap.swap_total != null)
+        std.fmt.bufPrint(&sw, "{s} of {s}", .{ resources.bytesText(&b[3], snap.swap_used), resources.bytesText(&b[4], snap.swap_total) }) catch "-"
+    else
+        "-";
+    setRes(3, swap);
+    setRes(4, resources.bytesText(&b[5], snap.app));
+    setRes(5, if (snap.pressure) |p| p.label() else "-");
+}
+
+fn resTick(_: ?*anyopaque) callconv(.c) void {
+    res_armed = false;
+    const w = win orelse return;
+    if (current != .resources or !w.getProperty(bool, "isVisible") or res_vals[0] == null) return;
+    refreshResources();
+    armRes();
+}
+
+fn armRes() void {
+    if (res_armed) return;
+    res_armed = true;
+    u.onMainAfter(2000, null, resTick);
+}
+
+fn buildResources(doc: objc.Object, width: f64) f64 {
+    const pal = wnd.palette;
+    var y = header(doc, .resources, width);
+    const row_h: f64 = 34;
+    const total = row_h * @as(f64, @floatFromInt(res_rows.len));
+    const cd = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = total });
+    for (res_rows, 0..) |name, i| {
+        const ry = row_h * @as(f64, @floatFromInt(i));
+        _ = label(cd, name, L.row_pad_x, ry + 9, width / 2, look.font.body, look.weight.regular, pal.text);
+        const v = label(cd, "-", width / 2, ry + 9, width / 2 - L.row_pad_x, look.font.body, look.weight.regular, pal.secondary);
+        v.msgSend(void, "setAlignment:", .{@as(i64, 1)}); // right
+        res_vals[i] = v;
+        if (i + 1 < res_rows.len) hairline(cd, L.row_pad_x, ry + row_h - look.stroke.hairline, width - L.row_pad_x);
+    }
+    y += total + L.detail_gap;
+    refreshResources();
+    var buf: [40]model.Item = undefined;
+    y = cardsOf(doc, y, width, model.itemsOf(.resources, &buf));
+    _ = label(doc, "What the guard controls", L.detail_pad + 2, y, width, look.font.body, look.weight.semibold, pal.text);
+    y += L.card_title_h + 2;
+    y = textCard(doc, y, width, &.{
+        .{ "Paused while memory is short", "The Artifacts background scan, thumbnail making, web artifact fetches and the message counts in History. A search you type and a Rescan you ask for still run." },
+        .{ "Asks first", "A new Claude or Kiro chat started by MeowTerm asks \"Start anyway?\". Your answer applies to that one chat." },
+        .{ "Limited", "Chats MeowTerm starts: the agent buttons, History, the palette and workspace presets stop at Max concurrent agents." },
+        .{ "Never touched", "Running agents, shells and other apps are never killed, suspended or capped. A command you type yourself is not counted. There is no hard RAM cap." },
+    });
+    armRes();
+    return y;
+}
+
 /// The Updates page: the settings, then the running version, the last check and what the updater is doing.
 fn buildUpdates(doc: objc.Object, width: f64) f64 {
     var y = buildItemsPage(.updates, doc, width);
@@ -814,6 +886,7 @@ fn buildPage(p: Page) objc.Object {
         .shortcuts => buildShortcuts(doc, width),
         .about => buildAbout(doc, width),
         .updates => buildUpdates(doc, width),
+        .resources => buildResources(doc, width),
         else => buildItemsPage(p, doc, width),
     };
     fillScroll(sv, doc, end);
@@ -922,6 +995,7 @@ fn clearRefs() void {
     folder_field = null;
     zoom_label = null;
     sample_fields = @splat(null);
+    res_vals = @splat(null);
 }
 
 /// Shows `p`. Pages are built when first shown and rebuilt when the palette changes.
@@ -941,6 +1015,10 @@ fn select(p: Page) void {
             page_views[idx] = v;
         }
     } else if (p == .appearance) themes.shown_again();
+    if (p == .resources) {
+        if (res_vals[0] != null) refreshResources();
+        armRes();
+    }
     list_view.msgSend(void, "setNeedsDisplay:", .{true});
     updateBar();
 }

@@ -18,6 +18,7 @@ const manager = @import("../agent/manager.zig");
 const control = @import("../agent/control.zig");
 const chatsearch = @import("../agent/chatsearch.zig");
 const fsutil = @import("../agent/fsutil.zig");
+const paths = @import("../app/paths.zig");
 const geometry = @import("geometry.zig");
 const runtime = @import("../ghostty/runtime.zig");
 const theme = @import("theme.zig");
@@ -50,7 +51,14 @@ const Ui = struct {
     scope_all: bool = false,
     /// Set once the panel has switched itself to all folders because this folder had no chats.
     widened: bool = false,
+    /// The sessions of the open sections, section by section (a slice of `grouped.order`).
     visible: []usize = &.{},
+    grouped: history.Grouped = .{ .order = &.{}, .groups = &.{}, .lines = &.{} },
+    /// How many sessions the filters let through, folded sections included.
+    total: usize = 0,
+    searching: bool = false,
+    /// The section header under the pointer.
+    hover_group: ?usize = null,
     sel: history.Selection,
     lit: ?usize = null,
     hover: ?usize = null,
@@ -187,6 +195,7 @@ fn open(w: *Win, modal: bool) void {
     }
     s.content = view_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = r.w, .h = r.h }});
     s.content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(s))));
+    overlay.registerTooltip(s.content, groupTip);
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), s.content.value, @as(?*anyopaque, null) });
     s.content.msgSend(void, "addTrackingArea:", .{area.value});
@@ -212,7 +221,7 @@ fn placeRect(w: *Win, s: *Ui, hb: ov.Rect) ov.Rect {
     const pw = ov.historyPanelWidth(hb.w);
     const top = geometry.titleRowH() + 4;
     const maxh = hb.h - top - hl.panel_bottom_margin;
-    const h = hl.panelHeight(s.visible.len, maxh);
+    const h = hl.panelHeight(s.grouped.lines.len, maxh);
     return .{ .x = hb.w - pw - 10, .y = top, .w = pw, .h = h };
 }
 
@@ -230,7 +239,7 @@ fn freeUi(s: *Ui) void {
     s.search.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
     if (s.rename) |r| r.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
     s.content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
-    gpa.free(s.visible);
+    s.grouped.deinit(gpa);
     s.sel.deinit();
     gpa.destroy(s);
 }
@@ -244,7 +253,7 @@ fn uiOf(self: u.Id) ?*Ui {
 /// A folder with no chats of its own would look like lost history: show every folder once instead.
 fn widenIfEmpty(s: *Ui) void {
     if (s.scope_all or s.widened or s.view != .live or s.qlen != 0) return;
-    if (s.visible.len != 0 or manager.sessions().len == 0) return;
+    if (s.grouped.lines.len != 0 or manager.sessions().len == 0) return;
     s.widened = true;
     s.scope_all = true;
     recompute(s);
@@ -322,17 +331,88 @@ fn syncSearch(s: *Ui, w: *Win) void {
     chatsearch.request(needle, targets[0..n]);
 }
 
+// Folded sections: one key per line in history-folded.txt, shared by the panel and the modal.
+
+var folded: std.ArrayList([]u8) = .empty;
+var folded_loaded = false;
+
+fn foldedPath(buf: []u8) ?[:0]const u8 {
+    var sb: [600]u8 = undefined;
+    const d = paths.supportDir(&sb) orelse return null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/history-folded.txt", .{d}, 0) catch null;
+}
+
+fn loadFolded() void {
+    if (folded_loaded) return;
+    folded_loaded = true;
+    var pb: [700]u8 = undefined;
+    const p = foldedPath(&pb) orelse return;
+    const bytes = fsutil.readFile(gpa, p, 256 * 1024) orelse return;
+    defer gpa.free(bytes);
+    history.parseFolded(gpa, bytes, &folded);
+}
+
+fn saveFolded() void {
+    var pb: [700]u8 = undefined;
+    const p = foldedPath(&pb) orelse return;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    for (folded.items) |k| {
+        out.appendSlice(gpa, k) catch return;
+        out.append(gpa, '\n') catch return;
+    }
+    paths.makeParents(p);
+    if (!fsutil.writeAtomic(p, out.items)) u.log("history: could not save history-folded.txt", .{});
+}
+
+fn foldIndex(key: []const u8) ?usize {
+    for (folded.items, 0..) |k, i| if (std.mem.eql(u8, k, key)) return i;
+    return null;
+}
+
+fn isFolded(searching: bool, key: []const u8) bool {
+    return !searching and foldIndex(key) != null;
+}
+
+fn folderExists(_: bool, folder: []const u8) bool {
+    var b: [1024]u8 = undefined;
+    const p = std.fmt.bufPrintSentinel(&b, "{s}", .{folder}, 0) catch return false;
+    return fsutil.exists(p);
+}
+
+fn toggleGroup(s: *Ui, gi: usize) void {
+    if (gi >= s.grouped.groups.len) return;
+    const key = s.grouped.groups[gi].key();
+    if (foldIndex(key)) |i| {
+        gpa.free(folded.orderedRemove(i));
+    } else {
+        const d = gpa.dupe(u8, key) catch return;
+        folded.append(gpa, d) catch return gpa.free(d);
+    }
+    saveFolded();
+    s.lit = null;
+    refresh(s);
+}
+
 fn recompute(s: *Ui) void {
+    loadFolded();
     const w = window.byUid(s.uid) orelse return;
     const sums = manager.sessions();
     const next = history.filter(gpa, manager.storePtr(), sums, query(s, w)) catch return;
-    gpa.free(s.visible);
-    s.visible = next;
-    s.sel.prune(sums, s.visible);
+    defer gpa.free(next);
+    // While a search runs every section is open, so a match is never hidden in a folded one.
+    s.searching = std.mem.trim(u8, s.query[0..s.qlen], " \t").len > 0;
+    const grouped = history.groupSessions(gpa, sums, next, s.searching, folderExists, isFolded) catch return;
+    s.grouped.deinit(gpa);
+    s.grouped = grouped;
+    s.visible = grouped.order;
+    s.total = next.len;
+    s.hover_group = null;
+    s.sel.prune(sums, next);
     if (s.lit) |l| if (l >= s.visible.len) {
         s.lit = null;
     };
-    s.scroll = std.math.clamp(s.scroll, 0, hl.maxScroll(s.visible.len, listGeom(s), hl.rowH(s.modal)));
+    s.scroll = std.math.clamp(s.scroll, 0, hl.maxScroll(s.grouped.lines.len, listGeom(s), hl.rowH(s.modal)));
     syncSearch(s, w);
 }
 
@@ -460,11 +540,17 @@ fn axChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
     const g = listGeom(s);
     const sums = manager.sessions();
     const store = manager.storePtr();
-    for (s.visible, 0..) |idx, i| {
+    var gl: [40][160]u8 = undefined;
+    for (s.grouped.lines, 0..) |ln, i| {
         if (k >= specs.len) break;
         const y = hl.rowTop(i, g, s.scroll, hl.rowH(s.modal));
         if (y + hl.rowFillH() < g.top or y > g.top + g.h) continue;
-        specs[k] = .{ .role = a11y.roles.text, .label = history.displayTitle(store, sums[idx]), .rect = rowFill(listW(s), y) };
+        const label: []const u8 = if (ln.item) |it| history.displayTitle(store, sums[s.visible[it]]) else blk: {
+            const gr = s.grouped.groups[ln.group];
+            const slot = &gl[k - n];
+            break :blk std.fmt.bufPrint(slot, "{s}, {d} chats, {s}", .{ groupName(gr), gr.count, if (gr.folded) "folded" else "open" }) catch groupName(gr);
+        };
+        specs[k] = .{ .role = a11y.roles.text, .label = label, .rect = rowFill(listW(s), y) };
         k += 1;
     }
     return a11y.elements(u.obj(self), specs[0..k]);
@@ -709,7 +795,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     draw.clipRound(.{ .x = 0, .y = g.top, .w = listW(s), .h = g.h }, 0);
     const rh = hl.rowFillH();
     const pitch = hl.rowH(s.modal);
-    if (s.visible.len == 0) {
+    if (s.grouped.lines.len == 0) {
         drawEmpty(s, g, p);
     }
     var wb: [16]u8 = undefined;
@@ -717,9 +803,14 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const needle = std.mem.trim(u8, s.query[0..s.qlen], " \t");
     var want: [16]chatsearch.Target = undefined;
     var n_want: usize = 0;
-    for (s.visible, 0..) |idx, i| {
-        const y = hl.rowTop(i, g, s.scroll, pitch);
+    for (s.grouped.lines, 0..) |ln, li| {
+        const y = hl.rowTop(li, g, s.scroll, pitch);
         if (y + rh < g.top or y > g.top + g.h) continue;
+        const i = ln.item orelse {
+            drawGroupHeader(s, ln.group, y, p);
+            continue;
+        };
+        const idx = s.visible[i];
         const sm = sums[idx];
         const lit = s.lit != null and s.lit.? == i or s.hover != null and s.hover.? == i;
         const selected = s.modal and s.sel.has(sm);
@@ -783,8 +874,46 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         }
     }
     draw.restoreState();
-    chatsearch.requestCounts(want[0..n_want]);
+    // The Memory guard holds the message counts back while memory is short; the next draw asks again.
+    const st = &runtime.settings;
+    if (@import("../app/resources.zig").paused(fsutil.now(), st.memory_guard, st.memory_floor_mb) == null) chatsearch.requestCounts(want[0..n_want]);
     if (s.modal and hl.wide(b.w)) drawDetail(s, b, sums, p);
+}
+
+fn groupName(g: history.Group) []const u8 {
+    return if (g.folder.len == 0) "Ungrouped" else std.fs.path.basename(g.folder);
+}
+
+/// A section header: chevron, the folder's name, how many chats it holds and when the newest was active.
+fn drawGroupHeader(s: *Ui, gi: usize, y: f64, p: theme.Palette) void {
+    const g = s.grouped.groups[gi];
+    const rh = hl.rowFillH();
+    const cy = y + rh / 2;
+    if (s.hover_group != null and s.hover_group.? == gi) draw.fillRound(rowFill(listW(s), y), look.radius.control, p.surface_hover, 0.5);
+    var x: f64 = hl.rowContentX();
+    draw.symbolAt(if (g.folded) "chevron.right" else "chevron.down", x + z(6), cy, z(look.font.caption), look.weight.regular, p.tertiary, 1);
+    x += z(20);
+    draw.symbolAt(if (g.folder.len == 0) "tray" else "folder", x + z(7), cy, z(look.font.label), look.weight.regular, p.secondary, 1);
+    x += z(24);
+    var cb: [48]u8 = undefined;
+    var ab: [24]u8 = undefined;
+    const count = std.fmt.bufPrint(&cb, "{d} {s}", .{ g.count, if (g.count == 1) "chat" else "chats" }) catch "";
+    const age = history.ageText(&ab, fsutil.now(), g.latest);
+    const right_edge = listW(s) - hl.rowInset() - hl.pad();
+    const aw = draw.textWidth(age, z(look.font.caption), .regular);
+    const cw = draw.textWidth(count, z(look.font.caption), .regular);
+    draw.textMid(age, right_edge - aw, cy, aw + 2, z(look.font.caption), p.tertiary, .regular);
+    draw.textMid(count, right_edge - aw - z(10) - cw, cy, cw + 2, z(look.font.caption), p.tertiary, .regular);
+    draw.textMid(groupName(g), x, cy, @max(0, right_edge - aw - cw - z(20) - x), z(look.font.body), p.text, .medium);
+}
+
+/// The tooltip of a section header: the full folder path.
+fn groupTip(self: u.Id, p: u.Point) ?[]const u8 {
+    const s = uiOf(self) orelse return null;
+    const ln = lineAtPoint(s, p) orelse return null;
+    if (ln.item != null) return null;
+    const g = s.grouped.groups[ln.group];
+    return if (g.folder.len == 0) "Chats with no folder, or whose folder no longer exists" else g.folder;
 }
 
 /// `text` with the first match of `needle` in the accent colour and medium weight. No needle draws it plain.
@@ -858,7 +987,7 @@ fn drawSelectBar(s: *Ui, b: u.Rect, sums: []const history.Summary, p: theme.Pale
     }
     var tb: [96]u8 = undefined;
     const run = s.sel.runningCount(sums);
-    const txt = if (s.sel.count() == 0) std.fmt.bufPrint(&tb, "{d} chats", .{s.visible.len}) catch "" else if (run > 0) std.fmt.bufPrint(&tb, "{d} of {d} selected, {d} running (skipped by Archive and Delete)", .{ s.sel.count(), s.visible.len, run }) catch "" else std.fmt.bufPrint(&tb, "{d} of {d} selected", .{ s.sel.count(), s.visible.len }) catch "";
+    const txt = if (s.sel.count() == 0) std.fmt.bufPrint(&tb, "{d} chats", .{s.total}) catch "" else if (run > 0) std.fmt.bufPrint(&tb, "{d} of {d} selected, {d} running (skipped by Archive and Delete)", .{ s.sel.count(), s.total, run }) catch "" else std.fmt.bufPrint(&tb, "{d} of {d} selected", .{ s.sel.count(), s.total }) catch "";
     const x = left_end + look.space.md;
     draw.textMid(txt, x, hl.modalHeaderH() + hl.gap() + hl.searchH() + hl.gap() + hl.filterH() + hl.gap() + hl.filterH() / 2, @max(0, right_start - look.space.md - x), z(look.font.label), p.secondary, .regular);
 }
@@ -906,16 +1035,31 @@ fn pointOf(self: u.Id, ev: u.Id) u.Point {
     return u.obj(self).msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
 }
 
-fn rowAtPoint(s: *Ui, p: u.Point) ?usize {
+/// The display line under the point: a section header or a session.
+fn lineAtPoint(s: *Ui, p: u.Point) ?history.Line {
     if (p.x >= listW(s)) return null;
-    return hl.rowAt(p.y, listGeom(s), s.scroll, hl.rowH(s.modal), look.space.xxs, s.visible.len);
+    const i = hl.rowAt(p.y, listGeom(s), s.scroll, hl.rowH(s.modal), look.space.xxs, s.grouped.lines.len) orelse return null;
+    return s.grouped.lines[i];
+}
+
+/// The session row under the point (an index into `visible`); null over a header.
+fn rowAtPoint(s: *Ui, p: u.Point) ?usize {
+    return (lineAtPoint(s, p) orelse return null).item;
+}
+
+/// The display line of session row `row`, for positions.
+fn lineOf(s: *const Ui, row: usize) usize {
+    return history.lineOfItem(s.grouped.lines, row) orelse 0;
 }
 
 fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const s = uiOf(self) orelse return;
-    const r = rowAtPoint(s, pointOf(self, ev));
-    if (r != s.hover) {
+    const ln = lineAtPoint(s, pointOf(self, ev));
+    const r: ?usize = if (ln) |l| l.item else null;
+    const hg: ?usize = if (ln) |l| (if (l.item == null) l.group else null) else null;
+    if (r != s.hover or hg != s.hover_group) {
         s.hover = r;
+        s.hover_group = hg;
         u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
     }
 }
@@ -923,12 +1067,13 @@ fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
 fn mouseExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     const s = uiOf(self) orelse return;
     s.hover = null;
+    s.hover_group = null;
     u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
 }
 
 fn scrollWheel(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const s = uiOf(self) orelse return;
-    s.scroll = std.math.clamp(s.scroll - u.obj(ev).getProperty(f64, "scrollingDeltaY"), 0, hl.maxScroll(s.visible.len, listGeom(s), hl.rowH(s.modal)));
+    s.scroll = std.math.clamp(s.scroll - u.obj(ev).getProperty(f64, "scrollingDeltaY"), 0, hl.maxScroll(s.grouped.lines.len, listGeom(s), hl.rowH(s.modal)));
     u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
 }
 
@@ -956,12 +1101,13 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
         for (bs[0..nb]) |c| if (inRect(c.r, p)) return selectClick(s, w, @intFromEnum(c.kind));
         if (hl.wide(s.size.w)) if (detailClick(s, w, p)) return;
     }
-    if (s.visible.len == 0) {
+    if (s.grouped.lines.len == 0) {
         var ec: [3]Chip = undefined;
         const ne = emptyChips(s, &ec);
         for (ec[0..ne]) |c| if (inRect(c.r, p)) return chipClick(s, w, c);
     }
-    const row = rowAtPoint(s, p) orelse return;
+    const ln = lineAtPoint(s, p) orelse return;
+    const row = ln.item orelse return toggleGroup(s, ln.group);
     const sums = manager.sessions();
     const sm = sums[s.visible[row]];
     if (s.modal) {
@@ -1161,7 +1307,7 @@ fn beginRename(s: *Ui, row: usize) void {
     const sm = manager.sessions()[s.visible[row]];
     if (s.rename) |old| old.msgSend(void, "removeFromSuperview", .{});
     const g = listGeom(s);
-    const y = hl.rowTop(row, g, s.scroll, hl.rowH(s.modal));
+    const y = hl.rowTop(lineOf(s, row), g, s.scroll, hl.rowH(s.modal));
     const x: f64 = hl.titleX(s.modal) - 3;
     const f = makeField(.{ .x = x, .y = y + look.history.row_pad_v - 2, .w = listW(s) - x - 90, .h = hl.titleLineH() + 4 }, "Name", history.displayTitle(manager.storePtr(), sm));
     f.msgSend(void, "setDrawsBackground:", .{true});
@@ -1247,7 +1393,7 @@ fn moveLit(s: *Ui, d: i32) bool {
     const cur: i64 = if (s.lit) |l| @intCast(l) else if (d > 0) -1 else @as(i64, @intCast(s.visible.len));
     const next = std.math.clamp(cur + d, 0, @as(i64, @intCast(s.visible.len)) - 1);
     s.lit = @intCast(next);
-    s.scroll = hl.scrollTo(s.lit.?, listGeom(s), s.scroll, hl.rowH(s.modal));
+    s.scroll = hl.scrollTo(lineOf(s, s.lit.?), listGeom(s), s.scroll, hl.rowH(s.modal));
     s.content.msgSend(void, "setNeedsDisplay:", .{true});
     return true;
 }
