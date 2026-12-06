@@ -16,6 +16,7 @@ const look = @import("../ui/look.zig");
 const control = @import("../agent/control.zig");
 const manager = @import("../agent/manager.zig");
 const runtime = @import("../ghostty/runtime.zig");
+const surface_view = @import("../ghostty/surface_view.zig");
 const Win = window.Win;
 
 const Error = error{ NoWindow, NoElement, OutOfMemory, WriteFailed };
@@ -108,6 +109,27 @@ fn run(a: std.mem.Allocator, req: tc.Request, cmd: tc.Cmd, out: *proto.Out) anye
             try out.key("command");
             try out.str(cmd_line);
         },
+        .drop => |d| {
+            const ns = pickWindow(req.win) orelse return error.NoWindow;
+            const s = dropTarget(ns) orelse return error.NoElement;
+            const pb = u.cls("NSPasteboard").msgSend(objc.Object, "pasteboardWithUniqueName", .{});
+            defer pb.msgSend(void, "releaseGlobally", .{});
+            pb.msgSend(void, "clearContents", .{});
+            if (d.image) {
+                // The file's bytes as an image with no file: what a browser drag carries.
+                const data = u.cls("NSData").msgSend(u.Id, "dataWithContentsOfFile:", .{u.strn(d.path).value});
+                if (data == null) return error.WriteFailed;
+                _ = pb.msgSend(bool, "setData:forType:", .{ data, u.str("public.png").value });
+            } else {
+                const url = u.cls("NSURL").msgSend(objc.Object, "fileURLWithPath:", .{u.strn(d.path).value});
+                const arr = u.cls("NSArray").msgSend(objc.Object, "arrayWithObject:", .{url.value});
+                _ = pb.msgSend(bool, "writeObjects:", .{arr.value});
+            }
+            const text = s.drop(pb) orelse return error.NoElement;
+            defer std.heap.c_allocator.free(text);
+            try out.key("typed");
+            try out.str(try a.dupe(u8, text));
+        },
         .shot => |path| {
             const ns = pickWindow(req.win) orelse return error.NoWindow;
             if (!shot(a, ns, path)) return error.WriteFailed;
@@ -198,6 +220,22 @@ fn titleOf(ns: objc.Object) []const u8 {
 }
 
 /// The window a command means. Empty: the newest terminal window, else the first visible one.
+/// The terminal a drop goes to: the window's focused one, else any shown one.
+fn dropTarget(ns: objc.Object) ?*surface_view.Surface {
+    const w = for (window.wins.items) |x| {
+        if (!x.dead and x.ns.value == ns.value) break x;
+    } else return null;
+    const fr = ns.getProperty(u.Id, "firstResponder");
+    var fallback: ?*surface_view.Surface = null;
+    var it = w.surfaces.iterator();
+    while (it.next()) |kv| {
+        const s = kv.value_ptr.*;
+        if (s.view.value == fr) return s;
+        if (fallback == null and s.shown == true) fallback = s;
+    }
+    return fallback;
+}
+
 fn pickWindow(want: []const u8) ?objc.Object {
     const arr = windowsArray();
     const n = arr.msgSend(u64, "count", .{});

@@ -41,6 +41,7 @@ test {
     _ = @import("model/recents.zig");
     _ = @import("model/groupicon.zig");
     _ = @import("model/zoom.zig");
+    _ = @import("model/droptext.zig");
     _ = @import("model/settings.zig");
     _ = @import("model/history.zig");
     _ = @import("agent/session_files.zig");

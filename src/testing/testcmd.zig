@@ -34,6 +34,8 @@ pub const Request = struct {
     text: []const u8 = "",
     chord: []const u8 = "",
     path: []const u8 = "",
+    /// `test.drop`: "file" (the default) or "image".
+    as: []const u8 = "",
 };
 
 pub const Chord = struct { chars: []const u8, base: []const u8, code: u16, mods: u64 };
@@ -54,6 +56,8 @@ pub const Cmd = union(enum) {
     shot: []const u8,
     /// `claude` or `kiro`: the command line a launch button would type now, from the settings.
     launch: []const u8,
+    /// A drop on the focused terminal, through the same code an AppKit drop runs.
+    drop: struct { path: []const u8, image: bool },
 };
 
 pub const Target = union(enum) {
@@ -122,6 +126,12 @@ pub fn command(r: Request) ParseError!Cmd {
     if (std.mem.eql(u8, c, "launch")) {
         if (!std.mem.eql(u8, r.text, "claude") and !std.mem.eql(u8, r.text, "kiro")) return error.MissingText;
         return .{ .launch = r.text };
+    }
+    if (std.mem.eql(u8, c, "drop")) {
+        if (r.path.len == 0) return error.MissingPath;
+        const image = std.mem.eql(u8, r.as, "image");
+        if (!image and r.as.len > 0 and !std.mem.eql(u8, r.as, "file")) return error.UnknownCommand;
+        return .{ .drop = .{ .path = r.path, .image = image } };
     }
     if (std.mem.eql(u8, c, "shot")) {
         if (r.path.len == 0) return error.MissingPath;
@@ -252,6 +262,19 @@ test "bad requests give a named error" {
     try std.testing.expectError(error.UnknownCommand, command(try parseRequest(a, "{\"cmd\":\"test.nope\"}")));
     try std.testing.expectError(error.BadChord, command(try parseRequest(a, "{\"cmd\":\"test.key\",\"chord\":\"hyper+p\"}")));
     try std.testing.expectError(error.BadChord, command(try parseRequest(a, "{\"cmd\":\"test.click\",\"x\":1,\"y\":1,\"mods\":\"meta\"}")));
+}
+
+test "drop commands" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const f = try command(try parseRequest(a, "{\"cmd\":\"test.drop\",\"path\":\"/a b.png\"}"));
+    try std.testing.expectEqualStrings("/a b.png", f.drop.path);
+    try std.testing.expect(!f.drop.image);
+    const i = try command(try parseRequest(a, "{\"cmd\":\"test.drop\",\"path\":\"/a.png\",\"as\":\"image\"}"));
+    try std.testing.expect(i.drop.image);
+    try std.testing.expectError(error.MissingPath, command(try parseRequest(a, "{\"cmd\":\"test.drop\"}")));
+    try std.testing.expectError(error.UnknownCommand, command(try parseRequest(a, "{\"cmd\":\"test.drop\",\"path\":\"/a\",\"as\":\"zip\"}")));
 }
 
 test "menu commands" {
