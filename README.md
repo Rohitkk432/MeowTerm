@@ -5,7 +5,7 @@
 <img src="https://img.shields.io/badge/platform-macOS%2015%2B-lightgrey" alt="Platform: macOS 15 or later">
 <img src="https://img.shields.io/badge/architecture-Apple%20silicon-lightgrey" alt="Architecture: Apple silicon">
 <img src="https://img.shields.io/badge/Zig-0.17.0%2B-orange" alt="Zig 0.17.0 or later">
-<a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.2-green" alt="Version 0.4.2"></a>
+<a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.0-green" alt="Version 0.5.0"></a>
 </p>
 
 # MeowTerm
@@ -104,7 +104,7 @@ Run `meow` without arguments for the full usage text.
 
 ## Status
 
-Early development (version 0.4.2; see [CHANGELOG.md](CHANGELOG.md)). The application works day to day on the author's machine; expect rough edges. Apple silicon and macOS 15 are the only tested targets.
+Early development (version 0.5.0; see [CHANGELOG.md](CHANGELOG.md)). The application works day to day on the author's machine; expect rough edges. Apple silicon and macOS 15 are the only tested targets.
 
 ## Documentation
 

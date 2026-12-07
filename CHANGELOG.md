@@ -2,6 +2,38 @@
 
 All notable changes to MeowTerm are recorded here. The version is set in `build.zig.zon`.
 
+## 0.5.0
+
+Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install updates from Settings > Updates.
+
+### Added
+
+- Usage notch and cards: a dark pill at the right end of the agent bar with one ring per agent that is switched on. Hovering a ring opens a card with each limit window, its reset time and the share used. A click on a ring asks for a fresh reading.
+- Kiro usage ring (off by default, because the reading runs a headless `kiro-cli chat /usage`, which can spend credits).
+- Sidebar system box: CPU, memory, disk and network rates, with a gauge icon and popover when the sidebar is collapsed.
+- Codex support as an agent kind (off by default), with its own usage ring and sign-in chip.
+- Account chips beside the title-row buttons that show each agent's sign-in state. Each chip opens a compact account window, with Sign in shown only when the agent is signed out. The sign-in runs the agent's own login command in a terminal tab.
+- Settings > Agents: one collapsible section per agent, with its logo, status line and on/off switch. The fold state is saved.
+- Settings > Permissions: the macOS permissions MeowTerm uses and their current state.
+- Trusted folders: a Settings card with per-agent trust status, Add and Remove, and a Trust this folder offer when an agent is launched or resumed.
+- Theme builder (Settings > Appearance > Custom): create, edit, duplicate and delete custom colour themes. Themes are saved in `~/.config/meowterm/themes`.
+- Custom app icons: add your own PNG, JPEG or ICNS picture as the Dock icon.
+- Persistent logs in `~/Library/Logs/MeowTerm` (rotated at 2 MB, three files kept; no secrets, tokens, message text or full URLs). Settings > General > Advanced has Open log folder and Verbose logging.
+- Developer build: `zig build -Ddev=true --prefix zig-out-dev` makes MeowTerm Dev, a separate app with its own bundle id, data folders, log and control socket, so it runs beside the installed MeowTerm.
+
+### Changed
+
+- Agents, tabs and chips are no longer limited in number. Starting an agent under memory pressure adds a note to the notifications centre instead of blocking.
+
+### Fixed
+
+- Claude Code's `<synthetic>` placeholder no longer appears as the model in the agent bar.
+- Dialogs drew behind Settings pages that were opened after the dialog host was created.
+
+### Removed
+
+- The Artifacts tab introduced in 0.4.0 (top-bar button, Cmd+Shift+A, View menu entry, palette entries and its Settings rows) is not part of this release. Old config keys for it are accepted and ignored. Nothing under `~/Library/Application Support/MeowTerm` or `~/.kiro` is deleted.
+
 ## 0.4.2
 
 Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install updates from Settings > Updates.
