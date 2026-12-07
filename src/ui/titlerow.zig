@@ -164,7 +164,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     if (lab) |l| draw.textCut(l.name, .middle, l.r.x, l.r.y + l.r.h / 2, l.r.w, z(look.font.label), pal.secondary);
     const size = look.z(look.title_row.button);
     const top = (b.h - size) / 2;
-    inline for (.{ geometry.TitleButton.new_tab, geometry.TitleButton.settings, geometry.TitleButton.artifacts, geometry.TitleButton.history, geometry.TitleButton.awake, geometry.TitleButton.bell }) |btn| {
+    inline for (.{ geometry.TitleButton.new_tab, geometry.TitleButton.settings, geometry.TitleButton.history, geometry.TitleButton.awake, geometry.TitleButton.bell }) |btn| {
         const x = geometry.titleButtonX(b.w, btn);
         const hot = w.title_state.hover != null and w.title_state.hover.? == btn;
         // the reference design: the clock stays in the hover look while History is open.
@@ -184,7 +184,6 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             .awake => if (holding) "cup.and.heat.waves" else "cup.and.saucer",
             .waiting => "",
             .bell => "bell",
-            .artifacts => "square.grid.2x2",
             .chip0, .chip1, .chip2 => "",
         };
         // The cup is faint while off, secondary while it holds, the text colour on hover (StayAwakeButton.swift:27).
@@ -198,7 +197,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         // Events nobody has seen yet: a teal point on the bell's top trailing corner.
         if (btn == .bell and shown and notifications.unseen() > 0) draw.fillDot(x + size - z(7), top + z(7), z(look.notifications.dot), pal.accent);
     }
-    // One chip per agent that is on, right after Artifacts: its logo and a dot for its sign-in state.
+    // One chip per agent that is on, left of the cog: its logo and a dot for its sign-in state.
     for (0..agents.chipCount()) |i| {
         const prov = agents.chipProvider(i) orelse break;
         const btn: geometry.TitleButton = switch (i) {
@@ -245,8 +244,6 @@ fn mouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
             .awake => awakeMenu(w, u.obj(self), p),
             .waiting => commands.jumpToWaiting(w),
             .bell => notifications.toggle(w),
-            // The same action as View > Artifacts and ⇧⌘A.
-            .artifacts => @import("artifactui.zig").show(w, null),
             .chip0 => if (agents.chipProvider(0)) |pv| accountui.show(w, pv),
             .chip1 => if (agents.chipProvider(1)) |pv| accountui.show(w, pv),
             .chip2 => if (agents.chipProvider(2)) |pv| accountui.show(w, pv),
@@ -384,7 +381,6 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
         .awake => if (agents.lid_closed) "Awake with the lid closed, until turned off" else agents.awakeLine(&awake_tip),
         .waiting => "Jump to the agent that has waited longest (⇧⌘U)",
         .bell => "Notifications",
-        .artifacts => "Artifacts (⇧⌘A)",
         .chip0 => if (agents.chipProvider(0)) |pv| accountui.tipText(&chip_tip, pv) else null,
         .chip1 => if (agents.chipProvider(1)) |pv| accountui.tipText(&chip_tip, pv) else null,
         .chip2 => if (agents.chipProvider(2)) |pv| accountui.tipText(&chip_tip, pv) else null,

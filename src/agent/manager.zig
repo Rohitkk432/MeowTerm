@@ -522,7 +522,6 @@ pub fn tick() void {
     updateAwake(now);
     refreshUsageIfDue(now);
     authTick(now);
-    @import("../ui/claudeweb.zig").tick();
 }
 
 fn pollPane(w: *Win, pane: ws.Id, s: *Surface, now: i64) void {

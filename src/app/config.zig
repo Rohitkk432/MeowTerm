@@ -9,8 +9,6 @@ const control = @import("../agent/control.zig");
 pub const TabTitle = enum { terminal, cwd, command };
 pub const NewTabPosition = enum { end, after_current };
 pub const NewTabCwd = enum { inherit, home };
-/// Where an artifact opens: a new tab next to the current one, a new window, or in the current Artifacts tab.
-pub const ArtifactOpen = enum { new_tab, new_window, current_tab };
 pub const CloseConfirm = enum { ghostty, always, never };
 pub const SidebarTheme = enum { terminal, system };
 pub const WindowBinding = enum { folder, plain };
@@ -95,7 +93,6 @@ pub const Config = struct {
     sidebar_collapsed: bool = false,
     new_tab_position: NewTabPosition = .after_current,
     new_tab_cwd: NewTabCwd = .inherit,
-    artifact_open: ArtifactOpen = .new_tab,
     close_confirm: CloseConfirm = .ghostty,
     /// A name from /System/Library/Sounds, or null for `none`. The reference design keeps one pair per event:
     /// "A command finishes" and "A terminal sends a notification" (the bell included).
@@ -149,10 +146,6 @@ pub const Config = struct {
     agent_usage_claude: bool = true,
     agent_usage_codex: bool = true,
     agent_usage_kiro: bool = false,
-    /// Claude artifacts also from local `~/.claude` files. Off: they come from claude.ai only (ui/claudeweb.zig).
-    artifacts_claude_local: bool = false,
-    /// A background check of claude.ai artifacts every 5 minutes while signed in (ui/claudeweb.zig).
-    claudeweb_check: bool = true,
     /// `manual`, `acceptEdits`, `plan`, `auto` or `last`.
     agent_claude_mode: []const u8 = "auto",
     /// `opus` is the CLI's alias for its newest Opus (`claude --help`, `--model`).
@@ -259,8 +252,8 @@ fn applyKey(cfg: *Config, a: std.mem.Allocator, binds: *std.ArrayList(keys.Bind)
         cfg.tab_numbering = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "new-tab-position")) {
         cfg.new_tab_position = if (eql(u8, value, "end")) .end else if (eql(u8, value, "after-current")) .after_current else return "expected end or after-current";
-    } else if (eql(u8, key, "artifact-open")) {
-        cfg.artifact_open = if (eql(u8, value, "new-tab")) .new_tab else if (eql(u8, value, "new-window")) .new_window else if (eql(u8, value, "current-tab")) .current_tab else return "expected new-tab, new-window or current-tab";
+    } else if (eql(u8, key, "artifact-open") or eql(u8, key, "claudeweb-check") or eql(u8, key, "artifacts-claude-local")) {
+        // Removed with the Artifacts feature in 0.5.0: still accepted in an old config file and ignored.
     } else if (eql(u8, key, "new-tab-cwd")) {
         cfg.new_tab_cwd = std.meta.stringToEnum(NewTabCwd, value) orelse return "expected inherit or home";
     } else if (eql(u8, key, "close-confirm")) {
@@ -345,10 +338,6 @@ fn applyAgentKey(cfg: *Config, a: std.mem.Allocator, key: []const u8, value: []c
         cfg.agent_usage_claude = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "agent-usage-codex")) {
         cfg.agent_usage_codex = parseBool(value) orelse return "expected true or false";
-    } else if (eql(u8, key, "claudeweb-check")) {
-        cfg.claudeweb_check = parseBool(value) orelse return "expected true or false";
-    } else if (eql(u8, key, "artifacts-claude-local")) {
-        cfg.artifacts_claude_local = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "agent-usage-kiro")) {
         cfg.agent_usage_kiro = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "agent-codex-no-alt-screen")) {
@@ -627,21 +616,11 @@ test "memory guard keys: defaults, values and refusals" {
     try std.testing.expectEqual(@as(u32, 1024), bad.memory_floor_mb);
 }
 
-test "artifact-open: default new tab, three values, others refused" {
+test "removed artifact keys are accepted and ignored" {
     const gpa = std.testing.allocator;
-    var d = try parse(gpa, "");
-    defer d.deinit();
-    try std.testing.expectEqual(ArtifactOpen.new_tab, d.artifact_open);
-    var w = try parse(gpa, "artifact-open = new-window\n");
-    defer w.deinit();
-    try std.testing.expectEqual(ArtifactOpen.new_window, w.artifact_open);
-    var c = try parse(gpa, "artifact-open = current-tab\n");
+    var c = try parse(gpa, "artifact-open = popup\nclaudeweb-check = false\nartifacts-claude-local = true\n");
     defer c.deinit();
-    try std.testing.expectEqual(ArtifactOpen.current_tab, c.artifact_open);
-    var bad = try parse(gpa, "artifact-open = popup\n");
-    defer bad.deinit();
-    try std.testing.expectEqual(ArtifactOpen.new_tab, bad.artifact_open);
-    try std.testing.expect(bad.diags.len > 0);
+    try std.testing.expectEqual(@as(usize, 0), c.diags.len);
 }
 
 test "agent and history keys: defaults, values, and refusal of words that would break a shell line" {

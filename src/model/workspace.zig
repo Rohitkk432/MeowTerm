@@ -330,7 +330,7 @@ pub const Window = struct {
         if (t.user_title) |s| return s;
         if (t.isBoard()) return "Board";
         const p = t.panes.find(t.active_pane) orelse return "Terminal";
-        if (p.kind == .file) return if (p.path) |f| (if (@import("artifacts.zig").isPseudo(f)) @import("artifacts.zig").tabTitle(f) else std.fs.path.basename(f)) else "File";
+        if (p.kind == .file) return if (p.path) |f| std.fs.path.basename(f) else "File";
         const shell: ?[]const u8 = if (p.title) |s| (if (s.len > 0) s else null) else null;
         const folder: ?[]const u8 = if (p.cwd) |s| (if (s.len > 0) std.fs.path.basename(s) else null) else null;
         return switch (title_mode) {
@@ -346,7 +346,7 @@ pub const Window = struct {
         const t = self.tab(id) orelse return null;
         const p = t.panes.find(t.active_pane) orelse return null;
         // A file tab starts new tabs in the file's folder.
-        if (p.kind == .file) return if (p.path) |f| (if (@import("artifacts.zig").isPseudo(f)) null else std.fs.path.dirname(f)) else null;
+        if (p.kind == .file) return if (p.path) |f| std.fs.path.dirname(f) else null;
         return p.cwd;
     }
 

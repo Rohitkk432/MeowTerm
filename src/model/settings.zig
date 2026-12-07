@@ -168,7 +168,6 @@ pub fn cardNote(card: []const u8) []const u8 {
         .{ "An agent needs you", "An agent asks for permission or finishes a turn." },
         .{ "History options", "Search and naming details." },
         .{ "Restart", "Fonts already in use change only when MeowTerm starts again." },
-        .{ "Artifacts", "The library of Kiro, Claude and web artifacts." },
         .{ "Memory guard", "Holds MeowTerm's own background work back while the Mac is short of memory." },
         .{ "Log", "What MeowTerm records about itself. No secrets, tokens or message text are written." },
         .{ "Updates", "Checked on GitHub. An update installs only when its checksum and signature are right." },
@@ -226,7 +225,6 @@ pub const items = [_]Item{
     .{ .page = .general, .card = "Start", .title = "Reopen tabs at launch", .note = "Brings back your tabs, groups and splits.", .key = "restore-session", .kind = .toggle, .default = "true" },
     .{ .page = .general, .card = "Terminal panel", .title = "Show in new windows", .key = "panel-visible", .kind = .toggle, .default = "false" },
     .{ .page = .general, .card = "Terminal panel", .title = "Default height", .note = "0 is automatic: 240 points or 40 percent. At least 120 otherwise.", .key = "panel-height", .kind = .{ .slider = .{ .min = 0, .max = 800, .step = 20, .unit = " pt", .zero_below = 120 } }, .default = "0" },
-    .{ .page = .general, .card = "Artifacts", .title = "Open artifacts in", .note = "Where a double-click in the library or a quick-switcher pick shows it.", .key = "artifact-open", .kind = .{ .popup = .{ .values = &.{ "new-tab", "new-window", "current-tab" }, .labels = &.{ "New tab", "New window", "Current tab" }, .seg = true } }, .default = "new-tab" },
     .{ .page = .general, .card = "Closing", .title = "Confirm before quitting", .note = "Cmd+Q asks first and says what would end.", .key = "quit-confirm", .kind = .toggle, .default = "true" },
     .{ .page = .general, .card = "Closing", .title = "Confirm before closing", .note = "Ghostty asks only when a command is running.", .key = "close-confirm", .kind = .{ .popup = .{ .values = &.{ "ghostty", "always", "never" }, .labels = &.{ "When busy", "Always", "Never" }, .seg = true } }, .default = "ghostty" },
     // Tabs and sidebar
@@ -270,9 +268,6 @@ pub const items = [_]Item{
     .{ .page = .agents, .card = "Claude", .title = "Effort", .note = "Passed as --effort.", .key = "agent-claude-effort", .kind = .{ .popup = .{ .values = &.{ "", "low", "medium", "high", "xhigh", "max" }, .labels = &.{ "CLI default", "Low", "Medium", "High", "Extra high", "Max" } } }, .default = "high", .needs = "agent-enabled-claude" },
     .{ .page = .agents, .card = "Claude", .title = "Extra flags", .note = "For example --chrome. No ; & | < > ` $ \\ ( ).", .key = "agent-claude-args", .kind = .text, .default = "", .needs = "agent-enabled-claude" },
     .{ .page = .agents, .card = "Claude", .title = "Tab icon", .note = "An emoji in place of Claude's logo on its tabs. Empty: the logo.", .key = "agent-icon-claude", .kind = .text, .default = "", .needs = "agent-enabled-claude" },
-    .{ .page = .agents, .card = "Claude", .title = "claude.ai artifacts", .note = "Opens a sign-in window (macOS web view). The Artifacts tab lists your claude.ai artifacts after Sync.", .key = "claudeweb-claude", .kind = .{ .action = "Sign in\u{2026}" }, .default = "", .needs = "agent-enabled-claude" },
-    .{ .page = .agents, .card = "Claude", .title = "Check claude.ai every 5 minutes", .note = "Looks for new or changed claude.ai artifacts in the background while signed in. Sync always reads everything again.", .key = "claudeweb-check", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
-    .{ .page = .agents, .card = "Claude", .title = "Also scan local Claude files", .note = "Off: Claude artifacts come from claude.ai only.", .key = "artifacts-claude-local", .kind = .toggle, .default = "false", .needs = "agent-enabled-claude" },
     .{ .page = .agents, .card = "Claude", .title = "Usage ring", .note = "Session and weekly limits, asked of Claude every 3 minutes.", .key = "agent-usage-claude", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
     .{ .page = .agents, .card = "Codex", .title = "Use Codex", .note = "Off by default. On adds Codex's launch button, History filter and ring.", .key = "agent-enabled-codex", .kind = .toggle, .default = "false" },
     .{ .page = .agents, .card = "Codex", .title = "Status", .key = "info-codex", .kind = .info, .default = "" },
@@ -344,11 +339,6 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "sidebar-collapsed")) return boolStr(cfg.sidebar_collapsed);
     if (eql(u8, key, "tab-title")) return @tagName(cfg.tab_title);
     if (eql(u8, key, "new-tab-position")) return if (cfg.new_tab_position == .end) "end" else "after-current";
-    if (eql(u8, key, "artifact-open")) return switch (cfg.artifact_open) {
-        .new_tab => "new-tab",
-        .new_window => "new-window",
-        .current_tab => "current-tab",
-    };
     if (eql(u8, key, "new-tab-cwd")) return @tagName(cfg.new_tab_cwd);
     if (eql(u8, key, "tab-numbering")) return boolStr(cfg.tab_numbering);
     if (eql(u8, key, "close-confirm")) return @tagName(cfg.close_confirm);
@@ -383,8 +373,6 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "agent-usage-claude")) return boolStr(cfg.agent_usage_claude);
     if (eql(u8, key, "agent-usage-codex")) return boolStr(cfg.agent_usage_codex);
     if (eql(u8, key, "agent-usage-kiro")) return boolStr(cfg.agent_usage_kiro);
-    if (eql(u8, key, "artifacts-claude-local")) return boolStr(cfg.artifacts_claude_local);
-    if (eql(u8, key, "claudeweb-check")) return boolStr(cfg.claudeweb_check);
     if (eql(u8, key, "agent-codex-model")) return cfg.agent_codex_model;
     if (eql(u8, key, "agent-codex-effort")) return cfg.agent_codex_effort;
     if (eql(u8, key, "agent-codex-approval")) return cfg.agent_codex_approval;

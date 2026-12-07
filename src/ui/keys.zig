@@ -114,8 +114,6 @@ pub const Action = union(enum) {
     save_preset,
     // Updates: appended so the older menu tag codes stay the same.
     check_updates,
-    // Artifacts: appended so the older menu tag codes stay the same.
-    artifacts_toggle,
 };
 
 pub const MOD_SHIFT: u64 = 1 << 17;
@@ -187,7 +185,6 @@ const defaults = blk: {
         .{ .mods = MOD_CMD, .key = "0", .action = .zoom_reset },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = ",", .action = .reload_config },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = "h", .action = .history_toggle },
-        .{ .mods = MOD_CMD | MOD_SHIFT, .key = "a", .action = .artifacts_toggle },
         .{ .mods = MOD_CMD, .key = ".", .action = .stop_agent },
         .{ .mods = MOD_CMD, .key = "r", .action = .reload_agent },
         .{ .mods = MOD_CMD | MOD_ALT, .key = "a", .action = .stay_awake },
@@ -402,7 +399,6 @@ pub fn actionTitle(a: Action, buf: []u8) []const u8 {
         .zoom_reset => "Actual Size",
         .open_welcome => "New Window",
         .history_toggle => "History",
-        .artifacts_toggle => "Artifacts",
         .stop_agent => "Stop Agent",
         .reload_agent => "Reload Tab",
         .stay_awake => "Stay Awake",
@@ -564,7 +560,6 @@ pub fn parseAction(text: []const u8) ParseError!Action {
         .{ "zoom_reset", .zoom_reset },
         .{ "open_welcome", .open_welcome },
         .{ "history_toggle", .history_toggle },
-        .{ "artifacts_toggle", .artifacts_toggle },
         .{ "stop_agent", .stop_agent },
         .{ "reload_agent", .reload_agent },
         .{ "stay_awake", .stay_awake },

@@ -56,11 +56,6 @@ pub const Cmd = union(enum) {
     shot: []const u8,
     /// `claude` or `kiro`: the command line a launch button would type now, from the settings.
     launch: []const u8,
-    /// Starts a claude.ai sync against a local mock site (`url`, an http://127.0.0.1 address) with a timeout in ms.
-    claudeweb: struct { url: []const u8, timeout_ms: u64 },
-    /// Reports whether a claude.ai sync is running.
-    claudeweb_status,
-    claudeweb_check,
     /// A drop on the focused terminal, through the same code an AppKit drop runs.
     drop: struct { path: []const u8, image: bool },
 };
@@ -132,12 +127,6 @@ pub fn command(r: Request) ParseError!Cmd {
         if (!std.mem.eql(u8, r.text, "claude") and !std.mem.eql(u8, r.text, "kiro")) return error.MissingText;
         return .{ .launch = r.text };
     }
-    if (std.mem.eql(u8, c, "claudeweb")) {
-        if (!std.mem.startsWith(u8, r.text, "http://127.0.0.1:") and !std.mem.startsWith(u8, r.text, "http://localhost:")) return error.MissingText;
-        return .{ .claudeweb = .{ .url = r.text, .timeout_ms = if (r.dx >= 1000) @intFromFloat(r.dx) else 180_000 } };
-    }
-    if (std.mem.eql(u8, c, "claudeweb_status")) return .claudeweb_status;
-    if (std.mem.eql(u8, c, "claudeweb_check")) return .claudeweb_check;
     if (std.mem.eql(u8, c, "drop")) {
         if (r.path.len == 0) return error.MissingPath;
         const image = std.mem.eql(u8, r.as, "image");

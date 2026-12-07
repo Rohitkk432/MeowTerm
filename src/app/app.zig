@@ -507,7 +507,6 @@ fn buildMenu(nsapp: objc.Object) void {
     item(view, "Actual Size", .zoom_reset, "0", cmd);
     separator(view);
     item(view, "History", .history_toggle, "H", cmd | shift);
-    item(view, "Artifacts", .artifacts_toggle, "A", cmd | shift);
     const agent = submenu(bar, "Agent");
     item(agent, "Stop", .stop_agent, ".", cmd);
     item(agent, "Reload Tab", .reload_agent, "r", cmd);
