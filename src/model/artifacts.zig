@@ -47,6 +47,17 @@ pub fn tabTitle(path: []const u8) []const u8 {
     return "Artifacts";
 }
 
+/// Address prefix of an artifact synced from claude.ai (`Entry.url`). Such a row is one artifact keyed by its own id.
+pub const claude_web_prefix = "https://claude.ai/";
+
+/// Whether the local `~/.claude` scan feeds the Claude source (Settings `artifacts-claude-local`, off by default).
+/// When off, a row an earlier scan took from a local file is dropped by `mergeScan`.
+pub var keep_local_claude: bool = true;
+
+pub fn isClaudeWeb(e: Entry) bool {
+    return e.source == .claude and std.mem.startsWith(u8, e.url, claude_web_prefix);
+}
+
 pub const Source = enum {
     kiro,
     claude,
@@ -95,8 +106,12 @@ pub const Entry = struct {
     /// The other source that holds the same bytes, with its path. Empty when there is none.
     also: ?Source = null,
     also_path: []const u8 = "",
-    /// How many more Claude files hold the same bytes.
+    /// How many more Claude files were folded into this row (same bytes, or the same title in the same project).
     copies: u32 = 0,
+    /// claude.ai row that holds only a link note: the content was listed but not downloaded.
+    stub: bool = false,
+    /// The folded files: this row shows the newest, these are its other versions. Not saved; a scan rebuilds them.
+    members: []const Member = &.{},
     /// Set when a rescan did not find the source file; the row is dropped 30 days later.
     missing_since: i64 = 0,
     /// Web: the page's address. Kiro: the publication URL from `meta.json`, when the artifact was published. Else empty.
@@ -108,6 +123,9 @@ pub const Entry = struct {
         return self.missing_since != 0;
     }
 };
+
+/// A Claude file that is another version of the row it was folded into.
+pub const Member = struct { id: []const u8, path: []const u8, hash: [64]u8, mtime: i64 };
 
 pub const Index = struct {
     arena: std.heap.ArenaAllocator,
@@ -536,7 +554,7 @@ pub fn mergeScan(a: std.mem.Allocator, prev: []const Entry, scanned: []const Ent
         var row = try dupeEntry(a, e);
         row.missing_since = 0;
         for (scanned) |c| {
-            if (c.source != .claude or !std.mem.eql(u8, &c.hash, &e.hash)) continue;
+            if (c.source != .claude or isClaudeWeb(c) or !std.mem.eql(u8, &c.hash, &e.hash)) continue;
             if (row.also == null) {
                 row.also = .claude;
                 row.also_path = try a.dupe(u8, c.path);
@@ -552,23 +570,11 @@ pub fn mergeScan(a: std.mem.Allocator, prev: []const Entry, scanned: []const Ent
         row.missing_since = 0;
         try out.append(a, row);
     }
-    // Claude rows: the newest of each group of equal bytes.
+    // Claude rows: all of them for now; `collapseClaude` below makes one row per artifact.
     for (scanned) |c| {
         if (c.source != .claude or folded.contains(c.id)) continue;
-        var newest = c;
-        var n: u32 = 0;
-        for (scanned) |d| {
-            if (d.source != .claude or folded.contains(d.id) or std.mem.eql(u8, d.id, c.id) or !std.mem.eql(u8, &d.hash, &c.hash)) continue;
-            n += 1;
-            if (d.mtime > newest.mtime or (d.mtime == newest.mtime and std.mem.lessThan(u8, d.id, newest.id))) newest = d;
-        }
-        if (!std.mem.eql(u8, newest.id, c.id)) continue;
         var row = try dupeEntry(a, c);
-        row.copies = n;
         row.missing_since = 0;
-        for (scanned) |d| {
-            if (d.source == .claude and !std.mem.eql(u8, d.id, c.id) and std.mem.eql(u8, &d.hash, &c.hash)) try folded.put(a, d.id, {});
-        }
         try out.append(a, row);
     }
     // The first sight of a row is kept: Kiro's creation time, else the file's own time on the first scan.
@@ -583,10 +589,77 @@ pub fn mergeScan(a: std.mem.Allocator, prev: []const Entry, scanned: []const Ent
     // Rows from before that are gone.
     for (prev) |p| {
         if (seen.contains(p.id)) continue;
+        // A claude.ai artifact the sync removed was deleted online: it goes at once. A local Claude file goes when that scan is off.
+        if (isClaudeWeb(p)) continue;
+        if (p.source == .claude and !keep_local_claude) continue;
         var row = try dupeEntry(a, p);
         if (row.missing_since == 0) row.missing_since = now;
         if (now - row.missing_since > missing_keep_s) continue;
         try out.append(a, row);
+    }
+    return collapseClaude(a, out.items);
+}
+
+fn titleTrim(t: []const u8) []const u8 {
+    return std.mem.trim(u8, t, " \t\r\n");
+}
+
+/// Two Claude rows are one artifact when they hold the same bytes, or carry the same title in the same project. A title
+/// that is only the file's own name says nothing (many `index.html`), so such a row needs the same bytes.
+fn sameClaudeArtifact(x: Entry, y: Entry) bool {
+    if (isClaudeWeb(x) or isClaudeWeb(y)) return std.mem.eql(u8, x.id, y.id);
+    if (std.mem.eql(u8, x.id, y.id) or std.mem.eql(u8, &x.hash, &y.hash)) return true;
+    const tx = titleTrim(x.title);
+    if (tx.len == 0 or !std.ascii.eqlIgnoreCase(tx, titleTrim(y.title))) return false;
+    if (!std.mem.eql(u8, x.project, y.project)) return false;
+    return !std.mem.eql(u8, tx, std.fs.path.basename(x.path));
+}
+
+/// The row shown for a group: one that still exists beats a missing one, then the newest file, then the lower id.
+fn betterRow(x: Entry, y: Entry) bool {
+    if ((x.missing_since == 0) != (y.missing_since == 0)) return x.missing_since == 0;
+    if (x.mtime != y.mtime) return x.mtime > y.mtime;
+    return std.mem.lessThan(u8, x.id, y.id);
+}
+
+/// One row per Claude artifact: the newest file of each group is the visible row and the others are its `members`
+/// (its version list). Kiro and web rows pass through unchanged, in place. No file is touched. Strings of the result
+/// are the rows' own, the member list is in `a`.
+pub fn collapseClaude(a: std.mem.Allocator, rows: []const Entry) ![]Entry {
+    const taken = try a.alloc(bool, rows.len);
+    @memset(taken, false);
+    var out: std.ArrayList(Entry) = .empty;
+    for (rows, 0..) |r, i| {
+        if (taken[i]) continue;
+        taken[i] = true;
+        if (r.source != .claude) {
+            try out.append(a, r);
+            continue;
+        }
+        var best = r;
+        var added = r.added;
+        var members: std.ArrayList(Member) = .empty;
+        var group: std.ArrayList(Entry) = .empty;
+        try group.append(a, r);
+        for (rows[i + 1 ..], i + 1..) |o, j| {
+            if (taken[j] or o.source != .claude or !sameClaudeArtifact(r, o)) continue;
+            taken[j] = true;
+            try group.append(a, o);
+        }
+        for (group.items) |g| {
+            if (betterRow(g, best)) best = g;
+            if (g.added > 0 and (added == 0 or g.added < added)) added = g.added;
+        }
+        for (group.items) |g| {
+            if (std.mem.eql(u8, g.id, best.id)) continue;
+            try members.append(a, .{ .id = g.id, .path = g.path, .hash = g.hash, .mtime = g.mtime });
+            try members.appendSlice(a, g.members);
+        }
+        try members.appendSlice(a, best.members);
+        best.members = try members.toOwnedSlice(a);
+        best.copies = @intCast(best.members.len);
+        best.added = added;
+        try out.append(a, best);
     }
     return out.toOwnedSlice(a);
 }
@@ -603,6 +676,9 @@ fn dupeEntry(a: std.mem.Allocator, e: Entry) !Entry {
     r.project = try a.dupe(u8, e.project);
     r.also_path = try a.dupe(u8, e.also_path);
     r.url = try a.dupe(u8, e.url);
+    const ms = try a.alloc(Member, e.members.len);
+    for (e.members, 0..) |m, k| ms[k] = .{ .id = try a.dupe(u8, m.id), .path = try a.dupe(u8, m.path), .hash = m.hash, .mtime = m.mtime };
+    r.members = ms;
     return r;
 }
 
@@ -673,6 +749,24 @@ pub const Store = struct {
         self.made.deinit(self.gpa);
     }
 
+    /// Drops what the user filed about `id` (title, tags, folder, star, placements): the artifact is gone for good.
+    pub fn forget(self: *Store, id: []const u8) void {
+        if (self.map.fetchRemove(id)) |kv| {
+            self.gpa.free(kv.key);
+            if (kv.value.title) |t| self.gpa.free(t);
+            if (kv.value.tags) |t| self.gpa.free(t);
+            if (kv.value.folder) |t| self.gpa.free(t);
+        }
+        var i: usize = 0;
+        while (i < self.links.items.len) {
+            if (std.mem.eql(u8, self.links.items[i].id, id)) {
+                const gone = self.links.orderedRemove(i);
+                self.gpa.free(gone.id);
+                self.gpa.free(gone.folder);
+            } else i += 1;
+        }
+    }
+
     pub fn hasLinkIn(self: *const Store, id: []const u8, folder: []const u8) bool {
         return self.hasLink(id, folder);
     }
@@ -723,6 +817,51 @@ pub const Store = struct {
         try self.setFolder(id, folder);
         var buf: [256]u8 = undefined;
         _ = self.removeLink(id, normalizeFolder(&buf, folder));
+    }
+
+    /// A row that folded other files shows the newest one, whose id may be new: the folders, tags, stars and title the
+    /// user gave an older id come along, only where the shown row has none of its own. Nothing is removed from the old ids.
+    /// Returns whether anything changed (the caller saves).
+    pub fn adoptMeta(self: *Store, entries: []const Entry) !bool {
+        var changed = false;
+        for (entries) |e| {
+            for (e.members) |m| {
+                const from = self.map.getPtr(m.id) orelse continue;
+                if (from.isBlank()) continue;
+                const src = from.*;
+                const to = try self.ensure(e.id);
+                if (to.title == null and src.title != null) {
+                    try self.setText(&to.title, src.title.?);
+                    changed = true;
+                }
+                if (to.tags == null and src.tags != null) {
+                    try self.setText(&to.tags, src.tags.?);
+                    changed = true;
+                }
+                if (to.folder == null and src.folder != null) {
+                    try self.setText(&to.folder, src.folder.?);
+                    changed = true;
+                }
+                if (src.starred and !to.starred) {
+                    to.starred = true;
+                    changed = true;
+                }
+                if (src.kept and !to.kept) {
+                    to.kept = true;
+                    changed = true;
+                }
+                if (src.archived and !to.archived and !to.starred and src.folder == null) {
+                    // An archived older version archives the artifact only when nothing else was said about it.
+                    to.archived = true;
+                    changed = true;
+                }
+                if (src.hidden and !to.hidden) {
+                    to.hidden = true;
+                    changed = true;
+                }
+            }
+        }
+        return changed;
     }
 
     pub fn get(self: *const Store, id: []const u8) ?*const Meta {
@@ -867,8 +1006,8 @@ pub const Store = struct {
                 try out.print(gpa, ",\"{s}\":", .{f[0]});
                 try jsonString(&out, gpa, f[1]);
             }
-            try out.print(gpa, ",\"render\":\"{s}\",\"hash\":\"{s}\",\"mtime\":{d},\"size\":{d},\"version\":{d},\"pinned\":{},\"auto\":{},\"also\":\"{s}\",\"copies\":{d},\"missing_since\":{d},\"added\":{d}}}", .{
-                @tagName(e.render), e.hash, e.mtime, e.size, e.version, e.pinned, e.auto_registered, if (e.also) |s| @tagName(s) else "", e.copies, e.missing_since, e.added,
+            try out.print(gpa, ",\"render\":\"{s}\",\"hash\":\"{s}\",\"mtime\":{d},\"size\":{d},\"version\":{d},\"pinned\":{},\"auto\":{},\"also\":\"{s}\",\"copies\":{d},\"missing_since\":{d},\"added\":{d},\"stub\":{}}}", .{
+                @tagName(e.render), e.hash, e.mtime, e.size, e.version, e.pinned, e.auto_registered, if (e.also) |s| @tagName(s) else "", e.copies, e.missing_since, e.added, e.stub,
             });
         }
         try out.appendSlice(gpa, "]}");
@@ -960,6 +1099,7 @@ pub const Store = struct {
             row.missing_since = intOf(o, "missing_since");
             row.url = try a.dupe(u8, strOf(o, "url"));
             row.added = intOf(o, "added");
+            row.stub = flag(o, "stub");
             try rows.append(a, row);
         };
         idx.entries = try rows.toOwnedSlice(a);
@@ -1472,6 +1612,51 @@ test "dedup by content hash: Kiro takes the Claude copy as also-in, Claude copie
     try std.testing.expectEqualStrings("c3", rows[1].id);
     try std.testing.expectEqual(@as(u32, 1), rows[1].copies);
     try std.testing.expectEqualStrings("c4", rows[2].id);
+}
+
+test "Claude versions of one artifact are one row: same title and project, newest shown, the rest its members" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var v1 = testEntry(.claude, "c1", "one", 10);
+    v1.title = "SigNoz Coverage Gaps";
+    v1.project = "job 5955818e";
+    var v2 = testEntry(.claude, "c2", "two", 30);
+    v2.title = "signoz coverage gaps ";
+    v2.project = "job 5955818e";
+    var v3 = testEntry(.claude, "c3", "three", 20);
+    v3.title = "SigNoz Coverage Gaps";
+    v3.project = "job 5955818e";
+    // Same title in another project, and an untitled file name shared by two different files, stay apart.
+    var other = testEntry(.claude, "c4", "four", 40);
+    other.title = "SigNoz Coverage Gaps";
+    other.project = "Developer";
+    var plain1 = testEntry(.claude, "c5", "five", 5);
+    plain1.title = "x.html";
+    var plain2 = testEntry(.claude, "c6", "six", 6);
+    plain2.title = "x.html";
+    const kiro = testEntry(.kiro, "slug", "kiro", 1);
+    const rows = try mergeScan(a, &.{}, &[_]Entry{ v1, v2, v3, other, plain1, plain2, kiro }, 100);
+    // kiro, the three-version artifact, the other project, two plain files
+    try std.testing.expectEqual(@as(usize, 5), rows.len);
+    var shown: ?Entry = null;
+    for (rows) |r| if (std.mem.eql(u8, r.project, "job 5955818e")) {
+        shown = r;
+    };
+    try std.testing.expectEqualStrings("c2", shown.?.id);
+    try std.testing.expectEqual(@as(u32, 2), shown.?.copies);
+    try std.testing.expectEqual(@as(usize, 2), shown.?.members.len);
+    // The rows already stored collapse the same way, and a second pass changes nothing.
+    const again = try collapseClaude(a, rows);
+    try std.testing.expectEqual(rows.len, again.len);
+    // Stars and folders of an older version move to the row that is shown now.
+    var st = Store.init(std.testing.allocator);
+    defer st.deinit();
+    try st.setStarred("c1", true);
+    try st.setFolder("c1", "Reports");
+    try std.testing.expect(try st.adoptMeta(rows));
+    try std.testing.expect(st.get("c2").?.starred);
+    try std.testing.expectEqualStrings("Reports", st.get("c2").?.folder.?);
 }
 
 test "a source that vanished stays 30 days, marked missing" {

@@ -58,7 +58,7 @@ var tick: u64 = 0;
 pub var on_ready: ?*const fn () void = null;
 
 fn cacheDir(buf: []u8) ?[:0]const u8 {
-    return std.fmt.bufPrintSentinel(buf, "{s}/Library/Caches/MeowTerm/artifact-thumbs", .{fsutil.home()}, 0) catch null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/Library/Caches/{s}/artifact-thumbs", .{ fsutil.home(), if (@import("build_options").dev) "MeowTerm Dev" else "MeowTerm" }, 0) catch null;
 }
 
 fn cacheFile(buf: []u8, key: []const u8, kind: Kind) ?[:0]const u8 {

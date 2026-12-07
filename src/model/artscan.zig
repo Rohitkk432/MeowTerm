@@ -16,6 +16,8 @@ pub const Roots = struct {
     claude: []const u8,
     /// MeowTerm's support folder (the index and the snapshots live here).
     support: []const u8,
+    /// Also read `~/.claude` project and job files as Claude artifacts. Off: Claude artifacts come from claude.ai only.
+    claude_local: bool = true,
 };
 
 pub const max_snapshots = 50;
@@ -54,7 +56,8 @@ fn hashFile(gpa: std.mem.Allocator, path: [:0]const u8, st: fsutil.Stat, prior: 
 pub fn scan(a: std.mem.Allocator, gpa: std.mem.Allocator, roots: Roots, prev: []const Entry) []Entry {
     var out: std.ArrayList(Entry) = .empty;
     scanKiro(a, gpa, roots, prev, &out);
-    scanClaude(a, gpa, roots, prev, &out);
+    if (roots.claude_local) scanClaude(a, gpa, roots, prev, &out);
+    scanClaudeWeb(a, gpa, roots, prev, &out);
     scanWeb(a, gpa, roots, prev, &out);
     return out.toOwnedSlice(a) catch &.{};
 }
@@ -241,6 +244,80 @@ fn scanWeb(a: std.mem.Allocator, gpa: std.mem.Allocator, roots: Roots, prev: []c
     }
 }
 
+// claude.ai artifacts: `<support>/artifact-claudeweb/<key>/meta.json`, `content.<ext>` and `v<N>.<ext>`, written by
+// ui/claudeweb.zig after a sync. One folder per artifact; its versions are the `v<N>` files.
+
+pub const ClaudeWebVersion = struct { file: []const u8, at: i64 };
+pub const ClaudeWebMeta = struct {
+    conv: []const u8,
+    artifact: []const u8,
+    title: []const u8,
+    ext: []const u8,
+    created: i64,
+    updated: i64,
+    url: []const u8,
+    versions: []const ClaudeWebVersion,
+    /// True while the row holds only the "not downloaded" link note.
+    stub: bool = false,
+};
+
+pub fn parseClaudeWebMeta(a: std.mem.Allocator, bytes: []const u8) ?ClaudeWebMeta {
+    const parsed = std.json.parseFromSlice(ClaudeWebMeta, a, bytes, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return null;
+    const m = parsed.value;
+    if (m.ext.len == 0 or m.ext.len > 8 or !art.safeName(m.ext)) return null;
+    if (!std.mem.startsWith(u8, m.url, art.claude_web_prefix)) return null;
+    for (m.versions) |v| if (!art.safeName(v.file)) return null;
+    return m;
+}
+
+fn scanClaudeWeb(a: std.mem.Allocator, gpa: std.mem.Allocator, roots: Roots, prev: []const Entry, out: *std.ArrayList(Entry)) void {
+    const base = z(a, "{s}/artifact-claudeweb", .{roots.support}) orelse return;
+    var names = fsutil.listDir(gpa, base);
+    defer fsutil.freeNames(gpa, &names);
+    for (names.items) |key| {
+        if (!art.safeName(key)) continue;
+        const dir = z(a, "{s}/{s}", .{ base, key }) orelse continue;
+        const mp = z(a, "{s}/meta.json", .{dir}) orelse continue;
+        const mb = fsutil.readFile(gpa, mp, 1 << 20) orelse continue;
+        defer gpa.free(mb);
+        const m = parseClaudeWebMeta(a, mb) orelse continue;
+        const cpath = z(a, "{s}/content.{s}", .{ dir, m.ext }) orelse continue;
+        const cst = fsutil.stat(cpath) orelse continue;
+        var held: ?[]u8 = null;
+        defer if (held) |h| gpa.free(h);
+        const id = a.dupe(u8, key) catch continue;
+        const hash = hashFile(gpa, cpath, cst, prevFor(prev, id, cpath), &held) orelse continue;
+        // Earlier versions are members; the newest version is the row itself.
+        var members: std.ArrayList(art.Member) = .empty;
+        if (m.versions.len > 1) for (m.versions[0 .. m.versions.len - 1], 0..) |v, i| {
+            const vp = z(a, "{s}/{s}", .{ dir, v.file }) orelse continue;
+            const vst = fsutil.stat(vp) orelse continue;
+            const vb = fsutil.readFile(gpa, vp, max_content) orelse continue;
+            defer gpa.free(vb);
+            members.append(a, .{ .id = std.fmt.allocPrint(a, "{s}-v{d}", .{ key, i + 1 }) catch continue, .path = vp, .hash = art.hashHex(vb), .mtime = if (v.at > 0) v.at else vst.mtime }) catch continue;
+        };
+        const n_members: u32 = @intCast(members.items.len);
+        out.append(a, .{
+            .source = .claude,
+            .id = id,
+            .title = if (m.title.len > 0) m.title else m.artifact,
+            .kind = m.ext,
+            .render = art.renderOf(std.fmt.allocPrint(a, "x.{s}", .{m.ext}) catch continue),
+            .path = cpath,
+            .root = dir,
+            .hash = hash,
+            .mtime = if (m.updated > 0) m.updated else cst.mtime,
+            .size = cst.size,
+            .project = "claude.ai",
+            .url = m.url,
+            .added = m.created,
+            .members = members.toOwnedSlice(a) catch &.{},
+            .copies = n_members,
+            .stub = m.stub,
+        }) catch continue;
+    }
+}
+
 pub const Fetched = struct {
     ok: bool,
     msg: [120]u8 = undefined,
@@ -406,7 +483,15 @@ pub fn versionsOf(a: std.mem.Allocator, gpa: std.mem.Allocator, support: []const
         .web => out.append(a, .{ .label = "Fetched", .path = e.path, .mtime = e.mtime, .current = true }) catch return &.{},
         .claude => {
             out.append(a, .{ .label = "Now", .path = e.path, .mtime = e.mtime, .current = true }) catch return &.{};
-            if (snapshotDir(a, support, e.id)) |dir| {
+            // The other files folded into this row are earlier versions of it.
+            for (e.members) |m| {
+                if (std.mem.eql(u8, &m.hash, &e.hash)) continue;
+                out.append(a, .{ .label = if (art.isClaudeWeb(e)) "Earlier version" else "Earlier file", .path = m.path, .mtime = m.mtime, .current = false }) catch continue;
+            }
+            const ids = a.alloc([]const u8, 1 + e.members.len) catch return out.toOwnedSlice(a) catch &.{};
+            ids[0] = e.id;
+            for (e.members, 1..) |m, k| ids[k] = m.id;
+            for (ids) |sid| if (snapshotDir(a, support, sid)) |dir| {
                 var names = fsutil.listDir(gpa, dir);
                 defer fsutil.freeNames(gpa, &names);
                 for (names.items) |n| {
@@ -420,7 +505,7 @@ pub fn versionsOf(a: std.mem.Allocator, gpa: std.mem.Allocator, support: []const
                         .current = false,
                     }) catch continue;
                 }
-            }
+            };
             std.mem.sort(Version, out.items[1..], {}, newerFirst);
         },
     }

@@ -7,6 +7,7 @@
 //! when a scan of the Claude folders gets slow.
 const std = @import("std");
 const u = @import("../app/objc_util.zig");
+const applog = @import("../app/log.zig");
 const objc = u.objc;
 const look = @import("look.zig");
 const draw = @import("draw.zig");
@@ -21,6 +22,7 @@ const history = @import("../model/history.zig");
 const fsutil = @import("../agent/fsutil.zig");
 const paths = @import("../app/paths.zig");
 const web = @import("render/web.zig");
+const claudeweb = @import("claudeweb.zig");
 const resources = @import("../app/resources.zig");
 const artthumb = @import("artthumb.zig");
 const artpreview = @import("../model/artpreview.zig");
@@ -56,8 +58,11 @@ fn supportPath(buf: []u8, name: []const u8) ?[:0]const u8 {
 
 fn ensureLoaded() void {
     art.title_hook = titleHook;
+    claudeweb.notify = webSyncNote;
+    claudeweb.redraw = redrawAll;
     if (loaded) return;
     loaded = true;
+    claudeweb.probe();
     var sb: [600]u8 = undefined;
     const sd = paths.supportDir(&sb) orelse return;
     support_dir = gpa.dupe(u8, sd) catch return;
@@ -68,6 +73,11 @@ fn ensureLoaded() void {
     index.deinit();
     store = r.store;
     index = r.index;
+    // Rows stored by an earlier version may list one artifact once per file: fold them now, before any scan.
+    if (art.collapseClaude(index.arena.allocator(), index.entries)) |rows| {
+        index.entries = rows;
+        _ = store.adoptMeta(rows) catch false;
+    } else |_| {}
     if (r.reset) u.log("artifacts: damaged artifacts.json moved aside", .{});
 }
 
@@ -100,7 +110,12 @@ fn scanWorker() void {
         u.onMain(null, scanDone);
         return;
     };
-    const scanned = artscan.scan(a, gpa, roots, index.entries);
+    var roots2 = roots;
+    roots2.claude_local = runtime.settings.artifacts_claude_local;
+    art.keep_local_claude = roots2.claude_local;
+    const scan_t0 = applog.nowMs();
+    const scanned = artscan.scan(a, gpa, roots2, index.entries);
+    applog.info("artifacts", "scan: {d} entries in {d} ms (claude local scan {s})", .{ scanned.len, applog.nowMs() - scan_t0, if (roots2.claude_local) "on" else "off" });
     const res = gpa.create(ScanResult) catch {
         u.onMain(null, scanDone);
         return;
@@ -116,8 +131,18 @@ fn scanDone(ctx: ?*anyopaque) callconv(.c) void {
         const res: *ScanResult = @ptrCast(@alignCast(c));
         defer gpa.destroy(res);
         // The views hold positions into the old rows: they are made again from the new ones.
+        // A claude.ai artifact that is no longer in the scan was deleted online: its folders, tags and star go too.
+        for (index.entries) |old| if (art.isClaudeWeb(old)) {
+            var found = false;
+            for (res.index.entries) |n| if (std.mem.eql(u8, n.id, old.id)) {
+                found = true;
+                break;
+            };
+            if (!found) store.forget(old.id);
+        };
         index.deinit();
         index = res.index;
+        _ = store.adoptMeta(index.entries) catch false;
         saveAll();
     }
     for (live.items) |v| {
@@ -129,6 +154,17 @@ fn scanDone(ctx: ?*anyopaque) callconv(.c) void {
         rescan_again = false;
         startScan();
     }
+}
+
+var spin_armed = false;
+
+/// Repaints the sidebar spinner while a claude.ai run is going.
+fn spinTick(_: ?*anyopaque) callconv(.c) void {
+    spin_armed = false;
+    if (!claudeweb.busy) return redrawAll();
+    redrawAll();
+    spin_armed = true;
+    u.onMainAfter(100, null, spinTick);
 }
 
 fn redrawAll() void {
@@ -177,6 +213,8 @@ const Act = enum {
     sec_claude,
     sec_web,
     tog_folders,
+    web_signin_side,
+    web_sync_side,
     card,
     card_star,
     card_more,
@@ -562,6 +600,8 @@ fn actTip(act: Act) []const u8 {
     return switch (act) {
         .sortfilter => "Sort and filter (\u{2318}J)",
         .more => "View, rescan, add web artifacts",
+        .web_signin_side => "Sign in to claude.ai",
+        .web_sync_side => "Sync claude.ai artifacts now",
         .card_star => "Star",
         .card_more => "More actions (or right-click)",
         .clear_filters => "Clear all filters",
@@ -693,6 +733,20 @@ fn sideHead(v: *View, y: f64, label: []const u8, count: usize, open: bool, act: 
     if (y + r.h > 0 and y < v.size.h) hit(v, r, act, 0);
 }
 
+/// A compact sidebar action: icon, label, and a short right-aligned status (last sync time, "Syncing...").
+fn webSideRow(v: *View, y: f64, label: []const u8, right: []const u8, sym: [:0]const u8, act: Act, p: theme.Palette) void {
+    const r = u.Rect{ .x = z(8), .y = y, .w = z(side_w) - z(16), .h = z(row_h) - 2 };
+    const cy = y + z(row_h) / 2 - 1;
+    const hot = v.hover != null and v.hover.? == v.nhits;
+    const pressed = hot and claudeweb.clicked_ms != 0 and applog.nowMs() -% claudeweb.clicked_ms < 250;
+    if (pressed) draw.fillRound(r, look.radius.chip, p.accent, 0.25) else if (hot) draw.fillRound(r, look.radius.chip, p.surface_hover, 1);
+    draw.symbolAt(sym, r.x + z(18), cy, z(12), look.weight.regular, p.secondary, 1);
+    const rw = draw.textWidth(right, z(look.font.caption), .regular);
+    draw.textMid(label, r.x + z(34), cy, r.w - z(44) - rw, z(look.font.label), p.secondary, .regular);
+    draw.textMid(right, r.x + r.w - rw - z(8), cy, rw + 4, z(look.font.caption), if (claudeweb.busy) p.accent else p.tertiary, .regular);
+    if (y + r.h > 0 and y < v.size.h) hit(v, r, act, 0);
+}
+
 fn drawSidebar(v: *View, b: u.Rect, p: theme.Palette) void {
     const sw = z(side_w);
     draw.fillRect(.{ .x = 0, .y = 0, .w = sw, .h = b.h }, p.surface, 1);
@@ -738,6 +792,29 @@ fn drawSidebar(v: *View, b: u.Rect, p: theme.Palette) void {
         }
     }
     y += z(10);
+    // claude.ai: sign-in state and sync, always at hand.
+    const signed = claudeweb.isSignedIn();
+    webSideRow(v, y, if (signed) "claude.ai: signed in" else "Sign in to claude.ai", if (signed and !claudeweb.busy) "Sync now" else "", "person.crop.circle", if (signed) .web_sync_side else .web_signin_side, p);
+    y += rh;
+    var tbuf: [40]u8 = undefined;
+    var sbuf: [48]u8 = undefined;
+    const spin = "\u{280B}\u{2819}\u{2839}\u{2838}\u{283C}\u{2834}\u{2826}\u{2827}\u{2807}\u{280F}";
+    const fi: usize = @intCast((applog.nowMs() / 100) % 10);
+    var pbuf: [40]u8 = undefined;
+    const when: []const u8 = if (claudeweb.progressText(&pbuf, true)) |t| t else switch (claudeweb.runState()) {
+        .checking => std.fmt.bufPrint(&sbuf, "{s} Checking...", .{spin[fi * 3 ..][0..3]}) catch "Checking...",
+        .syncing => std.fmt.bufPrint(&sbuf, "{s} Syncing...", .{spin[fi * 3 ..][0..3]}) catch "Syncing...",
+        .idle => if (claudeweb.last_sync > 0)
+            std.fmt.bufPrint(&sbuf, "{s}{s}", .{ if (claudeweb.last_was_check) "checked " else "", history.ageText(&tbuf, fsutil.now(), claudeweb.last_sync) }) catch "synced"
+        else
+            "never",
+    };
+    if (claudeweb.busy and !spin_armed) {
+        spin_armed = true;
+        u.onMainAfter(100, null, spinTick);
+    }
+    webSideRow(v, y, "Sync claude.ai", when, "arrow.triangle.2.circlepath", .web_sync_side, p);
+    y += rh + z(10);
     v.side_max = @max(0, y + v.side_scroll - b.h);
 }
 
@@ -810,7 +887,7 @@ fn drawLibrary(v: *View, b: u.Rect, p: theme.Palette) void {
 
 fn drawEmpty(v: *View, area: u.Rect, p: theme.Palette) void {
     const filtered = filtersOf(v).count() > 0;
-    const msg: []const u8 = if (v.qlen > 0 or filtered) "Nothing matches the search and filters." else if (index.entries.len == 0 and scanning) "Reading Kiro and Claude folders..." else if (v.sel == .inbox) "The Inbox is empty." else if (v.sel == .web) "No web artifacts yet. Use the ... button, Add web artifacts." else "Nothing here yet.";
+    const msg: []const u8 = if (v.qlen > 0 or filtered) "Nothing matches the search and filters." else if (index.entries.len == 0 and scanning) "Reading Kiro and Claude folders..." else if (v.sel == .inbox) "The Inbox is empty." else if (v.sel == .web) "No web pages yet. ... > Add web artifacts saves a page by its address. Your claude.ai artifacts are under Claude."else if (v.sel == .claude) "No claude.ai artifacts yet. Use ... > Sign in to claude.ai, close that window, then ... > Sync claude.ai now." else "Nothing here yet.";
     draw.textMid(msg, area.x + z(24), area.y + z(40), area.w - z(48), z(look.font.body), p.tertiary, .regular);
 }
 
@@ -832,6 +909,7 @@ fn drawChips(v: *View, e: art.Entry, x: f64, cy: f64, right: f64, p: theme.Palet
         cx += drawBadge(cx, cy, std.fmt.bufPrint(&lb, "also in {s}", .{s.label()}) catch "also in", p.tertiary);
     };
     if (e.isMissing() and cx + 60 < right) cx += drawBadge(cx, cy, "missing", p.danger);
+    if (e.stub and cx + 110 < right) cx += drawBadge(cx, cy, "Not downloaded", p.warning);
     if (e.source == .kiro and e.auto_registered and !e.pinned and e.folder.len == 0 and cx + 100 < right) {
         if (!(store.get(e.id) != null and (store.get(e.id).?.kept or store.get(e.id).?.folder != null))) cx += drawBadge(cx, cy, "may be pruned by Kiro", p.warning);
     }
@@ -902,7 +980,7 @@ fn drawThumb(t: artthumb.Thumb, e: art.Entry, r: u.Rect, p: theme.Palette) void 
     draw.fillRound(r, look.radius.chip, p.background, 1);
     draw.saveState();
     draw.clipRound(r, look.radius.chip);
-    switch (t) {
+    switch (if (e.stub) artthumb.Thumb.none else t) {
         .image => |img| {
             const sz = u.obj(img).getProperty(u.Size, "size");
             if (sz.w >= 1 and sz.h >= 1) {
@@ -932,7 +1010,7 @@ fn drawThumb(t: artthumb.Thumb, e: art.Entry, r: u.Rect, p: theme.Palette) void 
 
 fn drawKind(e: art.Entry, r: u.Rect, p: theme.Palette) void {
     draw.symbolAt(kindSymbol(e), r.x + r.w / 2, r.y + r.h / 2 - z(8), z(26), look.weight.regular, p.tertiary, 1);
-    draw.textMid(e.kind, r.x + z(10), r.y + r.h - z(14), r.w - z(20), z(look.font.caption), p.tertiary, .regular);
+    draw.textMid(if (e.stub) "Not downloaded" else e.kind, r.x + z(10), r.y + r.h - z(14), r.w - z(20), z(look.font.caption), p.tertiary, .regular);
 }
 
 fn drawList(v: *View, area: u.Rect, p: theme.Palette) void {
@@ -1226,6 +1304,8 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
             v.sel_flen = n;
             select(v, .folder);
         },
+        .web_signin_side => claudeweb.signIn(),
+        .web_sync_side => claudeweb.sync(),
         .tog_folders => v.side_folders_open = !(v.side_folders_open or v.sel == .folder),
         .card => {
             v.lit = h.arg;
@@ -1327,6 +1407,10 @@ const M = struct {
     const web_copy: i64 = 19;
     const add_web: i64 = 20;
     const about_claude: i64 = 21;
+    const web_signin: i64 = 39;
+    const web_sync: i64 = 40;
+    const web_probe: i64 = 41;
+    const web_cancel: i64 = 42;
     const view_grid: i64 = 22;
     const view_list: i64 = 23;
     const rescan: i64 = 24;
@@ -1454,7 +1538,13 @@ fn showMore(v: *View, w: *Win) void {
         .{ .rule = true },
         .{ .title = "New folder...", .tag = M.new_folder, .glyph = "folder.badge.plus" },
         .{ .title = "Add web artifacts...", .enabled = !web_busy, .tag = M.add_web, .glyph = "globe" },
-        .{ .title = "Import Claude web... (not available)", .enabled = false, .tag = 0 },
+        .{ .title = "Sign in to claude.ai...", .tag = M.web_signin, .glyph = "person.crop.circle" },
+        .{ .title = switch (claudeweb.runState()) {
+            .idle => "Sync claude.ai now",
+            .checking => "Checking claude.ai... (click to sync now)",
+            .syncing => "Cancel claude.ai sync",
+        }, .enabled = true, .tag = if (claudeweb.runState() == .syncing) M.web_cancel else M.web_sync, .glyph = "arrow.triangle.2.circlepath" },
+        .{ .title = "Probe claude.ai API", .tag = M.web_probe, .glyph = "stethoscope" },
         .{ .title = "About Claude web artifacts", .tag = M.about_claude, .glyph = "info.circle" },
     };
     overlay.showMenu(w.ns, v.view, .{ .x = v.more_rect.x, .y = v.more_rect.y + v.more_rect.h + z(4) }, &items, v, menuPick);
@@ -1670,6 +1760,10 @@ fn menuPick(ctx: ?*anyopaque, tag: i64) void {
             return select(v, .folder);
         },
         M.add_web => return askWebUrls(v, w),
+        M.web_signin => return claudeweb.signIn(),
+        M.web_sync => return claudeweb.sync(),
+        M.web_cancel => return claudeweb.cancel(),
+        M.web_probe => return claudeweb.apiProbe(),
         M.about_claude => return overlay.alert(w.ns, "Claude web artifacts", claude_web_note),
         else => {},
     }
@@ -1677,7 +1771,16 @@ fn menuPick(ctx: ?*anyopaque, tag: i64) void {
     doItem(v, w, ei, tag);
 }
 
-const claude_web_note = "Artifacts you made on claude.ai are private to your account. MeowTerm does not ask for your password, read browser cookies or use tokens, and it has no sign-in window, so it cannot pull them. Local Claude Code files are indexed already. A claude.ai artifact you published has a public address: add it with Add web artifacts. That saves the page as the server sends it; a page that draws itself with scripts after loading may be saved as an empty shell.";
+const claude_web_note = "Claude artifacts come from claude.ai. Sign in to claude.ai opens a window with macOS's own web view; you sign in there. MeowTerm never reads the cookies or tokens: Sync runs a script inside that page, lists your conversations and saves the artifacts found in them, versions included. An artifact deleted online is removed here after one confirmation. The claude.ai endpoints are not documented and may change; a failed sync changes nothing. Pages added by address stay under Web.";
+
+/// A line from the claude.ai sync: shown in every open Artifacts tab; a finished sync rescans the library.
+fn webSyncNote(text: []const u8, finished: bool) void {
+    for (live.items) |v| setNote(v, "{s}", .{text});
+    if (finished) {
+        if (scanning) rescan_again = true else startScan();
+    }
+    redrawAll();
+}
 
 fn sortChanged(v: *View) void {
     saveAll();
@@ -2275,6 +2378,7 @@ fn exportZip(v: *View, e: art.Entry) void {
 
 /// Opens the Artifacts library tab in `w` (the one that is open already is selected).
 pub fn show(w: *Win, _: ?[]const u8) void {
+    claudeweb.checkOnOpen();
     if (showLibrary(w)) |v| {
         if (v.open and !v.fixed) {
             closeViewer(v);
