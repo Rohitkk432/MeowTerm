@@ -3,6 +3,7 @@
 //! message. This file builds the two request lines and reads the answer; the process runs in the manager.
 //! The request is experimental in the CLI: when the answer does not parse the meters show a dash.
 const std = @import("std");
+const control = @import("control.zig");
 
 pub const init_line = "{\"type\":\"control_request\",\"request_id\":\"mt1\",\"request\":{\"subtype\":\"initialize\"}}";
 pub const usage_line = "{\"type\":\"control_request\",\"request_id\":\"mt2\",\"request\":{\"subtype\":\"get_usage\",\"skip_behaviors\":true}}";
@@ -87,6 +88,42 @@ pub const script =
     "(cat \"$1\"; i=0; while [ $i -lt 40 ]; do grep -q '\"mt2\"' \"$2\" 2>/dev/null && break; sleep 0.5; i=$((i+1)); done) " ++
     "| claude -p --input-format stream-json --output-format stream-json --verbose 2>/dev/null | tee \"$2\"\n";
 
+/// Folders installers put `claude` in: the native installer's `~/.local/bin`, the older local install, Homebrew.
+/// `{h}` is the home folder.
+pub const install_dirs = [_][]const u8{ "{h}/.local/bin", "{h}/.claude/local", "/opt/homebrew/bin", "/usr/local/bin" };
+
+/// The line the login shell runs to ask Claude, owned by the caller. An app started from the Finder has a bare PATH,
+/// and a non-interactive login shell never reads `.zshrc`, where the native installer puts `~/.local/bin` on PATH:
+/// without help `claude` was not found and the meters never showed. So PATH is the interactive shell's
+/// (`login_path`, null while it is not known yet), then the install folders; `prefix` (`agent-path`, from
+/// `control.pathPrefix`) goes in front of both.
+pub fn shellLine(gpa: std.mem.Allocator, login_path: ?[]const u8, home: []const u8, prefix: []const u8, script_p: []const u8, req_p: []const u8, out_p: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    if (login_path) |lp| if (lp.len > 0) {
+        try out.appendSlice(gpa, "export PATH=");
+        try control.quote(&out, gpa, lp);
+        try out.appendSlice(gpa, "; ");
+    };
+    try out.appendSlice(gpa, "export PATH=\"$PATH\"");
+    for (install_dirs) |d| {
+        try out.append(gpa, ':');
+        if (std.mem.startsWith(u8, d, "{h}")) {
+            const dir = try std.fmt.allocPrint(gpa, "{s}{s}", .{ home, d[3..] });
+            defer gpa.free(dir);
+            try control.quote(&out, gpa, dir);
+        } else try control.quote(&out, gpa, d);
+    }
+    try out.appendSlice(gpa, "; ");
+    try out.appendSlice(gpa, prefix);
+    try out.appendSlice(gpa, "sh ");
+    for ([_][]const u8{ script_p, req_p, out_p }, 0..) |a, i| {
+        if (i > 0) try out.append(gpa, ' ');
+        try control.quote(&out, gpa, a);
+    }
+    return out.toOwnedSlice(gpa);
+}
+
 /// "resets in 2 h 10 min", "resets in 3 d 4 h", "resets soon". Empty when the window gave no time.
 pub fn resetText(buf: []u8, resets_at: i64, now: i64) []const u8 {
     if (resets_at <= 0) return "";
@@ -135,4 +172,27 @@ test "no answer, an error and unavailable limits" {
     try std.testing.expect(err.signed_out);
     const none = parse(gpa, "{\"response\":{\"subtype\":\"success\",\"request_id\":\"mt2\",\"response\":{\"rate_limits_available\":false}}}").?;
     try std.testing.expect(none.five_hour == null);
+}
+
+test "usage shell line puts the login PATH and install folders on PATH" {
+    const gpa = std.testing.allocator;
+    const line = try shellLine(gpa, "/usr/bin:/Users/me/.local/bin", "/Users/me", "", "/s/usage.sh", "/s/req.txt", "/s/it's.txt");
+    defer gpa.free(line);
+    try std.testing.expectEqualStrings(
+        "export PATH='/usr/bin:/Users/me/.local/bin'; " ++
+            "export PATH=\"$PATH\":'/Users/me/.local/bin':'/Users/me/.claude/local':'/opt/homebrew/bin':'/usr/local/bin'; " ++
+            "sh '/s/usage.sh' '/s/req.txt' '/s/it'\\''s.txt'",
+        line,
+    );
+}
+
+test "usage shell line without a login PATH keeps agent-path in front" {
+    const gpa = std.testing.allocator;
+    const prefix = try control.pathPrefix(gpa, "/opt/claude/bin");
+    defer gpa.free(prefix);
+    const line = try shellLine(gpa, null, "/h", prefix, "a", "b", "c");
+    defer gpa.free(line);
+    try std.testing.expect(std.mem.startsWith(u8, line, "export PATH=\"$PATH\":'/h/.local/bin'"));
+    const at = std.mem.indexOf(u8, line, "export PATH='/opt/claude/bin':\"$PATH\"; sh 'a' 'b' 'c'").?;
+    try std.testing.expect(at > 0);
 }

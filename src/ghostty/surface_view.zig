@@ -11,6 +11,7 @@ const window = @import("../ui/window.zig");
 const commands = @import("../ui/commands.zig");
 const sendsel = @import("../ui/sendsel.zig");
 const bridge = @import("../ipc/app_host.zig");
+const droptext = @import("../model/droptext.zig");
 const objc = u.objc;
 const gpa = std.heap.c_allocator;
 
@@ -127,6 +128,21 @@ pub const Surface = struct {
         _ = c.ghostty_surface_key(h, input);
     }
 
+    /// Types what pasteboard `pb` holds, as a drop on this terminal does (see `dropText`), and focuses it. Returns the
+    /// text typed, owned by the caller (the E2E `test.drop` reports it); null when nothing was typed.
+    pub fn drop(self: *Surface, pb: objc.Object) ?[]u8 {
+        if (self.handle == null) return null;
+        const text = dropText(pb) orelse return null;
+        if (text.len == 0) {
+            gpa.free(text);
+            return null;
+        }
+        // The drop lands where the user aimed: that pane takes focus, as a click would.
+        focus.surface(self.view);
+        self.sendText(text);
+        return text;
+    }
+
     /// Surfaces never leave the window: an inactive one is hidden and occluded (DESIGN R6).
     pub fn setVisible(self: *Surface, visible: bool) void {
         if (self.shown == visible) return;
@@ -182,6 +198,7 @@ pub fn create(o: CreateOpts) !*Surface {
     try live.append(gpa, s);
     errdefer unregister(s);
     view.setInstanceVariable("mt_state", objc.Object.fromId(@as(u.Id, @ptrCast(s))));
+    registerDrops(view);
 
     var cfg = c.ghostty_surface_config_new();
     cfg.platform_tag = c.GHOSTTY_PLATFORM_MACOS;
@@ -248,6 +265,10 @@ fn defineViewClass() objc.Class {
         .{ "copy:", copy },
         .{ "paste:", paste },
         .{ "selectAll:", selectAll },
+        // NSDraggingDestination
+        .{ "draggingEntered:", draggingEntered },
+        .{ "draggingUpdated:", draggingEntered },
+        .{ "performDragOperation:", performDragOperation },
         // NSTextInputClient
         .{ "hasMarkedText", hasMarkedText },
         .{ "markedRange", markedRange },
@@ -618,6 +639,91 @@ fn scrollWheel(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     const mods: c_int = (if (precise) @as(c_int, 1) else 0) | (momentum << 1);
     c.ghostty_surface_mouse_scroll(h, x, y, mods);
 }
+
+// Drag and drop: a dropped file types its path (escaped for the shell), so a screenshot dragged onto an agent's
+// prompt is attached; an image with no file (one dragged from a browser) is saved to the temp folder first and its
+// path typed; a link or plain text types itself. Nothing is sent with Return: the user reviews and submits.
+
+const pb_file_url = "public.file-url";
+const pb_url = "public.url";
+const pb_text = "public.utf8-plain-text";
+const pb_png = "public.png";
+const pb_tiff = "public.tiff";
+
+fn registerDrops(view: objc.Object) void {
+    const types = [_]objc.Object{ u.str(pb_file_url), u.str(pb_url), u.str(pb_png), u.str(pb_tiff), u.str(pb_text) };
+    var ids: [types.len]u.Id = undefined;
+    for (types, 0..) |t, i| ids[i] = t.value;
+    const arr = u.cls("NSArray").msgSend(objc.Object, "arrayWithObjects:count:", .{ &ids, @as(u64, types.len) });
+    view.msgSend(void, "registerForDraggedTypes:", .{arr.value});
+}
+
+/// NSDragOperationCopy: the drop adds text, it never moves the file.
+fn draggingEntered(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) u64 {
+    return if (state(self).handle != null) 1 else 0;
+}
+
+fn performDragOperation(self: u.Id, _: u.Sel, info: u.Id) callconv(.c) bool {
+    const s = state(self);
+    const text = s.drop(u.obj(info).msgSend(objc.Object, "draggingPasteboard", .{})) orelse return false;
+    gpa.free(text);
+    return true;
+}
+
+/// The text a drop types, owned by the caller; null when the pasteboard holds nothing usable.
+pub fn dropText(pb: objc.Object) ?[]u8 {
+    if (filePaths(pb)) |t| return t;
+    if (savedImagePath(pb)) |t| return t;
+    for ([_][:0]const u8{ pb_url, pb_text }) |ty| {
+        const ns = pb.msgSend(u.Id, "stringForType:", .{u.str(ty).value});
+        if (ns != null) return gpa.dupe(u8, u.utf8(u.obj(ns))) catch null;
+    }
+    return null;
+}
+
+/// The dropped files' paths, escaped and joined; null when the drop has no file.
+fn filePaths(pb: objc.Object) ?[]u8 {
+    const classes = u.cls("NSArray").msgSend(objc.Object, "arrayWithObject:", .{u.cls("NSURL").value});
+    const yes = u.cls("NSNumber").msgSend(objc.Object, "numberWithBool:", .{true});
+    const opts = u.cls("NSDictionary").msgSend(objc.Object, "dictionaryWithObject:forKey:", .{ yes.value, u.str("NSPasteboardURLReadingFileURLsOnlyKey").value });
+    const urls = pb.msgSend(u.Id, "readObjectsForClasses:options:", .{ classes.value, opts.value });
+    if (urls == null) return null;
+    const n = u.obj(urls).msgSend(u64, "count", .{});
+    if (n == 0) return null;
+    var list: std.ArrayList([]const u8) = .empty;
+    defer list.deinit(gpa);
+    for (0..n) |i| {
+        const url = u.obj(urls).msgSend(objc.Object, "objectAtIndex:", .{@as(u64, i)});
+        const path = url.msgSend(u.Id, "path", .{});
+        if (path != null) list.append(gpa, u.utf8(u.obj(path))) catch return null;
+    }
+    if (list.items.len == 0) return null;
+    return droptext.joinPaths(gpa, list.items) catch null;
+}
+
+/// An image dropped without a file: written as PNG to the temp folder, and that path, escaped. Null when the drop
+/// has no image or the file could not be written.
+fn savedImagePath(pb: objc.Object) ?[]u8 {
+    var data = pb.msgSend(u.Id, "dataForType:", .{u.str(pb_png).value});
+    if (data == null) {
+        const tiff = pb.msgSend(u.Id, "dataForType:", .{u.str(pb_tiff).value});
+        if (tiff == null) return null;
+        const rep = u.cls("NSBitmapImageRep").msgSend(u.Id, "imageRepWithData:", .{tiff});
+        if (rep == null) return null;
+        const props = u.cls("NSDictionary").msgSend(objc.Object, "dictionary", .{});
+        // NSBitmapImageFileTypePNG
+        data = u.obj(rep).msgSend(u.Id, "representationUsingType:properties:", .{ @as(u64, 4), props.value });
+        if (data == null) return null;
+    }
+    const tmp = u.utf8(u.cls("NSFileManager").msgSend(objc.Object, "defaultManager", .{}).msgSend(objc.Object, "temporaryDirectory", .{}).msgSend(objc.Object, "path", .{}));
+    var nb: [1200]u8 = undefined;
+    const path = droptext.imageName(&nb, tmp, @intFromFloat(CFAbsoluteTimeGetCurrent() * 1000.0)) orelse return null;
+    if (!u.obj(data).msgSend(bool, "writeToFile:atomically:", .{ u.strn(path).value, true })) return null;
+    u.log("drop: image saved to the temp folder", .{});
+    return droptext.joinPaths(gpa, &.{path}) catch null;
+}
+
+extern fn CFAbsoluteTimeGetCurrent() f64;
 
 // NSTextInputClient
 

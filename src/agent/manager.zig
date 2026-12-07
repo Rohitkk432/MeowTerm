@@ -1918,7 +1918,7 @@ fn usageWorker() void {
     defer q1.deinit(gpa);
     const prefix = control.pathPrefix(gpa, cfg().agent_path) catch return;
     defer gpa.free(prefix);
-    const inner = std.fmt.allocPrint(gpa, "{s}sh '{s}' '{s}' '{s}'", .{ prefix, script_p, req_p, out_p }) catch return;
+    const inner = usage.shellLine(gpa, loginPath(), fsutil.home(), prefix, script_p, req_p, out_p) catch return;
     defer gpa.free(inner);
     control.quote(&q1, gpa, inner) catch return;
     var q2: std.ArrayList(u8) = .empty;
