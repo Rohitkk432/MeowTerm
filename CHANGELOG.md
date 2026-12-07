@@ -2,6 +2,18 @@
 
 All notable changes to MeowTerm are recorded here. The version is set in `build.zig.zon`.
 
+## 0.4.2
+
+Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install updates from Settings > Updates.
+
+### Added
+
+- Terminal drops: dropping a file onto a terminal types its path at the prompt. Dropped links and text are typed in as well. Contributed by Keshav Malik (pull request #2).
+
+### Fixed
+
+- Claude usage meters did not show a number when the app was started from the Finder and `claude` was on the PATH only through `.zshrc`. The usage probe now uses the interactive login shell's PATH, followed by the usual install folders. Contributed by Keshav Malik (pull request #2).
+
 ## 0.4.1
 
 Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install updates from Settings > Updates.
