@@ -146,11 +146,6 @@ pub fn paused(now: i64, enabled: bool, floor_mb: u32) ?Reason {
     return decide(recent(now), enabled, floor_mb);
 }
 
-/// The most agents MeowTerm starts: 0 means no limit.
-pub fn agentLimitReached(running: usize, max: u32) bool {
-    return max != 0 and running >= max;
-}
-
 /// "7.9 GB", "512 MB", or "-" for a value macOS did not give.
 pub fn bytesText(buf: []u8, v: ?u64) []const u8 {
     const b = v orelse return "-";
@@ -191,11 +186,4 @@ test "guard: off does nothing, pressure pauses, the floor pauses, unknown number
     try std.testing.expectEqual(Reason.below_floor, decide(.{ .pressure = .normal, .available = 900 * mb }, true, 1024).?);
     try std.testing.expect(decide(.{ .pressure = .normal, .available = 900 * mb }, true, 0) == null);
     try std.testing.expect(decide(.{}, true, 4096) == null);
-}
-
-test "agent limit: zero is unlimited, else running at the limit is full" {
-    try std.testing.expect(!agentLimitReached(100, 0));
-    try std.testing.expect(!agentLimitReached(3, 4));
-    try std.testing.expect(agentLimitReached(4, 4));
-    try std.testing.expect(agentLimitReached(5, 4));
 }

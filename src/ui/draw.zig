@@ -28,6 +28,12 @@ pub fn fillDot(cx: f64, cy: f64, d: f64, c: theme.Color) void {
     path.msgSend(void, "fill", .{});
 }
 
+pub fn fillDotAlpha(cx: f64, cy: f64, d: f64, c: theme.Color, a: f64) void {
+    const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithOvalInRect:", .{u.Rect{ .x = cx - d / 2, .y = cy - d / 2, .w = d, .h = d }});
+    col(c, a).msgSend(void, "setFill", .{});
+    path.msgSend(void, "fill", .{});
+}
+
 pub fn strokeRound(r: u.Rect, radius: f64, c: theme.Color, alpha: f64, width: f64) void {
     // A stroke is centred on the path, so the path sits half a line inside the rectangle.
     const inset = u.Rect{ .x = r.x + width / 2, .y = r.y + width / 2, .w = r.w - width, .h = r.h - width };
@@ -239,6 +245,36 @@ pub fn ringProgress(cx: f64, cy: f64, d: f64, frac: ?f64, c: theme.Color, track:
     path.msgSend(void, "stroke", .{});
 }
 
+/// A history graph in `r`: `vals` oldest first, right-aligned, scaled to `top` (the largest value when `top` is 0, at
+/// least 1). A faint area under a 1.2 pt line. Draws nothing for fewer than two values.
+pub fn sparkline(r: u.Rect, vals: []const u64, top: f64, max_n: usize, c: theme.Color) void {
+    if (vals.len < 2 or max_n < 2) return;
+    var hi: f64 = top;
+    if (hi <= 0) for (vals) |v| {
+        hi = @max(hi, @as(f64, @floatFromInt(v)));
+    };
+    hi = @max(hi, 1);
+    const step = r.w / @as(f64, @floatFromInt(max_n - 1));
+    const x0 = r.x + r.w - step * @as(f64, @floatFromInt(vals.len - 1));
+    const line = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPath", .{});
+    const area = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPath", .{});
+    area.msgSend(void, "moveToPoint:", .{u.Point{ .x = x0, .y = r.y + r.h }});
+    for (vals, 0..) |v, k| {
+        const f = std.math.clamp(@as(f64, @floatFromInt(v)) / hi, 0.0, 1.0);
+        const pt = u.Point{ .x = x0 + step * @as(f64, @floatFromInt(k)), .y = r.y + r.h - f * (r.h - 1) };
+        if (k == 0) line.msgSend(void, "moveToPoint:", .{pt}) else line.msgSend(void, "lineToPoint:", .{pt});
+        area.msgSend(void, "lineToPoint:", .{pt});
+    }
+    area.msgSend(void, "lineToPoint:", .{u.Point{ .x = r.x + r.w, .y = r.y + r.h }});
+    area.msgSend(void, "closePath", .{});
+    col(c, 0.18).msgSend(void, "setFill", .{});
+    area.msgSend(void, "fill", .{});
+    line.msgSend(void, "setLineWidth:", .{@as(f64, 1.2)});
+    line.msgSend(void, "setLineJoinStyle:", .{@as(u64, 1)});
+    col(c, 0.95).msgSend(void, "setStroke", .{});
+    line.msgSend(void, "stroke", .{});
+}
+
 pub fn text(s: []const u8, x: f64, y: f64, w: f64, size: f64, c: theme.Color, bold: bool) void {
     textFace(s, x, y, w, size, c, if (bold) .bold else .regular);
 }
@@ -447,8 +483,8 @@ pub fn providerLogo(p: logos.Provider, cx: f64, cy: f64, size: f64, tint: theme.
 }
 
 /// The logo, or a dot in the provider's colour when there is none.
-pub fn providerMark(claude: bool, cx: f64, cy: f64, size: f64, tint: theme.Color, fallback: theme.Color) void {
-    if (!providerLogo(if (claude) .claude else .kiro, cx, cy, size, tint)) fillDot(cx, cy, size * 0.7, fallback);
+pub fn providerMark(p: anytype, cx: f64, cy: f64, size: f64, tint: theme.Color, fallback: theme.Color) void {
+    if (!providerLogo(@as(logos.Provider, @enumFromInt(@intFromEnum(p))), cx, cy, size, tint)) fillDot(cx, cy, size * 0.7, fallback);
 }
 
 /// The reference design's corner marks (M8) over a panel of `r`, in `c`, grown to `progress`.

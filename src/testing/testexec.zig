@@ -109,6 +109,15 @@ fn run(a: std.mem.Allocator, req: tc.Request, cmd: tc.Cmd, out: *proto.Out) anye
             try out.key("command");
             try out.str(cmd_line);
         },
+        .claudeweb => |w| {
+            @import("../ui/claudeweb.zig").testSync(w.url, w.timeout_ms);
+        },
+        .claudeweb_check => @import("../ui/claudeweb.zig").testCheck(),
+        .claudeweb_status => {
+            const cw = @import("../ui/claudeweb.zig");
+            try out.key("busy");
+            try out.raw(if (cw.busy) "true" else "false");
+        },
         .drop => |d| {
             const ns = pickWindow(req.win) orelse return error.NoWindow;
             const s = dropTarget(ns) orelse return error.NoElement;

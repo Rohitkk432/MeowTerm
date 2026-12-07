@@ -218,6 +218,9 @@ pub fn screenNeedsApproval(p: Provider, screen: []const u8) bool {
                 if (std.mem.indexOf(u8, l, "Do you want to") != null or std.mem.indexOf(u8, l, "Would you like to") != null) ask = true;
                 if (std.mem.indexOf(u8, l, "1. Yes") != null) yes = true;
             },
+            // Codex shows its approval prompt only on screen and writes nothing for it to the rollout file, so
+            // "needs you" is not claimed for Codex.
+            .codex => {},
             .kiro => {
                 if (std.ascii.findIgnoreCase(l, "allow this") != null or std.ascii.findIgnoreCase(l, "trust") != null) ask = true;
                 if (std.mem.indexOf(u8, l, "(y/n") != null or std.mem.indexOf(u8, l, "[y/n") != null) yes = true;
@@ -404,12 +407,20 @@ pub fn idleLong(tab: Tab, now: i64, limit_s: i64) bool {
     return stateSecs(tab, now) >= limit_s;
 }
 
+pub fn nameOf(p: Provider) []const u8 {
+    return switch (p) {
+        .claude => "Claude",
+        .kiro => "Kiro",
+        .codex => "Codex",
+    };
+}
+
 /// The sidebar row's two lines. `a` is "Claude · model" (tooltip and VoiceOver). `b` is the row's second line:
 /// "Working · 4m · Edit view.zig", "Needs you · 2m · api" or "Idle · 18m · docs", then " · 2 agents" for sub-agents.
 /// While the agent works the last tool replaces the folder; with no tool known the folder stays.
 pub fn detailLines(buf1: []u8, buf2: []u8, folder: []const u8, tab: Tab, now: i64) ?struct { a: []const u8, b: []const u8 } {
     const r = tab.reading orelse return null;
-    const name = if (r.provider == .claude) "Claude" else "Kiro";
+    const name = nameOf(r.provider);
     const a = if (r.modelName()) |m| std.fmt.bufPrint(buf1, "{s} · {s}", .{ name, m }) catch name else name;
     const base = std.fs.path.basename(folder);
     const state = rowState(tab);
@@ -442,7 +453,7 @@ pub fn oldestWaiting(since: []const i64) ?usize {
 
 /// The question's body when a tab with an agent is closed: what it is doing, for how long, and how to get it back.
 pub fn closeBody(buf: []u8, provider: Provider, state: RowState, secs: i64, resumable: bool) []const u8 {
-    const name = if (provider == .claude) "Claude" else "Kiro";
+    const name = nameOf(provider);
     var eb: [12]u8 = undefined;
     const t = elapsedText(&eb, secs);
     var w = std.Io.Writer.fixed(buf);

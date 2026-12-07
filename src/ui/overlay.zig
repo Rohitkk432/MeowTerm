@@ -37,6 +37,13 @@ pub const Host = struct {
     tip_len: usize = 0,
     tip_shown: bool = false,
     pointer: u.Point = .{ .x = 0, .y = 0 },
+    /// The hover card (usage, resources): a dark bubble with a pointer, drawn by `card_ops`. Not blocking.
+    card: ?objc.Object = null,
+    card_ops: ?*const CardOps = null,
+    card_gen: u64 = 0,
+    card_body: u.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    card_arrow_x: f64 = 0,
+    card_arrow_up: bool = false,
 
     fn blocking(self: *const Host) bool {
         return self.menu != null or self.dialog != null or self.pop != null;
@@ -47,6 +54,7 @@ var hosts: std.ArrayList(*Host) = .empty;
 var host_class: ?objc.Class = null;
 var scrim_class: ?objc.Class = null;
 var tip_class: ?objc.Class = null;
+var card_class: ?objc.Class = null;
 var menu_class: ?objc.Class = null;
 var dialog_class: ?objc.Class = null;
 var chrome_class: ?objc.Class = null;
@@ -83,8 +91,13 @@ fn hostOf(self: u.Id) ?*Host {
 /// The host's own hit test: nothing is hit while only a tooltip shows, so clicks reach the app below.
 fn hostHit(self: u.Id, _: u.Sel, p: u.Point) callconv(.c) u.Id {
     const h = hostOf(self) orelse return null;
-    if (!h.blocking()) return null;
     const v = u.obj(self);
+    if (!h.blocking()) {
+        // Only a hover card takes the pointer; everything else falls through to the app below.
+        const c = h.card orelse return null;
+        const local = v.msgSend(u.Point, "convertPoint:fromView:", .{ p, v.getProperty(u.Id, "superview") });
+        return c.msgSend(u.Id, "hitTest:", .{local});
+    }
     const local = v.msgSend(u.Point, "convertPoint:fromView:", .{ p, v.getProperty(u.Id, "superview") });
     const subs = v.getProperty(objc.Object, "subviews");
     var i = subs.msgSend(u64, "count", .{});
@@ -110,6 +123,14 @@ fn ensureClasses() void {
         .{ "acceptsFirstMouse:", yesArg },
     }, null);
     tip_class = u.defineClass("NSView", "MTOvTip", "mt_ptr", .{ .{ "isFlipped", flipped }, .{ "drawRect:", tipDraw }, .{ "hitTest:", nilHit } }, null);
+    card_class = u.defineClass("NSView", "MTOvCard", "mt_ptr", .{
+        .{ "isFlipped", flipped },
+        .{ "drawRect:", cardDraw },
+        .{ "mouseDown:", cardDown },
+        .{ "mouseEntered:", cardEntered },
+        .{ "mouseExited:", cardExited },
+        .{ "acceptsFirstMouse:", yesArg },
+    }, null);
     menu_class = u.defineClass("NSView", "MTOvMenu", "mt_ptr", .{
         .{ "isFlipped", flipped },
         .{ "drawRect:", menuDraw },
@@ -158,7 +179,10 @@ fn ensureClasses() void {
 
 /// The host of a window, made on first use. Null when the window has no content view yet.
 pub fn hostFor(ns: objc.Object) ?*Host {
-    for (hosts.items) |h| if (h.ns.value == ns.value) return h;
+    for (hosts.items) |h| if (h.ns.value == ns.value) {
+        raise(h);
+        return h;
+    };
     ensureClasses();
     const cv = ns.getProperty(u.Id, "contentView");
     if (cv == null) return null;
@@ -171,6 +195,24 @@ pub fn hostFor(ns: objc.Object) ?*Host {
     u.obj(cv).msgSend(void, "addSubview:", .{view.value});
     hosts.append(gpa, h) catch {};
     return h;
+}
+
+/// Puts the window's overlay layer in front again. Settings builds and swaps pages after the layer was made, and a menu,
+/// a tip, a dialog or a popover that was already open would then be drawn behind the page: call this after adding views.
+pub fn raiseHost(ns: objc.Object) void {
+    for (hosts.items) |h| if (h.ns.value == ns.value) raise(h);
+}
+
+/// Keeps the host above every sibling in the content view. The host is added once, but pages, tab views and panels
+/// are added to the same content view later (Settings builds its pages on demand), and a layer that lives in the host
+/// would then sit behind them. Cheap when the host is already last.
+fn raise(h: *Host) void {
+    const sup = h.view.getProperty(u.Id, "superview");
+    if (sup == null) return;
+    const last = u.obj(sup).getProperty(objc.Object, "subviews").msgSend(objc.Object, "lastObject", .{});
+    if (last.value == h.view.value) return;
+    // NSWindowAbove (1) relative to nil: to the front of the siblings.
+    u.obj(sup).msgSend(void, "addSubview:positioned:relativeTo:", .{ h.view.value, @as(i64, 1), @as(?*anyopaque, null) });
 }
 
 /// A window is closing: its host goes with it.
@@ -417,6 +459,7 @@ fn tipFire(ctx: ?*anyopaque) callconv(.c) void {
 }
 
 fn showTip(h: *Host) void {
+    raise(h);
     const text = h.tip_text[0..h.tip_len];
     // A tooltip of several lines (a tab: title, folder, agent) is as wide as its widest line and as tall as its lines.
     var w: f64 = 0;
@@ -448,6 +491,19 @@ pub fn hideTip(h: *Host) void {
     h.tip_shown = false;
 }
 
+/// Replaces the text of the tooltip on screen without hiding it (live readings). Does nothing when none is shown.
+pub fn refreshTip(ns: objc.Object, new_text: []const u8) void {
+    for (hosts.items) |h| if (h.ns.value == ns.value) {
+        const v = h.tip orelse return;
+        if (!h.tip_shown) return;
+        const n = @min(new_text.len, h.tip_text.len);
+        @memcpy(h.tip_text[0..n], new_text[0..n]);
+        h.tip_len = n;
+        v.msgSend(void, "setNeedsDisplay:", .{true});
+        return;
+    };
+}
+
 fn tipDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const h = hostOf(self) orelse return;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
@@ -470,6 +526,148 @@ fn tipDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
 /// A one-line tooltip keeps the regular face; the title of a longer one is semibold.
 fn tipFace(text: []const u8) draw.Face {
     return if (std.mem.indexOfScalar(u8, text, '\n') != null) .semibold else .regular;
+}
+
+// Hover card
+
+/// What a hover card shows. `draw` paints the content inside `body` (view coordinates, top left origin); `click` gets
+/// a point in the same space.
+pub const CardOps = struct {
+    draw: *const fn (body: u.Rect) void,
+    click: *const fn (p: u.Point) void,
+};
+
+const card_arrow_w: f64 = 18;
+const card_arrow_h: f64 = 9;
+const card_gap: f64 = 4;
+const card_hide_ms: u64 = 220;
+
+/// Shows a card of `w` by `h` points next to `anchor` (host coordinates, the ring or icon under the pointer): above it
+/// when there is room, else below, its pointer aimed at the anchor's centre. Replaces any card already shown.
+pub fn showCard(ns: objc.Object, anchor: u.Rect, w: f64, h: f64, ops: *const CardOps) void {
+    const host = hostFor(ns) orelse return;
+    if (host.card != null) removeCard(host);
+    const hb = hostBounds(host);
+    const total_h = h + card_arrow_h;
+    const up = anchor.y - card_gap - total_h < 4; // no room above: the card goes below and points up
+    const cx = anchor.x + anchor.w / 2;
+    const x = std.math.clamp(cx - w / 2, 8, @max(8, hb.w - w - 8));
+    const y = if (up) anchor.y + anchor.h + card_gap else anchor.y - card_gap - total_h;
+    host.card_body = .{ .x = 0, .y = if (up) card_arrow_h else 0, .w = w, .h = h };
+    host.card_arrow_x = std.math.clamp(cx - x, 22, w - 22);
+    host.card_arrow_up = up;
+    host.card_ops = ops;
+    const v = card_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = x, .y = y, .w = w, .h = total_h }});
+    v.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(host))));
+    addTracking(v, v.value);
+    host.view.msgSend(void, "addSubview:", .{v.value});
+    floatShadow(v);
+    fadeIn(v);
+    host.card = v;
+    host.card_gen += 1;
+}
+
+fn removeCard(h: *Host) void {
+    h.card_gen += 1;
+    if (h.card) |v| {
+        v.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
+        fadeOutRemove(v);
+        h.card = null;
+    }
+    h.card_ops = null;
+}
+
+pub fn hideCard(ns: objc.Object) void {
+    for (hosts.items) |h| if (h.ns.value == ns.value) {
+        removeCard(h);
+    };
+}
+
+/// Whether the card on screen is the one drawn by `ops`.
+pub fn cardShown(ns: objc.Object, ops: *const CardOps) bool {
+    for (hosts.items) |h| if (h.ns.value == ns.value) return h.card != null and h.card_ops == ops;
+    return false;
+}
+
+/// The pointer is over the source or the card: cancels a scheduled hide.
+pub fn cardKeep(ns: objc.Object) void {
+    for (hosts.items) |h| if (h.ns.value == ns.value) {
+        h.card_gen += 1;
+    };
+}
+
+const CardTimer = struct { host: *Host, gen: u64 };
+
+/// The pointer left the source or the card: the card goes after a short grace unless the pointer is back.
+pub fn cardLeave(ns: objc.Object) void {
+    for (hosts.items) |h| if (h.ns.value == ns.value) {
+        if (h.card == null) return;
+        h.card_gen += 1;
+        const t = gpa.create(CardTimer) catch return;
+        t.* = .{ .host = h, .gen = h.card_gen };
+        u.onMainAfter(card_hide_ms, t, cardTimerFire);
+        return;
+    };
+}
+
+fn cardTimerFire(ctx: ?*anyopaque) callconv(.c) void {
+    const t: *CardTimer = @ptrCast(@alignCast(ctx.?));
+    defer gpa.destroy(t);
+    var alive = false;
+    for (hosts.items) |h| if (h == t.host) {
+        alive = true;
+    };
+    if (alive and t.host.card_gen == t.gen) removeCard(t.host);
+}
+
+/// Redraws the card on screen (live readings).
+pub fn refreshCard(ns: objc.Object) void {
+    for (hosts.items) |h| if (h.ns.value == ns.value) {
+        if (h.card) |v| v.msgSend(void, "setNeedsDisplay:", .{true});
+    };
+}
+
+fn cardDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
+    const h = hostOf(self) orelse return;
+    const ops = h.card_ops orelse return;
+    const body = h.card_body;
+    // Near black on every theme, like the notch: a fixed object.
+    const fill = theme.Color.rgb(0x0a, 0x0c, 0x0f);
+    draw.fillRound(body, look.z(look.radius.card), fill, 0.98);
+    draw.strokeRound(body, look.z(look.radius.card), theme.Color.rgb(0xff, 0xff, 0xff), 0.10, look.stroke.hairline);
+    // The pointer: a small triangle on the side facing the anchor.
+    const ax = h.card_arrow_x;
+    const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPath", .{});
+    if (h.card_arrow_up) {
+        path.msgSend(void, "moveToPoint:", .{u.Point{ .x = ax - card_arrow_w / 2, .y = body.y + 0.5 }});
+        path.msgSend(void, "lineToPoint:", .{u.Point{ .x = ax, .y = 0 }});
+        path.msgSend(void, "lineToPoint:", .{u.Point{ .x = ax + card_arrow_w / 2, .y = body.y + 0.5 }});
+    } else {
+        const by = body.y + body.h;
+        path.msgSend(void, "moveToPoint:", .{u.Point{ .x = ax - card_arrow_w / 2, .y = by - 0.5 }});
+        path.msgSend(void, "lineToPoint:", .{u.Point{ .x = ax, .y = by + card_arrow_h }});
+        path.msgSend(void, "lineToPoint:", .{u.Point{ .x = ax + card_arrow_w / 2, .y = by - 0.5 }});
+    }
+    path.msgSend(void, "closePath", .{});
+    draw.col(fill, 0.98).msgSend(void, "setFill", .{});
+    path.msgSend(void, "fill", .{});
+    ops.draw(body);
+}
+
+fn cardDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const h = hostOf(self) orelse return;
+    const ops = h.card_ops orelse return;
+    ops.click(pointerOf(self, ev));
+}
+
+fn cardEntered(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    const h = hostOf(self) orelse return;
+    h.card_gen += 1;
+}
+
+fn cardExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    const h = hostOf(self) orelse return;
+    cardLeave(h.ns);
 }
 
 // Context menu

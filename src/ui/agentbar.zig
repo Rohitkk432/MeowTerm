@@ -1,7 +1,7 @@
 //! The strip under a terminal: launch buttons while the tab runs no agent,
 //! and the agent bar while it does. Both are 28 points high so the terminal never resizes when an agent
 //! starts. The bar holds the mode, model and effort chips, the session id with Copy, the context meter,
-//! Remote Control, Stop, Reload, Stay Awake, the usage gauge and meters, and the queue of picks made
+//! Remote Control, Stop, Reload, Stay Awake and the queue of picks made
 //! while the agent works. Layout and shedding are pure (agent/bar_layout.zig); every click ends in
 //! agent/manager.zig, which types into the CLI only when the screen allows it.
 const std = @import("std");
@@ -20,7 +20,8 @@ const manager = @import("../agent/manager.zig");
 const runtime = @import("../ghostty/runtime.zig");
 const history_ui = @import("historyui.zig");
 const fsutil = @import("../agent/fsutil.zig");
-const usage = @import("../agent/usage.zig");
+const notch = @import("notch.zig");
+const trustflow = @import("trustflow.zig");
 const ll = @import("../agent/launch_layout.zig");
 const history = @import("../model/history.zig");
 const gitwatch = @import("../agent/gitwatch.zig");
@@ -34,6 +35,7 @@ var view_class: ?objc.Class = null;
 var hover_part: ?Part = null;
 /// The part of the launch strip under the pointer.
 var hover_launch: ?ll.Kind = null;
+var hover_ring: ?manager.Provider = null;
 
 /// Provider marks: Claude's orange and Kiro's grey, each darkened on a light theme to stay readable.
 extern fn CFAbsoluteTimeGetCurrent() f64;
@@ -57,6 +59,18 @@ pub fn claudeColor() theme.Color {
 
 pub fn kiroColor() theme.Color {
     return if (window.palette.is_light) theme.Color.rgb(0x55, 0x56, 0x5e) else theme.Color.rgb(0xc9, 0xc9, 0xd1);
+}
+
+pub fn codexColor() theme.Color {
+    return if (window.palette.is_light) theme.Color.rgb(0x0e, 0x8a, 0x6c) else theme.Color.rgb(0x4a, 0xd0, 0xa8);
+}
+
+pub fn providerColor(p: manager.Provider) theme.Color {
+    return switch (p) {
+        .claude => claudeColor(),
+        .kiro => kiroColor(),
+        .codex => codexColor(),
+    };
 }
 
 fn onListing() void {
@@ -110,8 +124,8 @@ fn z(v: f64) f64 {
 /// The strip's height for the active tab: the bar, the launch buttons, or nothing.
 pub fn heightFor(w: *Win) f64 {
     const c = &runtime.settings;
-    if (manager.entryOfActive(w) != null) return if (c.agent_bar) z(bl.height) else 0;
-    if (manager.enabled(.claude) or manager.enabled(.kiro)) return z(bl.height);
+    if (manager.entryOfActive(w) != null) return if (c.agent_bar) @max(z(bl.height), notch.minBarHeight()) else 0;
+    if (manager.enabled(.claude) or manager.enabled(.kiro) or manager.enabled(.codex)) return @max(z(bl.height), notch.minBarHeight());
     return 0;
 }
 
@@ -120,6 +134,7 @@ var last_height: f64 = -1;
 fn onChange(w: *Win) void {
     if (w.dead) return;
     w.agent_view.msgSend(void, "setNeedsDisplay:", .{true});
+    notch.refreshCard(w.ns);
     const h = heightFor(w);
     const shown = !w.agent_view.getProperty(bool, "isHidden");
     if ((h > 0) != shown or h != w.agent_height) panel.layoutColumn(w);
@@ -179,7 +194,6 @@ fn build(w: *Win, e: *manager.Entry, width: f64, f: *Frame) void {
     f.* = .{ .plan = .{}, .input = .{} };
     const r = e.reading() orelse return;
     const now = fsutil.now();
-    const c = &runtime.settings;
     const mid = r.modeId() orelse (if (r.provider == .claude) "default" else "vibe");
     const pend_mode = e.pending.value(.mode);
     setStr(&f.mode, &f.mode_len, "{s}{s}", .{ control.modeTitle(r.provider, pend_mode orelse mid), if (pend_mode != null or e.busy_job) " · pending" else "" });
@@ -207,15 +221,11 @@ fn build(w: *Win, e: *manager.Entry, width: f64, f: *Frame) void {
     if (r.working) f.input.set(.stop, btn, btn);
     f.input.set(.reload, btn, btn);
     f.input.set(.awake, btn, btn);
-    f.input.set(.gauge, btn, btn);
-    if (c.agent_bar_meters) {
-        f.input.set(.meters, meterWidth(), z(20));
-    }
     if (!e.pending.isEmpty()) {
         setStr(&f.queue, &f.queue_len, "Queued", .{});
         f.input.set(.queue, draw.textWidth("Queued", z(look.font.caption), .regular) + z(16), z(16));
     }
-    f.plan = bl.plan(width, f.input);
+    f.plan = bl.plan(@max(0, width - notch.reserved()), f.input);
     _ = w;
 }
 
@@ -228,9 +238,13 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     draw.fillRect(b, p.background, 1);
     draw.fillRect(.{ .x = 0, .y = 0, .w = b.w, .h = look.stroke.hairline }, p.text, look.alpha.border);
     if (manager.entryOfActive(w)) |e| {
-        if (e.reading() != null) return drawBar(w, e, b, p);
+        if (e.reading() != null) {
+            drawBar(w, e, b, p);
+            return notch.paint(b, p, hover_ring);
+        }
     }
     drawLaunch(w, b, p);
+    notch.paint(b, p, hover_ring);
 }
 
 fn chip(x: f64, wd: f64, cy: f64, label: []const u8, sym: [:0]const u8, hot: bool, show_label: bool) void {
@@ -294,7 +308,7 @@ fn drawBar(w: *Win, e: *manager.Entry, b: u.Rect, p: theme.Palette) void {
             .reload => iconButton(it.x, it.w, cy, "arrow.clockwise", hot, false),
             .awake => iconButton(it.x, it.w, cy, if (manager.awake_state == .holding) "cup.and.heat.waves" else "cup.and.saucer", hot, manager.awake_state == .holding),
             .gauge => iconButton(it.x, it.w, cy, "gauge.with.dots.needle.33percent", hot, false),
-            .meters => drawMeters(it.x + z(look.agent_bar.meters_inset), cy, hot, p),
+            .meters => {},
             .queue => {
                 const qh = z(look.agent_bar.queue_h);
                 const rr = u.Rect{ .x = it.x, .y = cy - qh / 2, .w = it.w, .h = qh };
@@ -305,10 +319,19 @@ fn drawBar(w: *Win, e: *manager.Entry, b: u.Rect, p: theme.Palette) void {
     }
 }
 
+fn chevOf(p: manager.Provider) ll.Kind {
+    return switch (p) {
+        .claude => .claude_chev,
+        .kiro => .kiro_chev,
+        .codex => .codex_chev,
+    };
+}
+
 fn provOf(k: ll.Kind) ?manager.Provider {
     return switch (k) {
         .claude, .claude_chev => .claude,
         .kiro, .kiro_chev => .kiro,
+        .codex, .codex_chev => .codex,
         else => null,
     };
 }
@@ -343,6 +366,7 @@ fn launchFrame(w: *Win, width: f64) LaunchFrame {
     var in = ll.Input{ .chev = z(look.agent_bar.launch_chev_w) };
     if (manager.enabled(.claude)) in.claude = chipMainW(.claude);
     if (manager.enabled(.kiro)) in.kiro = chipMainW(.kiro);
+    if (manager.enabled(.codex)) in.codex = chipMainW(.codex);
     const cwd = w.model.activeCwd(w.model.active);
     if (cwd) |folder| if (folder.len > 0) {
         manager.ensureListing(600);
@@ -369,11 +393,11 @@ fn launchFrame(w: *Win, width: f64) LaunchFrame {
             in.cont_min = z(look.agent_bar.cont_min);
         }
     };
-    f.plan = ll.plan(width, in);
+    f.plan = ll.plan(@max(0, width - notch.reserved()), in);
     return f;
 }
 
-const launch_providers = [_]manager.Provider{ .claude, .kiro };
+const launch_providers = [_]manager.Provider{ .claude, .kiro, .codex };
 
 fn launchHot(k: ll.Kind) bool {
     return hover_launch != null and hover_launch.? == k;
@@ -396,21 +420,21 @@ fn drawLaunch(w: *Win, b: u.Rect, p: theme.Palette) void {
     const f = launchFrame(w, b.w);
     for (f.plan.items[0..f.plan.n]) |it| {
         switch (it.kind) {
-            .claude, .kiro => {
+            .claude, .kiro, .codex => {
                 const prov = provOf(it.kind).?;
-                const cv = f.plan.find(if (prov == .claude) .claude_chev else .kiro_chev).?;
+                const cv = f.plan.find(chevOf(prov)).?;
                 const whole = u.Rect{ .x = it.x, .y = cy - ch / 2, .w = it.w + cv.w, .h = ch };
                 const ok = manager.installed(prov);
                 draw.fillRound(whole, z(look.radius.control), p.surface, look.alpha.chip_rest);
                 if (launchHot(it.kind)) draw.fillRound(.{ .x = it.x, .y = whole.y, .w = it.w, .h = ch }, z(look.radius.control), p.surface_hover, look.alpha.tool_hover);
-                if (launchHot(if (prov == .claude) .claude_chev else .kiro_chev)) draw.fillRound(.{ .x = cv.x, .y = whole.y, .w = cv.w, .h = ch }, z(look.radius.control), p.surface_hover, look.alpha.tool_hover);
+                if (launchHot(chevOf(prov))) draw.fillRound(.{ .x = cv.x, .y = whole.y, .w = cv.w, .h = ch }, z(look.radius.control), p.surface_hover, look.alpha.tool_hover);
                 draw.strokeRound(whole, z(look.radius.control), p.text, look.alpha.border, look.stroke.hairline);
                 draw.fillRect(.{ .x = cv.x, .y = whole.y + z(look.space.sm), .w = look.stroke.hairline, .h = ch - 2 * z(look.space.sm) }, p.text, look.alpha.border);
-                draw.providerMark(prov == .claude, it.x + z(look.agent_bar.mark_x), cy, z(look.agent_bar.mark), if (ok) p.text else p.tertiary, if (prov == .claude) claudeColor() else kiroColor());
+                draw.providerMark(prov, it.x + z(look.agent_bar.mark_x), cy, z(look.agent_bar.mark), if (ok) p.text else p.tertiary, providerColor(prov));
                 draw.textMid(control.providerName(prov), it.x + z(look.agent_bar.label_x), cy, it.w - z(look.agent_bar.label_x), z(look.font.label), if (ok) p.text else p.tertiary, .medium);
                 draw.symbolAt("chevron.down", cv.x + cv.w / 2, cy, z(look.font.caption - 2), look.weight.medium, p.tertiary, 1);
             },
-            .claude_chev, .kiro_chev => {},
+            .claude_chev, .kiro_chev, .codex_chev => {},
             .folder => {
                 const r = u.Rect{ .x = it.x, .y = cy - ch / 2, .w = it.w, .h = ch };
                 draw.fillRound(r, ch / 2, p.text, look.alpha.pill_rest);
@@ -457,6 +481,12 @@ fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     const p = pointOf(self, ev);
     var changed = false;
+    const ring = notch.ringAt(b, p.x, p.y);
+    if (ring != hover_ring) {
+        hover_ring = ring;
+        changed = true;
+        notch.hoverRing(u.obj(self), w.ns, ring);
+    } else if (ring != null) notch.hoverRing(u.obj(self), w.ns, ring);
     if (manager.entryOfActive(w)) |e| {
         const part = partAt(w, e, b, p.x);
         changed = part != hover_part;
@@ -472,6 +502,8 @@ fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
 }
 
 fn mouseExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    if (winOf(self)) |w| notch.leave(w.ns);
+    hover_ring = null;
     hover_part = null;
     hover_launch = null;
     u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
@@ -481,6 +513,8 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const w = winOf(self) orelse return;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     const p = pointOf(self, ev);
+    // A click on a ring asks for a fresh reading (Kiro: at most every 15 minutes). It never opens Settings.
+    if (notch.ringAt(b, p.x, p.y)) |prov| return manager.requestUsage(prov);
     if (manager.entryOfActive(w)) |e| {
         var f: Frame = undefined;
         build(w, e, b.w, &f);
@@ -494,14 +528,14 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const option = u.obj(ev).getProperty(u64, "modifierFlags") & (1 << 19) != 0;
     const f = launchFrame(w, b.w);
     switch (kind) {
-        .claude, .kiro => {
+        .claude, .kiro, .codex => {
             const prov = provOf(kind).?;
             if (!manager.installed(prov)) return notInstalled(w, prov);
             // Option-click continues the last chat of this folder, when there is one.
             if (option) if (lastIn(w, prov)) |last| return manager.launchResume(w, last);
             manager.launch(w, prov);
         },
-        .claude_chev, .kiro_chev => {
+        .claude_chev, .kiro_chev, .codex_chev => {
             const prov = provOf(kind).?;
             if (!manager.installed(prov)) return notInstalled(w, prov);
             const cv = f.plan.find(kind).?;
@@ -513,7 +547,11 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
 }
 
 fn notInstalled(w: *Win, prov: manager.Provider) void {
-    overlay.alert(w.ns, "Not installed", if (prov == .claude) "Claude Code was not found. Install it from its website, then open a new tab." else "Kiro CLI was not found. Install it from its website, then open a new tab.");
+    overlay.alert(w.ns, "Not installed", switch (prov) {
+        .claude => "Claude Code was not found. Install it from its website, then open a new tab.",
+        .kiro => "Kiro CLI was not found. Install it from its website, then open a new tab.",
+        .codex => "Codex CLI was not found. Install it from its website, then open a new tab.",
+    });
 }
 
 /// The newest chat of `prov` in the active tab's folder.
@@ -530,19 +568,24 @@ fn chevronMenu(w: *Win, view_u: u.Id, prov: manager.Provider, at: u.Point) void 
     const last = lastIn(w, prov);
     const cont_title: []const u8 = if (last) |l| (std.fmt.bufPrint(&tb, "Continue last in this folder: {s}", .{history.displayTitle(manager.storePtr(), l)}) catch "Continue last in this folder") else "Continue last in this folder";
     const base = T_LAUNCH + @as(i64, @intFromEnum(prov)) * 10;
+    const cwd = w.model.activeCwd(w.model.active);
+    const trustable = if (cwd) |c| trustflow.needsTrust(prov, c) else false;
     const items = [_]overlay.Item{
         .{ .title = "New session", .tag = base },
         .{ .title = cont_title, .tag = base + 1, .enabled = last != null },
         .{ .title = "Pick from History", .tag = base + 2 },
+        .{ .rule = true },
+        .{ .title = "Trust this folder\u{2026}", .tag = base + 3, .enabled = trustable },
     };
     popUp(w, u.obj(view_u), at, &items);
 }
 
 fn launchPicked(w: *Win, code: i64) void {
-    const prov: manager.Provider = @enumFromInt(@as(u1, @intCast(@divTrunc(code, 10))));
+    const prov: manager.Provider = @enumFromInt(@as(u2, @intCast(@divTrunc(code, 10))));
     switch (@mod(code, 10)) {
         0 => manager.launch(w, prov),
         1 => if (lastIn(w, prov)) |l| manager.launchResume(w, l),
+        3 => if (w.model.activeCwd(w.model.active)) |c| trustflow.trustFolder(w.ns, prov, c, null),
         else => history_ui.openFor(w, prov),
     }
 }
@@ -559,7 +602,7 @@ const T_MORE_MODELS: i64 = 3999;
 var menu_win: ?*Win = null;
 
 fn launchMenu(w: *Win, view_u: u.Id, at: u.Point) void {
-    var items: [2]overlay.Item = undefined;
+    var items: [3]overlay.Item = undefined;
     var n: usize = 0;
     for (launch_providers) |p| {
         if (!manager.enabled(p)) continue;
@@ -594,6 +637,10 @@ fn barClick(w: *Win, e: *manager.Entry, part: Part, at: u.Point, view_u: u.Id) v
                 items[n] = .{ .rule = true };
                 items[n + 1] = .{ .title = "More models…", .tag = T_MORE_MODELS };
                 n += 2;
+            } else if (r.provider == .codex) {
+                // Codex lists its models itself: `/model` opens its own picker.
+                items[0] = .{ .title = "Choose in the CLI", .tag = T_MORE_MODELS };
+                n = 1;
             } else {
                 const list = manager.kiroModels();
                 for (list, 0..) |m, i| {
@@ -611,6 +658,10 @@ fn barClick(w: *Win, e: *manager.Entry, part: Part, at: u.Point, view_u: u.Id) v
         .effort => {
             const levels = control.effortLevels(r.provider);
             var items: [8]overlay.Item = undefined;
+            if (r.provider == .codex) {
+                items[0] = .{ .title = "Choose in the CLI", .tag = T_MORE_MODELS };
+                return popUp(w, view, at, items[0..1]);
+            }
             for (levels, 0..) |l, i| items[i] = .{ .title = l, .tag = T_EFFORT + @as(i64, @intCast(i)), .checked = if (r.effortName()) |cur| std.mem.eql(u8, cur, l) else false };
             popUp(w, view, at, items[0..levels.len]);
         },
@@ -625,7 +676,7 @@ fn barClick(w: *Win, e: *manager.Entry, part: Part, at: u.Point, view_u: u.Id) v
             popUp(w, view, at, &items);
         },
         .context => {},
-        .gauge, .meters => usageMenu(w, view, at),
+        .gauge, .meters => {},
         .queue => {
             var items: [1]overlay.Item = .{.{ .title = "Picks wait until the turn ends", .enabled = false }};
             popUp(w, view, at, &items);
@@ -676,123 +727,11 @@ fn popUp(w: *Win, view: objc.Object, at: u.Point, items: []const overlay.Item) v
     _ = at.y;
 }
 
-// Plan usage meters: a small bar and a percent for Claude's 5-hour window and its week. Kiro bills in
-// credits, so it has no meter and shows no dash.
-
-const meter_bar_w = 34.0;
-const meter_bar_h = 4.0;
-
-const Seg = struct { label: []const u8, pct: f64 };
-
-fn segments(out: *[2]Seg) usize {
-    const ur = manager.usage_reading orelse return 0;
-    var n: usize = 0;
-    if (ur.five_hour) |v| {
-        out[n] = .{ .label = "5h", .pct = v };
-        n += 1;
-    }
-    if (ur.week) |v| {
-        out[n] = .{ .label = "7d", .pct = v };
-        n += 1;
-    }
-    return n;
-}
-
-/// What the meters say when there is no number to draw.
-fn meterStatus() []const u8 {
-    const ur = manager.usage_reading orelse return if (manager.usage_failed) "Usage unavailable" else "Reading usage…";
-    return if (ur.signed_out) "Claude signed out" else "No plan limits";
-}
-
-fn segW(s: Seg) f64 {
-    const fs = z(look.font.caption);
-    return draw.textWidth(s.label, fs, .regular) + z(look.space.xs) + z(meter_bar_w) + z(look.space.xs) + draw.textWidth("100%", fs, .regular);
-}
-
-fn meterWidth() f64 {
-    var segs: [2]Seg = undefined;
-    const n = segments(&segs);
-    const inset = z(look.agent_bar.meters_inset);
-    if (n == 0) return draw.textWidth(meterStatus(), z(look.font.caption), .regular) + inset;
-    var wd: f64 = inset;
-    for (segs[0..n], 0..) |s, i| wd += segW(s) + (if (i > 0) z(look.space.lg) else 0);
-    return wd;
-}
-
-fn drawMeters(x0: f64, cy: f64, hot: bool, p: theme.Palette) void {
-    const fs = z(look.font.caption);
-    var segs: [2]Seg = undefined;
-    const n = segments(&segs);
-    if (n == 0) return draw.textMid(meterStatus(), x0, cy, 400, fs, if (hot) p.text else p.tertiary, .regular);
-    var x = x0;
-    for (segs[0..n]) |s| {
-        const lw = draw.textWidth(s.label, fs, .regular);
-        draw.textMid(s.label, x, cy, lw + 2, fs, p.tertiary, .regular);
-        x += lw + z(look.space.xs);
-        const bw = z(meter_bar_w);
-        const bh = z(meter_bar_h);
-        draw.fillRound(.{ .x = x, .y = cy - bh / 2, .w = bw, .h = bh }, bh / 2, p.text, 0.12);
-        const frac = std.math.clamp(s.pct / 100, 0, 1);
-        if (frac > 0) draw.fillRound(.{ .x = x, .y = cy - bh / 2, .w = @max(bh, bw * frac), .h = bh }, bh / 2, meterColor(frac, p), 1);
-        x += bw + z(look.space.xs);
-        var pb: [8]u8 = undefined;
-        const pct = std.fmt.bufPrint(&pb, "{d:.0}%", .{s.pct}) catch "";
-        draw.textMid(pct, x, cy, draw.textWidth("100%", fs, .regular) + 2, fs, if (hot) p.text else p.secondary, .regular);
-        x += draw.textWidth("100%", fs, .regular) + z(look.space.lg);
-    }
-}
-
-var usage_tip: [220]u8 = undefined;
-
-/// The hover text: each window's use and its reset time.
-fn usageTip() []const u8 {
-    const ur = manager.usage_reading orelse return meterStatus();
-    if (ur.signed_out) return "Claude is signed out. Use /login in the CLI.";
-    var rb: [2][40]u8 = undefined;
-    const now = fsutil.now();
-    var len: usize = 0;
-    inline for (.{ .{ "5-hour limit", ur.five_hour, ur.five_hour_resets }, .{ "Weekly limit", ur.week, ur.week_resets } }, 0..) |row, i| {
-        if (row[1]) |v| {
-            const rt = usage.resetText(&rb[i], row[2], now);
-            const s = std.fmt.bufPrint(usage_tip[len..], "{s}{s}: {d:.0}% used{s}{s}", .{ if (len > 0) "\n" else "", row[0], v, if (rt.len > 0) " · " else "", rt }) catch "";
-            len += s.len;
-        }
-    }
-    return if (len == 0) "Claude has no plan limits to show" else usage_tip[0..len];
-}
-
-fn usageMenu(w: *Win, view: objc.Object, at: u.Point) void {
-    var bufs: [4][64]u8 = undefined;
-    var items: [4]overlay.Item = undefined;
-    var n: usize = 0;
-    if (manager.usage_reading) |ur| {
-        if (ur.five_hour) |p| {
-            items[n] = .{ .title = std.fmt.bufPrint(&bufs[n], "Claude, 5 hours: {d:.0}% used", .{p}) catch "", .enabled = false };
-            n += 1;
-        }
-        if (ur.week) |p| {
-            items[n] = .{ .title = std.fmt.bufPrint(&bufs[n], "Claude, week: {d:.0}% used", .{p}) catch "", .enabled = false };
-            n += 1;
-        }
-        if (ur.signed_out) {
-            items[n] = .{ .title = "Claude is signed out. Use /login in the CLI.", .enabled = false };
-            n += 1;
-        }
-    }
-    if (n == 0) {
-        items[0] = .{ .title = "No reading yet. It refreshes every 3 minutes.", .enabled = false };
-        n = 1;
-    }
-    items[n] = .{ .title = "Kiro: credits only, no meter", .enabled = false };
-    n += 1;
-    popUp(w, view, at, items[0..n]);
-}
-
 fn menuPicked(_: ?*anyopaque, tag: i64) void {
     const w = menu_win orelse return;
     if (w.dead) return;
     if (tag >= T_LAUNCH) return launchPicked(w, tag - T_LAUNCH);
-    if (tag >= T_PROVIDER and tag < T_MODE) return manager.launch(w, @enumFromInt(@as(u1, @intCast(tag - T_PROVIDER))));
+    if (tag >= T_PROVIDER and tag < T_MODE) return manager.launch(w, @enumFromInt(@as(u2, @intCast(tag - T_PROVIDER))));
     const e = manager.entryOfActive(w) orelse return;
     const r = e.reading() orelse return;
     if (tag >= T_MODE and tag < T_MODEL) {
@@ -835,6 +774,7 @@ fn contextTip(e: *manager.Entry) []const u8 {
 fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
     const w = winOf(self) orelse return null;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
+    if (notch.ringAt(b, p.x, p.y) != null) return null; // the ring has its own card
     if (manager.entryOfActive(w)) |e| {
         const part = partAt(w, e, b, p.x) orelse return null;
         return switch (part) {
@@ -847,16 +787,15 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
             .stop => "Stop (⌘.)",
             .reload => "Reload the agent (⌘R)",
             .awake => manager.awakeLine(&awake_tip),
-            .gauge => "Plan usage",
-            .meters => usageTip(),
+            .gauge, .meters => null,
             .queue => "Picks made while the agent works run when the turn ends",
         };
     }
     const kind = launchAt(w, b, p) orelse return null;
     if (runtime.settings.agent_launch == .menu) return "Start an agent in this terminal";
     return switch (kind) {
-        .claude, .kiro => if (manager.installed(provOf(kind).?)) "Start a new chat here. Option-click continues the last one in this folder." else "Not installed",
-        .claude_chev, .kiro_chev => "New session, continue the last one, or pick from History",
+        .claude, .kiro, .codex => if (manager.installed(provOf(kind).?)) "Start a new chat here. Option-click continues the last one in this folder." else "Not installed",
+        .claude_chev, .kiro_chev, .codex_chev => "New session, continue the last one, or pick from History",
         .folder => w.model.activeCwd(w.model.active),
         .cont => "Resume the newest chat of this folder",
     };

@@ -247,6 +247,10 @@ pub const sidebar = struct {
     pub const find_h: f64 = 28;
     /// Same 30 square as the title row's buttons (`title_row.button`), so the two rows match.
     pub const strip_button: f64 = 30;
+    /// The resource pill at the bottom: the gap above it.
+    pub const mon_gap: f64 = 6;
+    /// Refresh of the readings, in milliseconds.
+    pub const mon_interval_ms: u64 = 2000;
     pub const drag_threshold: f64 = 4;
     /// Mark box of a tab and where it starts in the row.
     pub const mark_x: f64 = 12;

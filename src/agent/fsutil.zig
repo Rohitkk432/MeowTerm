@@ -34,6 +34,16 @@ pub fn claudeDir(buf: []u8) ?[]const u8 {
     return std.fmt.bufPrint(buf, "{s}/.claude", .{home()}) catch null;
 }
 
+/// Codex's home: `$CODEX_HOME`, else `~/.codex`.
+pub fn codexDir(buf: []u8) ?[]const u8 {
+    if (env("CODEX_HOME")) |d| {
+        if (d.len > buf.len) return null;
+        @memcpy(buf[0..d.len], d);
+        return buf[0..d.len];
+    }
+    return std.fmt.bufPrint(buf, "{s}/.codex", .{home()}) catch null;
+}
+
 pub fn pathZ(buf: []u8, comptime fmt: []const u8, args: anytype) ?[:0]const u8 {
     return std.fmt.bufPrintSentinel(buf, fmt, args, 0) catch null;
 }

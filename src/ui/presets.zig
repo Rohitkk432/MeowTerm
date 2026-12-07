@@ -30,11 +30,12 @@ pub fn list(a: std.mem.Allocator) []persist.PresetInfo {
 
 /// "3 tabs · Claude · Kiro" for a row.
 pub fn detail(buf: []u8, p: persist.PresetInfo) []const u8 {
-    return std.fmt.bufPrint(buf, "{d} {s}{s}{s}", .{
+    return std.fmt.bufPrint(buf, "{d} {s}{s}{s}{s}", .{
         p.tabs,
         if (p.tabs == 1) "tab" else "tabs",
         if (p.claude > 0) " \u{b7} Claude" else "",
         if (p.kiro > 0) " \u{b7} Kiro" else "",
+        if (p.codex > 0) " \u{b7} Codex" else "",
     }) catch "";
 }
 
@@ -61,7 +62,7 @@ fn agentsOf(a: std.mem.Allocator, w: *Win) ![]persist.TabAgent {
     while (w.model.tabAtFlat(i)) |id| : (i += 1) {
         const e = manager.entryOfTab(w, id) orelse continue;
         const r = e.reading() orelse continue;
-        try out.append(a, .{ .tab = id, .claude = r.provider == .claude });
+        try out.append(a, .{ .tab = id, .claude = r.provider == .claude, .codex = r.provider == .codex });
     }
     return out.items;
 }
@@ -94,6 +95,6 @@ pub fn open(name: []const u8) bool {
         return false;
     };
     wnd.bringFront(w);
-    for (opened.agents) |a| manager.startInTab(w, a.tab, if (a.claude) .claude else .kiro);
+    for (opened.agents) |a| manager.startInTab(w, a.tab, if (a.codex) .codex else if (a.claude) .claude else .kiro);
     return true;
 }

@@ -4,7 +4,19 @@
 const std = @import("std");
 
 pub var override: ?[]const u8 = null;
+/// The MeowTerm Dev build (`-Ddev`): its own folder (`override`), but the user's own Ghostty files are still read.
+pub var dev = false;
 var override_buf: [512]u8 = undefined;
+
+/// Test mode only: the user's real home folder, saved before HOME moves. The logs stay there (with a -test name).
+pub var real_home: ?[]const u8 = null;
+var real_home_buf: [512]u8 = undefined;
+
+pub fn setRealHome(dir: []const u8) void {
+    if (dir.len == 0 or dir.len >= real_home_buf.len) return;
+    @memcpy(real_home_buf[0..dir.len], dir);
+    real_home = real_home_buf[0..dir.len];
+}
 
 pub fn setOverride(dir: []const u8) void {
     if (dir.len == 0 or dir.len >= override_buf.len) return;
@@ -30,6 +42,13 @@ pub fn snippetsFile(buf: []u8) ?[:0]const u8 {
     return std.fmt.bufPrintSentinel(buf, "{s}/.config/meowterm/snippets.toml", .{home()}, 0) catch null;
 }
 
+/// `~/.config/meowterm/settings-folds.txt`: which Settings sections are open, one word each. UI state, not a setting.
+pub fn foldsFile(buf: []u8) ?[:0]const u8 {
+    if (override) |d| return std.fmt.bufPrintSentinel(buf, "{s}/settings-folds.txt", .{d}, 0) catch null;
+    if (std.c.getenv("XDG_CONFIG_HOME")) |x| return std.fmt.bufPrintSentinel(buf, "{s}/meowterm/settings-folds.txt", .{std.mem.span(x)}, 0) catch null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/.config/meowterm/settings-folds.txt", .{home()}, 0) catch null;
+}
+
 /// `~/.config/meowterm/presets.json`, or `$XDG_CONFIG_HOME/meowterm/presets.json`: the saved workspace presets, plain text.
 pub fn presetsFile(buf: []u8) ?[:0]const u8 {
     if (override) |d| return std.fmt.bufPrintSentinel(buf, "{s}/presets.json", .{d}, 0) catch null;
@@ -39,8 +58,24 @@ pub fn presetsFile(buf: []u8) ?[:0]const u8 {
 
 /// Only set while checks run: a Ghostty config file standing in for the user's default files.
 pub fn ghosttyOverride(buf: []u8) ?[:0]const u8 {
+    if (dev) return null;
     const d = override orelse return null;
     return std.fmt.bufPrintSentinel(buf, "{s}/ghostty-config", .{d}, 0) catch null;
+}
+
+/// MeowTerm's own folder of custom themes made in Settings: `~/.config/meowterm/themes`, which an update never touches.
+pub fn customThemes(buf: []u8) ?[:0]const u8 {
+    if (override) |d| return std.fmt.bufPrintSentinel(buf, "{s}/custom-themes", .{d}, 0) catch null;
+    if (std.c.getenv("XDG_CONFIG_HOME")) |x| return std.fmt.bufPrintSentinel(buf, "{s}/meowterm/themes", .{std.mem.span(x)}, 0) catch null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/.config/meowterm/themes", .{home()}, 0) catch null;
+}
+
+/// The file of custom theme `name` (the name must pass `customtheme.validName`, or be the hidden live-preview name).
+pub fn customThemeFile(buf: []u8, name: []const u8) ?[:0]const u8 {
+    if (name.len == 0 or std.mem.indexOfAny(u8, name, "/\\\x00") != null or std.mem.eql(u8, name, "..")) return null;
+    var db: [600]u8 = undefined;
+    const d = customThemes(&db) orelse return null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/{s}", .{ d, name }, 0) catch null;
 }
 
 /// The user's Ghostty themes folder (read only).

@@ -21,6 +21,8 @@ const update_ui = @import("../ui/update_ui.zig");
 const c = @import("ghostty_c");
 const sys = @import("../ipc/sys.zig");
 const objc = u.objc;
+const applog = @import("log.zig");
+const build_options = @import("build_options");
 
 /// A folder to open once the app is up: `meowterm DIR`, a Dock drop, `open -a MeowTerm DIR`.
 var initial_buf: [1024]u8 = undefined;
@@ -34,6 +36,8 @@ pub fn setInitialDir(dir: []const u8) void {
 }
 
 fn finishedLaunching(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    applog.verbose = runtime.settings.verbose_logging;
+    applog.info("app", "start: MeowTerm {s} (build {s}){s}", .{ build_options.version, build_options.build_number, if (u.test_mode) " test-mode" else if (build_options.dev) " dev" else "" });
     notify.setup();
     bridge.start();
     window.palette = runtime.themePalette();
@@ -102,6 +106,8 @@ fn didBecomeActive(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     runtime.setFocus(true);
     // The system appearance may have changed while MeowTerm was in the background (A7).
     runtime.syncColorScheme();
+    // The Permissions page reads the system again when the app comes to the front.
+    @import("../ui/settings.zig").permissionsChanged();
 }
 
 fn isMeowItem(it: objc.Object) bool {
@@ -142,6 +148,7 @@ fn refreshItems(menu: objc.Object) void {
 }
 
 fn onReload() void {
+    applog.verbose = runtime.settings.verbose_logging;
     refreshMenu();
     appicon.apply();
 }
@@ -249,6 +256,7 @@ fn quitConfirmed(_: ?*anyopaque) void {
 }
 
 fn willTerminate(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    applog.info("app", "quit", .{});
     bridge.stop();
     downloader.shutdown();
     // A staged update swaps in after this process has gone; the swap also reopens the app when a relaunch was asked for.

@@ -7,6 +7,7 @@
 //! Nothing here writes into a CLI's folders. Typed text is never logged.
 const std = @import("std");
 const u = @import("../app/objc_util.zig");
+const applog = @import("../app/log.zig");
 const objc = u.objc;
 const ws = @import("../model/workspace.zig");
 const window = @import("../ui/window.zig");
@@ -26,6 +27,7 @@ const st = @import("state.zig");
 const fsutil = @import("fsutil.zig");
 const procinfo = @import("procinfo.zig");
 const listing = @import("listing.zig");
+const trustfile = @import("trustfile.zig");
 const usage = @import("usage.zig");
 const restore_match = @import("restore_match.zig");
 const subagents = @import("subagents.zig");
@@ -288,6 +290,20 @@ pub fn agentState(w: *Win, tab: ws.Id) ?st.RowState {
     return st.rowState(e.state);
 }
 
+/// The most urgent state among the running agents of kind `p` in any window: waiting for you, else working, else idle.
+/// Null when none runs.
+pub fn providerRowState(p: Provider) ?st.RowState {
+    var best: ?st.RowState = null;
+    for (entries.items) |e| {
+        const r = e.reading() orelse continue;
+        if (r.provider != p) continue;
+        const s = st.rowState(e.state);
+        if (s == .unknown) continue;
+        if (best == null or s == .needs_you or (s == .working and best.? == .idle)) best = s;
+    }
+    return best;
+}
+
 /// Agents of this window that wait for the person: how many, and the tab of the one that has waited longest.
 pub const Waiting = struct { count: usize = 0, oldest: ?ws.Id = null };
 
@@ -363,7 +379,7 @@ pub fn workingNames(buf: []u8) []const u8 {
     for (entries.items) |e| {
         if (!e.state.isWorking()) continue;
         const w = window.byUid(e.uid) orelse continue;
-        const who: []const u8 = if (e.reading()) |r| (if (r.provider == .claude) "Claude" else "Kiro") else "An agent";
+        const who: []const u8 = if (e.reading()) |r| st.nameOf(r.provider) else "An agent";
         const tab = w.model.displayTitle(e.tab);
         const part = std.fmt.bufPrint(buf[n..], "{s}{s} ({s})", .{ if (n > 0) ", " else "", who, tab }) catch {
             more += 1;
@@ -397,7 +413,7 @@ pub const SidebarInfo = struct {
     /// How long the state has lasted, in seconds.
     secs: i64,
     working: bool,
-    claude: bool,
+    provider: Provider,
     needs_you: bool,
     /// Idle past the Settings limit: the row is drawn faded.
     dim: bool,
@@ -426,7 +442,7 @@ pub fn sidebarInfo(w: *Win, tab: ws.Id, buf: []u8) ?SidebarInfo {
         .state = st.rowState(e.state),
         .secs = st.stateSecs(e.state, now),
         .working = r.working,
-        .claude = r.provider == .claude,
+        .provider = r.provider,
         .needs_you = r.needs_you,
         .dim = st.idleLong(e.state, now, st.idleDimSecs(cfg().agent_idle_dim)),
         .compact = cfg().agent_row_compact,
@@ -438,7 +454,7 @@ fn recordEvent(w: *Win, e: *const Entry, kind: inbox.Kind) void {
     const r = e.reading() orelse return;
     const folder = if (w.model.paneRef(e.pane)) |p| (if (p.cwd) |c| std.fs.path.basename(c) else "") else "";
     var buf: [96]u8 = undefined;
-    const name: []const u8 = if (r.provider == .claude) "Claude" else "Kiro";
+    const name: []const u8 = st.nameOf(r.provider);
     const text = if (folder.len > 0) (std.fmt.bufPrint(&buf, "{s} \u{b7} {s}", .{ name, folder }) catch name) else name;
     notifications.record(kind, w, e.tab, text);
 }
@@ -495,6 +511,7 @@ pub fn tick() void {
         const e = entries.items[i];
         const alive = if (window.byUid(e.uid)) |w| w.surfaces.contains(e.pane) else false;
         if (!alive) {
+            applog.info("agent", "exited: agent in tab {d} is gone (pane closed)", .{e.tab});
             freeTouches(e);
             gpa.destroy(e);
             _ = entries.swapRemove(i);
@@ -504,6 +521,8 @@ pub fn tick() void {
     saveAgentTabs();
     updateAwake(now);
     refreshUsageIfDue(now);
+    authTick(now);
+    @import("../ui/claudeweb.zig").tick();
 }
 
 fn pollPane(w: *Win, pane: ws.Id, s: *Surface, now: i64) void {
@@ -526,6 +545,7 @@ fn pollPane(w: *Win, pane: ws.Id, s: *Surface, now: i64) void {
         const ne = gpa.create(Entry) catch return;
         ne.* = .{ .uid = w.uid, .pane = pane, .tab = s.tab, .attached_at = now };
         takeLaunch(ne, att.?.provider);
+        applog.info("agent", "attached: {s} running in tab {d} (pid {d})", .{ @tagName(att.?.provider), s.tab, att.?.pid });
         entries.append(gpa, ne) catch {
             gpa.destroy(ne);
             return;
@@ -611,6 +631,7 @@ fn read(e: *Entry, w: *Win, s: *Surface, att: st.Attach, visible: bool) ?st.Read
     switch (att.provider) {
         .claude => readClaude(e, &r, att.pid, folder, screen.text, heavy),
         .kiro => readKiro(e, &r, folder, screen.text, heavy),
+        .codex => readCodex(e, &r, folder, heavy),
     }
     if (!r.working and screen.text != null) r.needs_you = st.screenNeedsApproval(att.provider, screen.text.?);
     return r;
@@ -749,6 +770,87 @@ pub fn openSubAgent(w: *Win, tab: ws.Id, index: usize) void {
     w.model.setUserTitle(made.tab, std.fmt.bufPrint(&tb, "Sub-agent {s}", .{rows[index].name["agent-".len..@min(rows[index].name.len - ".jsonl".len, "agent-".len + 8)]}) catch "Sub-agent") catch {};
     window.changed(w);
     typeLineLater(w.uid, made.pane, cmd, 450);
+}
+
+/// Codex: the rollout file is `e.transcript`, found by id when we resumed a session, else the newest rollout whose
+/// `session_meta` cwd is the pane's folder and that changed since the agent attached. Working comes from the newest
+/// turn event; a turn left open by a crash counts as idle once the file is 10 minutes old. "Needs you" is not derived.
+fn readCodex(e: *Entry, r: *st.Reading, folder: []const u8, heavy: bool) void {
+    if (e.transcript_len == 0 and (heavy or e.tick_no < 3)) findCodexRollout(e, folder);
+    if (e.transcript_len == 0) {
+        if (e.launchedId()) |id| r.setSession(id);
+        return;
+    }
+    const path = e.transcript[0..e.transcript_len];
+    if (files.codexRolloutId(std.fs.path.basename(path))) |id| r.setSession(id);
+    var tb: [700]u8 = undefined;
+    const tp = fsutil.pathZ(&tb, "{s}", .{path}) orelse return;
+    const tail = fsutil.tailOf(gpa, tp, 128 * 1024) orelse return;
+    defer gpa.free(tail);
+    const ct = files.codexTail(tail);
+    var working = ct.working orelse false;
+    if (working) if (fsutil.stat(tp)) |s| if (fsutil.now() - s.mtime > 600) {
+        working = false;
+    };
+    r.working = working;
+    if (ct.model) |mo| r.setModel(mo);
+}
+
+fn findCodexRollout(e: *Entry, folder: []const u8) void {
+    var cb: [512]u8 = undefined;
+    const cdir = fsutil.codexDir(&cb) orelse return;
+    var rb: [600]u8 = undefined;
+    const root = fsutil.pathZ(&rb, "{s}/sessions", .{cdir}) orelse return;
+    var best: i64 = 0;
+    var years = fsutil.listDir(gpa, root);
+    defer fsutil.freeNames(gpa, &years);
+    std.mem.sort([]u8, years.items, {}, descending);
+    for (years.items[0..@min(years.items.len, 2)]) |y| {
+        var yb: [700]u8 = undefined;
+        const yp = fsutil.pathZ(&yb, "{s}/{s}", .{ root, y }) orelse continue;
+        var months = fsutil.listDir(gpa, yp);
+        defer fsutil.freeNames(gpa, &months);
+        std.mem.sort([]u8, months.items, {}, descending);
+        for (months.items[0..@min(months.items.len, 2)]) |mo| {
+            var mb: [800]u8 = undefined;
+            const mp = fsutil.pathZ(&mb, "{s}/{s}", .{ yp, mo }) orelse continue;
+            var days = fsutil.listDir(gpa, mp);
+            defer fsutil.freeNames(gpa, &days);
+            std.mem.sort([]u8, days.items, {}, descending);
+            for (days.items[0..@min(days.items.len, 3)]) |d| {
+                var db: [900]u8 = undefined;
+                const dp = fsutil.pathZ(&db, "{s}/{s}", .{ mp, d }) orelse continue;
+                var names = fsutil.listDir(gpa, dp);
+                defer fsutil.freeNames(gpa, &names);
+                for (names.items) |n| {
+                    if (!std.mem.startsWith(u8, n, "rollout-")) continue;
+                    const id = files.codexRolloutId(n) orelse continue;
+                    var fb: [1100]u8 = undefined;
+                    const fp = fsutil.pathZ(&fb, "{s}/{s}", .{ dp, n }) orelse continue;
+                    if (e.launchedId()) |want| {
+                        if (std.mem.eql(u8, want, id)) return setTranscript(e, fp);
+                        continue;
+                    }
+                    const stt = fsutil.stat(fp) orelse continue;
+                    if (stt.mtime < e.attached_at - 5 or stt.mtime <= best) continue;
+                    // Same folder as the pane: the first line (session_meta) names the cwd.
+                    const head = fsutil.readFile(gpa, fp, 16 * 1024) orelse continue;
+                    defer gpa.free(head);
+                    const eol = std.mem.indexOfScalar(u8, head, '\n') orelse head.len;
+                    const cwd_at = std.mem.indexOf(u8, head[0..eol], "\"cwd\":\"") orelse continue;
+                    const cs = cwd_at + "\"cwd\":\"".len;
+                    const ce = std.mem.indexOfScalarPos(u8, head[0..eol], cs, '"') orelse continue;
+                    if (folder.len > 0 and !std.mem.eql(u8, head[cs..ce], folder)) continue;
+                    best = stt.mtime;
+                    setTranscript(e, fp);
+                }
+            }
+        }
+    }
+}
+
+fn descending(_: void, a: []u8, b: []u8) bool {
+    return std.mem.order(u8, a, b) == .gt;
 }
 
 fn readKiro(e: *Entry, r: *st.Reading, folder: []const u8, screen: ?[]const u8, heavy: bool) void {
@@ -1200,7 +1302,24 @@ pub fn defaultLaunch(p: Provider) control.Launch {
             .trust_workspace = c.agent_kiro_trust_workspace,
             .extra = c.agent_kiro_args,
         },
+        .codex => .{
+            .provider = .codex,
+            .model = if (c.agent_codex_model.len > 0) c.agent_codex_model else null,
+            .effort = if (c.agent_codex_effort.len > 0) c.agent_codex_effort else null,
+            .codex_approval = if (c.agent_codex_approval.len > 0) c.agent_codex_approval else null,
+            .codex_sandbox = if (c.agent_codex_sandbox.len > 0) c.agent_codex_sandbox else null,
+            .no_alt_screen = c.agent_codex_no_alt_screen,
+            .extra = c.agent_codex_args,
+        },
     };
+}
+
+/// Kiro keeps no folder trust, so a folder the user added in Settings > Agents > Trusted folders starts Kiro with its
+/// documented `--trust-workspace` flag. Only that folder; Claude is never touched here.
+fn applyFolderTrust(l: *control.Launch, folder: ?[]const u8) void {
+    if (l.provider != .kiro) return;
+    const f = folder orelse return;
+    if (trustfile.kiroListed(f)) l.trust_workspace = true;
 }
 
 /// The same for a resume of session `id`. Kiro's `--mode` is not sent: the saved session has its own.
@@ -1216,12 +1335,13 @@ pub fn enabled(p: Provider) bool {
     return switch (p) {
         .claude => cfg().agent_enabled_claude,
         .kiro => cfg().agent_enabled_kiro,
+        .codex => cfg().agent_enabled_codex,
     };
 }
 
-var installed_flags = [2]bool{ true, true };
+var installed_flags = [3]bool{ true, true, true };
 /// When each CLI was last probed (seconds), so a missing one is not searched for on every redraw of the bar.
-var probed_at = [2]i64{ 0, 0 };
+var probed_at = [3]i64{ 0, 0, 0 };
 
 pub fn installed(p: Provider) bool {
     const i = @intFromEnum(p);
@@ -1231,79 +1351,27 @@ pub fn installed(p: Provider) bool {
     const now = fsutil.now();
     if (!control.probeDue(probed_at[i], now)) return false;
     probed_at[i] = now;
-    const found = cliExists(if (p == .claude) "claude" else "kiro-cli");
+    const found = cliExists(switch (p) {
+        .claude => "claude",
+        .kiro => "kiro-cli",
+        .codex => "codex",
+    });
     if (found) installed_flags[i] = true;
     return found;
 }
 
-// The limit and the Memory guard for agents MeowTerm starts (Settings > Resources). Only a new chat is gated: a running
-// one is never touched, and a command typed by hand is not counted.
+// Starting agents is never refused: there is no limit and no confirm. Under low memory a note lands in the notifications
+// centre, and the Memory guard only pauses background work (indexing, thumbnails, web fetches).
 
-const Again = struct {
-    kind: enum { launch, resume_here, open_session, in_tab },
-    uid: u64,
-    provider: Provider,
-    tab: ws.Id = 0,
-    id: [64]u8 = undefined,
-    id_len: u8 = 0,
-    folder: [700]u8 = undefined,
-    folder_len: u16 = 0,
-
-    fn summary(self: *const Again) history.Summary {
-        return .{ .provider = self.provider, .id = self.id[0..self.id_len], .title = "", .folder = self.folder[0..self.folder_len] };
-    }
-};
-
-var gate_bypass = false;
 var gate_msg: [260]u8 = undefined;
 
-/// Whether `again` may start now. When not, the user has been told why (a full limit) or asked (low memory).
-fn mayStart(w: *Win, again: Again) bool {
-    if (gate_bypass) return true;
+fn mayStart(w: *Win) bool {
     const c = cfg();
-    if (resources.agentLimitReached(entries.items.len, c.max_agents)) {
-        const m = std.fmt.bufPrint(&gate_msg, "{d} chats are running and Max concurrent agents (Settings, Resources) is {d}. Stop one, or raise the limit.", .{ entries.items.len, c.max_agents }) catch "The agent limit is reached.";
-        overlay.alert(w.ns, "Agent limit reached", m);
-        return false;
-    }
     if (resources.paused(fsutil.now(), c.memory_guard, c.memory_floor_mb)) |why| {
-        const job = gpa.create(Again) catch return true;
-        job.* = again;
-        const m = std.fmt.bufPrint(&gate_msg, "The Memory guard is on: {s}. A new chat adds to it. Nothing that runs now is stopped.", .{why.text()}) catch "Memory is low.";
-        overlay.confirm(w.ns, "Start a new chat anyway?", m, "Start anyway", false, job, againYes, againNo);
-        return false;
+        const m = std.fmt.bufPrint(&gate_msg, "{s}. The new chat started anyway; nothing that runs now is stopped.", .{why.text()}) catch "Memory is low.";
+        notifications.recordNotice(w, w.model.active, "Memory is low", m);
     }
     return true;
-}
-
-fn againNo(ctx: ?*anyopaque) void {
-    const a: *Again = @ptrCast(@alignCast(ctx.?));
-    gpa.destroy(a);
-}
-
-fn againYes(ctx: ?*anyopaque) void {
-    const a: *Again = @ptrCast(@alignCast(ctx.?));
-    defer gpa.destroy(a);
-    const w = window.byUid(a.uid) orelse return;
-    gate_bypass = true;
-    defer gate_bypass = false;
-    switch (a.kind) {
-        .launch => launch(w, a.provider),
-        .resume_here => launchResume(w, a.summary()),
-        .open_session => openSession(w, a.summary()),
-        .in_tab => startInTab(w, a.tab, a.provider),
-    }
-}
-
-fn againFor(kind: @FieldType(Again, "kind"), w: *Win, provider: Provider, tab: ws.Id, s: ?history.Summary) Again {
-    var a = Again{ .kind = kind, .uid = w.uid, .provider = provider, .tab = tab };
-    if (s) |sm| {
-        a.id_len = @intCast(@min(sm.id.len, a.id.len));
-        @memcpy(a.id[0..a.id_len], sm.id[0..a.id_len]);
-        a.folder_len = @intCast(@min(sm.folder.len, a.folder.len));
-        @memcpy(a.folder[0..a.folder_len], sm.folder[0..a.folder_len]);
-    }
-    return a;
 }
 
 /// Types the start command for `p` into the active pane of `w` (an empty shell prompt). The command
@@ -1312,12 +1380,13 @@ pub fn launch(w: *Win, p: Provider) void {
     const t = w.model.tab(w.model.active) orelse return;
     const s = w.surfaces.get(t.active_pane) orelse return;
     if (entryOfTab(w, w.model.active) != null) return;
-    if (!mayStart(w, againFor(.launch, w, p, 0, null))) return;
+    if (!mayStart(w)) return;
     var uuid: [36]u8 = undefined;
     var bytes: [16]u8 = undefined;
     arc4random_buf(&bytes, 16);
     control.uuidFromBytes(&uuid, bytes);
     var l = defaultLaunch(p);
+    applyFolderTrust(&l, w.model.activeCwd(w.model.active));
     if (p == .claude) {
         l.session_id = &uuid;
         l.name = if (t.user_title) |n| n else null;
@@ -1326,6 +1395,7 @@ pub fn launch(w: *Win, p: Provider) void {
     defer gpa.free(cmd);
     if (p == .claude) recordLaunch(w.uid, t.active_pane, .claude, &uuid);
     _ = s;
+    applog.info("agent", "launch: {s} in the active tab", .{@tagName(p)});
     typeLine(w.uid, t.active_pane, cmd);
 }
 
@@ -1335,12 +1405,14 @@ pub fn launchResume(w: *Win, s: history.Summary) void {
     const t = w.model.tab(w.model.active) orelse return;
     if (entryOfTab(w, w.model.active) != null) return;
     if (!control.safeWord(s.id)) return;
-    if (!mayStart(w, againFor(.resume_here, w, s.provider, 0, s))) return;
+    if (!mayStart(w)) return;
     var rl = resumeLaunch(s.provider, s.id);
+    applyFolderTrust(&rl, w.model.activeCwd(w.model.active));
     if (std.mem.eql(u8, cfg().agent_claude_mode, "last")) rl.mode = null;
     const cmd = control.command(gpa, rl) catch return;
     defer gpa.free(cmd);
-    if (s.provider == .claude) recordLaunch(w.uid, t.active_pane, .claude, s.id);
+    if (s.provider == .claude or s.provider == .codex) recordLaunch(w.uid, t.active_pane, s.provider, s.id);
+    applog.info("agent", "launch: resume {s} in the active tab", .{@tagName(s.provider)});
     typeLine(w.uid, t.active_pane, cmd);
 }
 
@@ -1348,12 +1420,13 @@ pub fn launchResume(w: *Win, s: history.Summary) void {
 pub fn startInTab(w: *Win, tab: ws.Id, p: Provider) void {
     const t = w.model.tab(tab) orelse return;
     if (entryOfTab(w, tab) != null) return;
-    if (!mayStart(w, againFor(.in_tab, w, p, tab, null))) return;
+    if (!mayStart(w)) return;
     var uuid: [36]u8 = undefined;
     var bytes: [16]u8 = undefined;
     arc4random_buf(&bytes, 16);
     control.uuidFromBytes(&uuid, bytes);
     var l = defaultLaunch(p);
+    applyFolderTrust(&l, w.model.activeCwd(tab));
     if (p == .claude) {
         l.session_id = &uuid;
         l.name = if (t.user_title) |n| n else null;
@@ -1361,6 +1434,7 @@ pub fn startInTab(w: *Win, tab: ws.Id, p: Provider) void {
     const cmd = control.command(gpa, l) catch return;
     defer gpa.free(cmd);
     if (p == .claude) recordLaunch(w.uid, t.active_pane, .claude, &uuid);
+    applog.info("agent", "launch: {s} when the shell is ready", .{@tagName(p)});
     typeWhenReady(w.uid, t.active_pane, cmd);
 }
 
@@ -1383,16 +1457,17 @@ fn openSessionIn(w: *Win, s: history.Summary) ?ws.Created {
         };
     }
     if (!control.safeWord(s.id)) return null;
-    if (!mayStart(w, againFor(.open_session, w, s.provider, 0, s))) return null;
+    if (!mayStart(w)) return null;
     const folder: ?[]const u8 = if (s.folder.len > 0 and fsutil.exists(pathZStack(s.folder))) s.folder else (w.model.folder orelse runtime.defaultFolder());
     const created = w.model.newTab(.{ .cwd = folder, .focus = true }) catch return null;
     window.changed(w);
     var rl = resumeLaunch(s.provider, s.id);
+    applyFolderTrust(&rl, folder);
     // "Last used" keeps the mode the session had.
     if (std.mem.eql(u8, cfg().agent_claude_mode, "last")) rl.mode = null;
     const cmd = control.command(gpa, rl) catch return created;
     defer gpa.free(cmd);
-    if (s.provider == .claude) recordLaunch(w.uid, created.pane, .claude, s.id);
+    if (s.provider == .claude or s.provider == .codex) recordLaunch(w.uid, created.pane, s.provider, s.id);
     typeLineLater(w.uid, created.pane, cmd, 450);
     return created;
 }
@@ -1434,6 +1509,7 @@ pub fn historyNow(a: std.mem.Allocator) []history.Summary {
         all.appendSlice(a, sessions()) catch {};
     } else {
         all.appendSlice(a, listing.scanClaude(a, null)) catch {};
+        if (cfg().agent_enabled_codex) all.appendSlice(a, listing.scanCodex(a)) catch {};
         var subs: std.ArrayList([]const u8) = .empty;
         all.appendSlice(a, listing.scanKiroFiles(a, &subs)) catch {};
     }
@@ -1614,6 +1690,7 @@ fn listingWorker() void {
         }
     }
     all.appendSlice(a, kiro.items) catch {};
+    if (cfg().agent_enabled_codex) all.appendSlice(a, listing.scanCodex(a)) catch {};
     l.sums = all.items;
     u.onMain(l, listingDone);
 }
@@ -1872,48 +1949,138 @@ fn lidClosedDone(_: ?*anyopaque) callconv(.c) void {
     setLidClosed(readLidClosed(), fsutil.now());
 }
 
-// Usage meters
+// Usage meters: one reading per agent for the notch at the bottom right of the bar (ui/notch.zig).
 
-pub var usage_reading: ?usage.Reading = null;
-/// The last read failed and there is no earlier good one: the bar says so instead of waiting.
-pub var usage_failed = false;
-var usage_at: i64 = 0;
-var usage_busy = false;
+const meter = @import("meter.zig");
 
-pub fn usageAt() i64 {
-    return usage_at;
+pub const MeterState = struct {
+    reading: ?meter.Reading = null,
+    /// The latest read failed. With no earlier good reading the ring shows a dash.
+    failed: bool = false,
+    /// When `reading` was taken (epoch seconds); older than `meter.stale_secs` it is drawn dimmed.
+    at: i64 = 0,
+    /// Not before this time (epoch seconds) is the next read started.
+    next: i64 = 0,
+    busy: bool = false,
+    fails: u32 = 0,
+    /// When the last read was started (epoch seconds). Kiro's read can spend credits: `requestUsage` keeps 15 minutes between two.
+    started: i64 = 0,
+};
+
+/// Kiro's `/usage` can spend credits: at most one read per 15 minutes, automatic or asked for.
+pub const kiro_min_gap: i64 = 15 * 60;
+
+var meters = [3]MeterState{ .{}, .{}, .{} };
+
+pub fn meterOf(p: Provider) *const MeterState {
+    return &meters[@intFromEnum(p)];
+}
+
+/// Whether the notch shows a ring for `p`: the agent is switched on and the rings are on. Kiro's ring is always shown
+/// then (a dash until its first read); `agent-usage-kiro` only adds the automatic read.
+pub fn meterShown(p: Provider) bool {
+    const c = cfg();
+    if (!c.agent_bar_meters or !enabled(p)) return false;
+    return switch (p) {
+        .claude => c.agent_usage_claude,
+        .codex => c.agent_usage_codex,
+        .kiro => true,
+    };
+}
+
+/// A read on request (hover on a ring, the card's refresh). Claude and Codex wait one minute between two; Kiro 15.
+pub fn requestUsage(p: Provider) void {
+    if (u.test_mode) return; // no reads of the real accounts from a test build
+    if (!meterShown(p) or !installed(p)) return;
+    const m = &meters[@intFromEnum(p)];
+    const now = fsutil.now();
+    const gap: i64 = if (p == .kiro) kiro_min_gap else 60;
+    if (m.busy or now - m.started < gap) return;
+    startRead(p, now);
+}
+
+fn startRead(p: Provider, now: i64) void {
+    const m = &meters[@intFromEnum(p)];
+    m.busy = true;
+    m.started = now;
+    if (std.Thread.spawn(.{}, usageWorker, .{p})) |t| t.detach() else |_| m.busy = false;
+}
+
+fn hasEntry(p: Provider) bool {
+    for (entries.items) |e| if (e.reading()) |r| if (r.provider == p) return true;
+    return false;
 }
 
 fn refreshUsageIfDue(now: i64) void {
-    if (!cfg().agent_bar or !cfg().agent_bar_meters or !cfg().agent_enabled_claude) return;
-    if (usage_busy or entries.items.len == 0) return;
-    if (now - usage_at < 180) return;
-    usage_busy = true;
-    usage_at = now;
-    const t = std.Thread.spawn(.{}, usageWorker, .{}) catch {
-        usage_busy = false;
-        return;
-    };
-    t.detach();
+    if (u.test_mode) return;
+    if (!cfg().agent_bar) return;
+    // Background work: the Memory guard pauses it, never a chat.
+    if (resources.paused(now, cfg().memory_guard, cfg().memory_floor_mb) != null) return;
+    inline for (.{ Provider.claude, Provider.codex, Provider.kiro }) |p| {
+        const m = &meters[@intFromEnum(p)];
+        // Kiro is read on request only, unless Settings turns the automatic read on.
+        const auto_ok = p != .kiro or cfg().agent_usage_kiro;
+        if (auto_ok and meterShown(p) and !m.busy and now >= m.next and installed(p) and (p != .kiro or now - m.started >= kiro_min_gap)) {
+            // A reading is kept fresh while an agent of that kind runs; with none running it is only renewed rarely.
+            const floor: i64 = usageFloor(p);
+            m.next = now + (if (hasEntry(p)) floor else @max(floor, 900));
+            startRead(p, now);
+        }
+    }
 }
 
-const UsageResult = struct { reading: ?usage.Reading };
+fn usageFloor(p: Provider) i64 {
+    return switch (p) {
+        .claude => 180,
+        .codex => 300,
+        .kiro => kiro_min_gap,
+    };
+}
 
-fn usageWorker() void {
+const UsageResult = struct { provider: Provider, reading: ?meter.Reading, ms: u64 = 0 };
+
+fn usageWorker(p: Provider) void {
     const res = gpa.create(UsageResult) catch {
         u.onMain(null, usageDone);
         return;
     };
-    res.* = .{ .reading = null };
+    res.* = .{ .provider = p, .reading = null };
     defer u.onMain(res, usageDone);
+    const t0 = applog.nowMs();
+    defer {
+        res.ms = applog.nowMs() - t0;
+        applog.info("usage", "{s}: read {s} in {d} ms", .{ @tagName(p), if (res.reading != null) "ok" else "failed (no reading)", res.ms });
+    }
     var sp: [600]u8 = undefined;
     var rp: [600]u8 = undefined;
     var op: [600]u8 = undefined;
-    const script_p = supportPath(&sp, "usage.sh") orelse return;
-    const req_p = supportPath(&rp, "usage-request.txt") orelse return;
-    const out_p = supportPath(&op, "usage-answer.txt") orelse return;
+    const script_p = (switch (p) {
+        .claude => supportPath(&sp, "usage.sh"),
+        .codex => supportPath(&sp, "usage-codex.sh"),
+        .kiro => supportPath(&sp, "usage-kiro.sh"),
+    }) orelse return;
+    const req_p = (switch (p) {
+        .claude => supportPath(&rp, "usage-request.txt"),
+        .codex => supportPath(&rp, "usage-codex-request.txt"),
+        .kiro => supportPath(&rp, "usage-kiro-request.txt"),
+    }) orelse return;
+    const out_p = (switch (p) {
+        .claude => supportPath(&op, "usage-answer.txt"),
+        .codex => supportPath(&op, "usage-codex-answer.txt"),
+        .kiro => supportPath(&op, "usage-kiro-answer.txt"),
+    }) orelse return;
     paths.makeParents(script_p);
-    if (!fsutil.writeAtomic(script_p, usage.script) or !fsutil.writeAtomic(req_p, usage.request_file)) return;
+    const script_text: []const u8 = switch (p) {
+        .claude => usage.script,
+        .codex => meter.codex_script,
+        .kiro => meter.kiro_script,
+    };
+    const req_text: []const u8 = switch (p) {
+        .claude => usage.request_file,
+        .codex => meter.codex_request_file,
+        .kiro => "\n",
+    };
+    if (!fsutil.writeAtomic(script_p, script_text) or !fsutil.writeAtomic(req_p, req_text)) return;
     var q1: std.ArrayList(u8) = .empty;
     defer q1.deinit(gpa);
     const prefix = control.pathPrefix(gpa, cfg().agent_path) catch return;
@@ -1928,23 +2095,196 @@ fn usageWorker() void {
     defer gpa.free(cmd);
     const out = fsutil.runShell(gpa, cmd, 4 * 1024 * 1024) orelse return;
     defer gpa.free(out);
-    res.reading = usage.parse(gpa, out);
+    res.reading = switch (p) {
+        .claude => if (usage.parse(gpa, out)) |r| meter.fromClaude(r) else null,
+        .codex => meter.parseCodex(gpa, out),
+        .kiro => meter.parseKiro(out, fsutil.now()),
+    };
 }
 
 fn usageDone(ctx: ?*anyopaque) callconv(.c) void {
-    usage_busy = false;
     const res: *UsageResult = @ptrCast(@alignCast(ctx orelse return));
     defer gpa.destroy(res);
-    // A failed read keeps the last good one and is tried again in a minute.
+    const m = &meters[@intFromEnum(res.provider)];
+    m.busy = false;
+    applog.debug("usage", "{s}: applied, {d} failed read(s) in a row", .{ @tagName(res.provider), if (res.reading == null) m.fails + 1 else 0 });
+    const now = fsutil.now();
+    const floor: i64 = usageFloor(res.provider);
+    // A failed read keeps the last good one and backs off: a minute, then doubling up to half an hour.
     if (res.reading) |r| {
-        usage_reading = r;
-        usage_failed = false;
-        usage_at = fsutil.now();
+        m.reading = r;
+        m.failed = false;
+        m.at = now;
+        m.fails = 0;
     } else {
-        usage_failed = usage_reading == null;
-        usage_at = fsutil.now() - 120;
+        m.failed = m.reading == null;
+        m.fails += 1;
+        m.next = now + meter.nextDelay(floor, m.fails);
     }
     for (window.wins.items) |w| if (on_change) |f| f(w);
+}
+
+// Sign-in state per agent (agent/auth.zig): each CLI's own status command, run in the background with a 20 second limit.
+// Re-read when the account window opens, when a login tab closes, and every 15 minutes. Only exit codes and an account
+// name are kept.
+
+const auth = @import("auth.zig");
+
+pub const AuthState = struct {
+    status: auth.Status = .unknown,
+    account: [96]u8 = undefined,
+    account_len: u8 = 0,
+    checked_at: i64 = 0,
+    busy: bool = false,
+    /// A check ended without a usable answer (CLI missing, timeout): the chip says unknown.
+    failed: bool = false,
+
+    pub fn accountText(self: *const AuthState) []const u8 {
+        return self.account[0..self.account_len];
+    }
+};
+
+var auth_states = [3]AuthState{ .{}, .{}, .{} };
+
+/// The agent whose account chip is the `i`-th in the title row: the ones that are switched on, Claude, Codex, Kiro.
+pub fn chipProvider(i: usize) ?Provider {
+    var k: usize = 0;
+    for ([_]Provider{ .claude, .codex, .kiro }) |p| {
+        if (!enabled(p)) continue;
+        if (k == i) return p;
+        k += 1;
+    }
+    return null;
+}
+
+pub fn chipCount() usize {
+    var n: usize = 0;
+    for ([_]Provider{ .claude, .codex, .kiro }) |p| {
+        if (enabled(p)) n += 1;
+    }
+    return n;
+}
+
+pub fn authOf(p: Provider) *const AuthState {
+    return &auth_states[@intFromEnum(p)];
+}
+
+/// Starts a check unless one runs. `force` ignores the 15 minute cache.
+pub fn authRefresh(p: Provider, force: bool) void {
+    const s = &auth_states[@intFromEnum(p)];
+    if (s.busy or u.test_mode) return; // test build: no CLI status calls
+    if (!force and s.checked_at != 0 and fsutil.now() - s.checked_at < 900) return;
+    if (!installed(p)) {
+        s.status = .unknown;
+        s.failed = true;
+        s.checked_at = fsutil.now();
+        return;
+    }
+    s.busy = true;
+    s.status = .checking;
+    if (std.Thread.spawn(.{}, authWorker, .{p})) |t| t.detach() else |_| {
+        s.busy = false;
+        s.status = .unknown;
+    }
+}
+
+const AuthResult = struct { provider: Provider, result: ?auth.Result };
+
+fn authWorker(p: Provider) void {
+    const res = gpa.create(AuthResult) catch {
+        u.onMain(null, authDone);
+        return;
+    };
+    res.* = .{ .provider = p, .result = null };
+    defer u.onMain(res, authDone);
+    var sp: [600]u8 = undefined;
+    var rp: [600]u8 = undefined;
+    var op: [600]u8 = undefined;
+    const script_p = (switch (p) {
+        .claude => supportPath(&sp, "auth-claude.sh"),
+        .codex => supportPath(&sp, "auth-codex.sh"),
+        .kiro => supportPath(&sp, "auth-kiro.sh"),
+    }) orelse return;
+    const req_p = supportPath(&rp, "auth-unused.txt") orelse return;
+    const out_p = supportPath(&op, "auth-unused-out.txt") orelse return;
+    paths.makeParents(script_p);
+    if (!fsutil.writeAtomic(script_p, auth.script(p))) return;
+    const prefix = control.pathPrefix(gpa, cfg().agent_path) catch return;
+    defer gpa.free(prefix);
+    const inner = usage.shellLine(gpa, loginPath(), fsutil.home(), prefix, script_p, req_p, out_p) catch return;
+    defer gpa.free(inner);
+    var q1: std.ArrayList(u8) = .empty;
+    defer q1.deinit(gpa);
+    control.quote(&q1, gpa, inner) catch return;
+    var q2: std.ArrayList(u8) = .empty;
+    defer q2.deinit(gpa);
+    control.quote(&q2, gpa, fsutil.env("SHELL") orelse "/bin/zsh") catch return;
+    const cmd = std.fmt.allocPrintSentinel(gpa, "perl -e 'alarm 20; exec @ARGV' {s} -lc {s} 2>/dev/null", .{ q2.items, q1.items }, 0) catch return;
+    defer gpa.free(cmd);
+    const out = fsutil.runShell(gpa, cmd, 256 * 1024) orelse return;
+    defer gpa.free(out);
+    const r = auth.parse(out);
+    // A status of unknown with no exit code means the command never answered.
+    if (auth.exitCode(out) != null) res.result = r;
+}
+
+fn authDone(ctx: ?*anyopaque) callconv(.c) void {
+    const res: *AuthResult = @ptrCast(@alignCast(ctx orelse return));
+    defer gpa.destroy(res);
+    const s = &auth_states[@intFromEnum(res.provider)];
+    s.busy = false;
+    s.checked_at = fsutil.now();
+    if (res.result) |r| {
+        s.status = r.status;
+        s.failed = r.status == .unknown;
+        s.account_len = r.account_len;
+        @memcpy(s.account[0..r.account_len], r.account[0..r.account_len]);
+    } else {
+        s.status = .unknown;
+        s.failed = true;
+        s.account_len = 0;
+    }
+    for (window.wins.items) |w| if (!w.dead) {
+        if (on_change) |f| f(w);
+        @import("../ui/titlerow.zig").redraw(w);
+    };
+    @import("../ui/accountui.zig").refresh();
+}
+
+const LoginTab = struct { uid: u64, tab: ws.Id, provider: Provider, since: i64, last: i64 };
+var login_tabs: [4]?LoginTab = @splat(null);
+
+/// Opens a terminal tab and types the agent's own login command; the CLI opens the system browser. The state is read
+/// again every few seconds while the tab is open and once more when it closes.
+pub fn openLoginTab(w: *Win, p: Provider) void {
+    const made = w.model.newTab(.{ .cwd = runtime.defaultFolder(), .focus = true, .where = .end }) catch return;
+    var tb: [48]u8 = undefined;
+    w.model.setUserTitle(made.tab, std.fmt.bufPrint(&tb, "{s} sign-in", .{control.providerName(p)}) catch "Sign-in") catch {};
+    window.changed(w);
+    typeLineLater(w.uid, made.pane, auth.loginCommand(p), 450);
+    const l = LoginTab{ .uid = w.uid, .tab = made.tab, .provider = p, .since = fsutil.now(), .last = fsutil.now() };
+    for (&login_tabs) |*slot| if (slot.* == null) {
+        slot.* = l;
+        return;
+    };
+    login_tabs[0] = l;
+}
+
+fn authTick(now: i64) void {
+    inline for (.{ Provider.claude, Provider.codex, Provider.kiro }) |p| {
+        if (enabled(p)) authRefresh(p, false);
+    }
+    for (&login_tabs) |*slot| if (slot.*) |l| {
+        const w = window.byUid(l.uid);
+        const open = if (w) |x| x.model.tab(l.tab) != null else false;
+        if (!open) {
+            authRefresh(l.provider, true);
+            slot.* = null;
+        } else if (now - l.last >= 8 and authOf(l.provider).status != .signed_in and now - l.since < 600) {
+            authRefresh(l.provider, true);
+            slot.*.?.last = now;
+        }
+    };
 }
 
 // Kiro's model list (`kiro-cli chat --list-models --format json`), once per run
@@ -2060,8 +2400,8 @@ fn installedWorker() void {
     // A shell that never answered tells nothing: assume installed, so a launch that would work is never blocked.
     const known = loginPath() != null;
     const now = fsutil.now();
-    probed_at = .{ now, now };
-    installed_flags = .{ !known or cliExists("claude"), !known or cliExists("kiro-cli") };
+    probed_at = .{ now, now, now };
+    installed_flags = .{ !known or cliExists("claude"), !known or cliExists("kiro-cli"), !known or cliExists("codex") };
     u.onMain(null, installedDone);
 }
 
@@ -2314,7 +2654,7 @@ fn restoreCb(_: ?*anyopaque) callconv(.c) void {
         rl.effort = null;
         const cmd = control.command(gpa, rl) catch continue;
         defer gpa.free(cmd);
-        if (r.provider == .claude) recordLaunch(w.uid, t.active_pane, .claude, r.id[0..r.id_len]);
+        if (r.provider == .claude or r.provider == .codex) recordLaunch(w.uid, t.active_pane, r.provider, r.id[0..r.id_len]);
         if (mode == .resume_) typeWhenReady(w.uid, t.active_pane, cmd) else if (paneSurface(w.uid, t.active_pane)) |s| s.sendText(cmd);
     }
 }

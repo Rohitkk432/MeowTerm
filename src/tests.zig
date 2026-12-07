@@ -3,6 +3,7 @@ test {
     _ = @import("model/artscan.zig");
     _ = @import("model/artrender.zig");
     _ = @import("model/semver.zig");
+    _ = @import("model/claudefp.zig");
     _ = @import("model/updsig.zig");
     _ = @import("model/update.zig");
     _ = @import("model/download.zig");
@@ -19,6 +20,7 @@ test {
     _ = @import("app/alert_policy.zig");
     _ = @import("app/notify_id.zig");
     _ = @import("app/crashlog.zig");
+    _ = @import("app/log.zig");
     _ = @import("app/confwatch.zig");
     _ = @import("app/logos.zig");
     _ = @import("model/themelist.zig");
@@ -27,6 +29,7 @@ test {
     _ = @import("model/gitstatus.zig");
     _ = @import("model/snippets.zig");
     _ = @import("app/resources.zig");
+    _ = @import("app/sysrate.zig");
     _ = @import("model/artpreview.zig");
     _ = @import("model/panecap.zig");
     _ = @import("model/palette.zig");
@@ -48,6 +51,11 @@ test {
     _ = @import("agent/control.zig");
     _ = @import("agent/state.zig");
     _ = @import("agent/listing.zig");
+    _ = @import("agent/meter.zig");
+    _ = @import("agent/auth.zig");
+    _ = @import("model/trust.zig");
+    _ = @import("model/customtheme.zig");
+    _ = @import("ui/customicon.zig");
     _ = @import("agent/chattext.zig");
     _ = @import("agent/bar_layout.zig");
     _ = @import("agent/launch_layout.zig");

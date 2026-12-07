@@ -8,6 +8,9 @@ pub fn build(b: *std.Build) void {
     // The E2E suite's test mode (docs/dev-notes/e2e/E2E-SPEC.md): socket commands that deliver events inside the
     // app. Off by default; a build with it on is for scripts/e2e/run.sh only.
     const test_mode = b.option(bool, "test-mode", "Build the E2E test mode (off by default)") orelse false;
+    // The dev variant (docs/fix-ac-probe.md): a normal app with its own bundle id, folders, log and web-view store, so it
+    // runs beside the main MeowTerm. Build it with `--prefix zig-out-dev`.
+    const dev = b.option(bool, "dev", "Build the MeowTerm Dev variant that runs beside the main app (off by default)") orelse false;
     // The version is the single source in build.zig.zon. The build number (CFBundleVersion) defaults
     // to 1; scripts/release.sh passes the commit count.
     const zon = @import("build.zig.zon");
@@ -16,6 +19,7 @@ pub fn build(b: *std.Build) void {
     opts.addOption([]const u8, "version", zon.version);
     opts.addOption([]const u8, "build_number", build_number);
     opts.addOption(bool, "test_mode", test_mode);
+    opts.addOption(bool, "dev", dev);
 
     // ghostty.h is Ghostty's internal embedding API; see docs/DESIGN.md section 3.1.
     const tc = b.addTranslateC(.{
@@ -59,6 +63,7 @@ pub fn build(b: *std.Build) void {
     if (test_mode) {
         bundle.setEnvironmentVariable("MEOWTERM_E2E", "1");
     }
+    if (dev) bundle.setEnvironmentVariable("MEOWTERM_DEV", "1");
     b.getInstallStep().dependOn(&bundle.step);
 
     // The release signing tool (scripts/update_sign.zig), built with the app so a compile error shows up in `zig build`.

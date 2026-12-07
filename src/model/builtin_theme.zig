@@ -43,20 +43,28 @@ fn printFile(w: *std.Io.Writer) !void {
     for (theme.ansi, 0..) |a, i| try w.print("palette = {d}={s}\n", .{ i, hex(a) });
 }
 
+/// Finds the file of a custom theme by name (ghostty needs a path for it), or null when there is none of that name.
+pub const Lookup = *const fn (name: []const u8, buf: []u8) ?[]const u8;
+
 /// What `theme = ...` should say for the saved or previewed `value` (a name or a `light:A,dark:B` pair): the built-in name
-/// becomes `file`, the path of the generated theme file; every other name is left for Ghostty to find in its own folders.
-pub fn resolve(out: []u8, value: []const u8, file: []const u8) ?[]const u8 {
+/// becomes `file`, the path of the generated theme file; a custom theme becomes the path `lookup` gives; every other name is
+/// left for Ghostty to find in its own folders.
+pub fn resolve(out: []u8, value: []const u8, file: []const u8, lookup: ?Lookup) ?[]const u8 {
+    var b1: [700]u8 = undefined;
+    var b2: [700]u8 = undefined;
     if (tl.parsePair(value)) |p| {
-        return std.fmt.bufPrint(out, "light:{s},dark:{s}", .{ pick(p.light, file), pick(p.dark, file) }) catch null;
+        return std.fmt.bufPrint(out, "light:{s},dark:{s}", .{ pick(p.light, file, lookup, &b1), pick(p.dark, file, lookup, &b2) }) catch null;
     }
-    const s = pick(value, file);
+    const s = pick(value, file, lookup, &b1);
     if (s.len > out.len) return null;
     @memcpy(out[0..s.len], s);
     return out[0..s.len];
 }
 
-fn pick(n: []const u8, file: []const u8) []const u8 {
-    return if (std.mem.eql(u8, n, name)) file else n;
+fn pick(n: []const u8, file: []const u8, lookup: ?Lookup, buf: []u8) []const u8 {
+    if (std.mem.eql(u8, n, name)) return file;
+    if (lookup) |f| if (f(n, buf)) |p| return p;
+    return n;
 }
 
 /// The saved theme, or the built-in default when none is saved.
@@ -78,7 +86,7 @@ test "MeowTerm is the default theme and resolves with no themes folder" {
     try std.testing.expectEqualStrings("Nord", effective("Nord"));
     var out: [200]u8 = undefined;
     // The saved name becomes the generated file's path; nothing is looked up in a themes folder.
-    try std.testing.expectEqualStrings("/s/MeowTerm.theme", resolve(&out, "MeowTerm", "/s/MeowTerm.theme").?);
-    try std.testing.expectEqualStrings("Nord", resolve(&out, "Nord", "/s/MeowTerm.theme").?);
-    try std.testing.expectEqualStrings("light:Nord,dark:/s/MeowTerm.theme", resolve(&out, "light:Nord,dark:MeowTerm", "/s/MeowTerm.theme").?);
+    try std.testing.expectEqualStrings("/s/MeowTerm.theme", resolve(&out, "MeowTerm", "/s/MeowTerm.theme", null).?);
+    try std.testing.expectEqualStrings("Nord", resolve(&out, "Nord", "/s/MeowTerm.theme", null).?);
+    try std.testing.expectEqualStrings("light:Nord,dark:/s/MeowTerm.theme", resolve(&out, "light:Nord,dark:MeowTerm", "/s/MeowTerm.theme", null).?);
 }

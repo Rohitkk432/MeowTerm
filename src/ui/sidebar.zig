@@ -31,6 +31,8 @@ const tabtip = @import("../model/tabtip.zig");
 const fsutil = @import("../agent/fsutil.zig");
 const textfile = @import("../model/textfile.zig");
 const grouppop = @import("grouppop.zig");
+const sysmon = @import("../app/sysmon.zig");
+const sysrate = @import("../app/sysrate.zig");
 const gpa = std.heap.c_allocator;
 
 pub const Edit = struct { field: objc.Object, is_group: bool, id: ws.Id };
@@ -44,6 +46,9 @@ pub const State = struct {
     hover: ?usize = null,
     hover_strip: bool = false,
     hover_plus: bool = false,
+    /// The pointer is over the resource box (expanded) or its icon (collapsed).
+    hover_mon: bool = false,
+    mon_ticking: bool = false,
     down: ?Down = null,
     dragging: bool = false,
     drag_row: usize = 0,
@@ -182,7 +187,7 @@ pub fn redraw(w: *Win) void {
 /// The row list changed: keep the scroll position legal and redraw.
 pub fn reload(w: *Win) void {
     syncTall(w);
-    const h = w.side.getProperty(u.Rect, "bounds").h;
+    const h = w.side.getProperty(u.Rect, "bounds").h - monBand(w);
     w.side_state.scroll = std.math.clamp(w.side_state.scroll, 0, geometry.maxScroll(w.rows.items, h));
     if (w.side_state.hover) |r| if (r >= w.rows.items.len) {
         w.side_state.hover = null;
@@ -287,6 +292,7 @@ pub fn create(w: *Win, width: f64, height: f64) objc.Object {
     view.msgSend(void, "addTrackingArea:", .{area.value});
     // The kit draws the tooltip; `tooltipFor` answers by point.
     overlay.registerTooltip(view, tooltipFor);
+    u.onMainAfter(S.mon_interval_ms, @ptrFromInt(w.uid), monTick);
     return view;
 }
 
@@ -438,27 +444,31 @@ fn itemFirstRow(w: *Win, g: usize) usize {
 }
 
 /// The mark of a tab: its emoji, else the number (only when `tab-numbering` is on), else the `terminal` symbol.
-pub fn drawTabMark(t: *const ws.Tab, ordinal: usize, cx: f64, cy: f64, active: bool, tint: theme.Color, agent_claude: ?bool, working: bool, board_state: agents.BoardState) void {
+pub fn drawTabMark(t: *const ws.Tab, ordinal: usize, cx: f64, cy: f64, active: bool, tint: theme.Color, agent_prov: ?agents.Provider, working: bool, board_state: agents.BoardState) void {
     const pal = window.palette;
     // the reference design `TabMark`: a working chat shows the spinner, whatever its icon is; the logo or the emoji come back when it idles.
     // The spinner takes the CLI's colour: Claude's orange, the others plain white.
-    if (working) if (agent_claude) |claude| {
-        const spin = if (claude) agentbar.claudeColor() else pal.text; // The reference design multiplies a white image; on a light theme white would vanish (K4)
+    if (working) if (agent_prov) |prov| {
+        const spin = if (prov == .claude) agentbar.claudeColor() else pal.text; // The reference design multiplies a white image; on a light theme white would vanish (K4)
         return draw.spinner(cx, cy, z(look.space.xxl), spin, if (overlay.reduceMotion()) 0 else rowanim.spinnerStep(nowMs()));
     };
     if (t.icon) |ic| {
         const sz = z(look.font.tab_emoji);
         text(ic, cx - z(S.mark_emoji_box) / 2, cy - (sz + 5) / 2 + 1, z(S.mark_emoji_box) + 4, sz, pal.text, false);
-    } else if (agent_claude) |claude| {
+    } else if (agent_prov) |prov| {
         // The reference design's mark of an agent tab is the provider's logo, or the emoji set for the provider in Settings
         // (`TabLooks.providerIcons`); a coloured dot stands in without the file.
-        const own = if (claude) runtime.settings.agent_icon_claude else runtime.settings.agent_icon_kiro;
+        const own = switch (prov) {
+            .claude => runtime.settings.agent_icon_claude,
+            .kiro => runtime.settings.agent_icon_kiro,
+            .codex => runtime.settings.agent_icon_codex,
+        };
         if (own.len > 0) {
             const sz = z(look.font.tab_emoji);
             text(own, cx - z(S.mark_emoji_box) / 2, cy - (sz + 5) / 2 + 1, z(S.mark_emoji_box) + 4, sz, pal.text, false);
             return;
         }
-        draw.providerMark(claude, cx, cy, z(S.mark_box), pal.text, if (claude) agentbar.claudeColor() else agentbar.kiroColor());
+        draw.providerMark(prov, cx, cy, z(S.mark_box), pal.text, agentbar.providerColor(prov));
     } else if (ordinal <= 9 and runtime.settings.tab_numbering) {
         var one: [4]u8 = undefined;
         const n = std.fmt.bufPrint(&one, "{d}", .{ordinal}) catch "";
@@ -487,7 +497,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const pal = window.palette;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     const st = &w.side_state;
-    fillRect(b, pal.background, 1);
+    fillRect(b, pal.sidebar, 1);
     defer {
         // 30 frames a second while an agent row works, as the reference design's `TimelineView(.animation(minimumInterval: 1/30))`.
         if (st.pulse_wanted and !st.pulse_ticking and !overlay.reduceMotion()) {
@@ -583,15 +593,15 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 // The detail row's content sits between 4 above and 8 below.
                 const mark_cy = if (tall) ytop + z(S.agent_name_y) else cy;
                 const kind = agents.entryOfTab(w, id);
-                const agent_claude: ?bool = if (kind) |e| (if (e.reading()) |rd| rd.provider == .claude else null) else null;
+                const agent_prov: ?agents.Provider = if (kind) |e| (if (e.reading()) |rd| rd.provider else null) else null;
                 // An agent row draws the paw dots when it works, so the mark keeps still; the spinner stays on rows without detail.
-                drawTabMark(t, ordinal, mark_cx, mark_cy, active, tab_color orelse pal.secondary, agent_claude, agents.tabWorking(w, id) and agent == null, agents.boardState(w, id));
+                drawTabMark(t, ordinal, mark_cx, mark_cy, active, tab_color orelse pal.secondary, agent_prov, agents.tabWorking(w, id) and agent == null, agents.boardState(w, id));
                 // The badge dot: amber while an agent waits, the provider's colour while it works (this is what the collapsed rail shows), else the activity dot.
                 const badge_x = mark_cx + box / 2 + z(S.badge_dx) - z(S.badge) / 2;
                 const badge_y = mark_cy - z(S.mark_box) / 2 + z(S.badge_dy) + z(S.badge) / 2;
                 if (narrow) if (agents.agentState(w, id)) |ag_state| switch (ag_state) {
                     .needs_you => fillDot(badge_x, badge_y, z(S.badge), pal.warning),
-                    .working => fillDot(badge_x, badge_y, z(S.badge), if (agent_claude orelse true) agentbar.claudeColor() else agentbar.kiroColor()),
+                    .working => fillDot(badge_x, badge_y, z(S.badge), agentbar.providerColor(agent_prov orelse .claude)),
                     else => {},
                 };
                 if (t.badge and !(narrow and agents.agentState(w, id) != null and agents.agentState(w, id).? != .idle)) fillDot(badge_x, badge_y, z(S.badge), pal.accent);
@@ -635,7 +645,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                         .working => {
                             const dw = draw.pawWidth(z(S.paw_dot), z(S.paw_gap));
                             const reduce = overlay.reduceMotion();
-                            draw.pawDots(name_right - dw, line_cy, z(S.paw_dot), z(S.paw_gap), if (ag.claude) agentbar.claudeColor() else agentbar.kiroColor(), now, reduce);
+                            draw.pawDots(name_right - dw, line_cy, z(S.paw_dot), z(S.paw_gap), agentbar.providerColor(ag.provider), now, reduce);
                             if (!reduce) st.pulse_wanted = true;
                             cue_w = dw + cue_gap;
                         },
@@ -670,6 +680,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         }
     }
     drawDropMarks(w, b);
+    drawMon(w, b);
     drawStrip(w, b);
 }
 
@@ -740,7 +751,7 @@ fn groupMark(g: *const ws.Group, cx: f64, cy: f64, pal: theme.Palette) void {
 fn drawStrip(w: *Win, b: u.Rect) void {
     const st = &w.side_state;
     const pal = window.palette;
-    fillRect(.{ .x = 0, .y = 0, .w = b.w, .h = geometry.stripH() }, pal.background, 1);
+    fillRect(.{ .x = 0, .y = 0, .w = b.w, .h = geometry.stripH() }, pal.sidebar, 1);
     const bs = z(S.strip_button);
     const bx = geometry.stripButtonX(b.w, w.collapsed);
     const by = z(S.strip_top);
@@ -870,7 +881,7 @@ fn richTip(w: *Win, id: ws.Id) ?[]const u8 {
     }
     var line: [160]u8 = undefined;
     if (agents.entryOfTab(w, id)) |e| if (e.reading()) |r| {
-        const name: []const u8 = if (r.provider == .claude) "Claude" else "Kiro";
+        const name: []const u8 = state_mod.nameOf(r.provider);
         info.agent = if (r.modelName()) |m| (std.fmt.bufPrint(&line, "{s} \u{b7} {s}", .{ name, m }) catch name) else name;
         if (e.attached_at > 0) info.running_secs = fsutil.now() - e.attached_at;
         info.session = r.sessionId();
@@ -888,6 +899,8 @@ var rich: struct { uid: u64 = 0, tab: ws.Id = 0, at: i64 = 0, len: usize = 0 } =
 
 fn tipFor(w: *Win, p: u.Point) ?[]const u8 {
     const b = w.side.getProperty(u.Rect, "bounds");
+    if (rectHas(monPillRect(w, b), p)) return null; // it has its own card
+    if (inMonBand(w, p)) return null;
     const h = geometry.hit(w.rows.items, b.w, w.collapsed, p.x, p.y, w.side_state.scroll);
     switch (h.part) {
         .none => return null,
@@ -914,6 +927,165 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
     return tipFor(w, p);
 }
 
+// Resource pill: CPU and memory at the bottom of the sidebar, a dark pill like the usage notch. Hovering it opens a card
+// with every reading and its history graph (the last 60 samples, `sysmon.history`).
+
+/// Height the pill takes at the bottom, with the gap above it. Zero when the sidebar is hidden.
+fn monBand(w: *Win) f64 {
+    if (!w.sidebar_visible) return 0;
+    return z(S.mon_gap) + z(S.strip_button) + z(S.list_pad);
+}
+
+fn inMonBand(w: *Win, p: u.Point) bool {
+    const b = w.side.getProperty(u.Rect, "bounds");
+    return p.y >= b.h - monBand(w);
+}
+
+/// The pill: the strip button's square in the collapsed rail, the sidebar's width (less its padding) when expanded.
+fn monPillRect(w: *Win, b: u.Rect) u.Rect {
+    const s = z(S.strip_button);
+    if (w.collapsed) return .{ .x = (b.w - s) / 2, .y = b.h - z(S.list_pad) - s, .w = s, .h = s };
+    const pad = z(S.list_pad);
+    return .{ .x = pad, .y = b.h - pad - s, .w = b.w - 2 * pad, .h = s };
+}
+
+fn monTick(ctx: ?*anyopaque) callconv(.c) void {
+    const w = window.byUid(@intFromPtr(ctx)) orelse return; // the window is gone: the timer ends with it
+    if (w.dead) return;
+    u.onMainAfter(S.mon_interval_ms, ctx, monTick);
+    if (!w.sidebar_visible) return;
+    _ = sysmon.sample(u.nowMs());
+    redraw(w);
+    if (w.side_state.hover_mon) overlay.refreshCard(w.ns);
+}
+
+fn rectHas(r: u.Rect, p: u.Point) bool {
+    return p.x >= r.x and p.x < r.x + r.w and p.y >= r.y and p.y < r.y + r.h;
+}
+
+fn resources_bytes(buf: []u8, v: ?u64) []const u8 {
+    return @import("../app/resources.zig").bytesText(buf, v);
+}
+
+const sym_gauge: [:0]const u8 = "gauge.with.dots.needle.33percent";
+const sym_cpu: [:0]const u8 = "cpu";
+const sym_mem: [:0]const u8 = "memorychip";
+const sym_dr: [:0]const u8 = "arrow.down.doc";
+const sym_dw: [:0]const u8 = "arrow.up.doc";
+const sym_nd: [:0]const u8 = "arrow.down.circle";
+const sym_nu: [:0]const u8 = "arrow.up.circle";
+
+fn monPillColor(pal: theme.Palette) theme.Color {
+    return if (pal.is_light) theme.Color.rgb(0x17, 0x1b, 0x1f) else theme.Color.rgb(0x08, 0x0b, 0x0d);
+}
+
+fn drawMon(w: *Win, b: u.Rect) void {
+    if (!w.sidebar_visible) return;
+    const pal = window.palette;
+    const band = monBand(w);
+    // The band hides the rows under it, so a scrolled row never shows through the pill.
+    fillRect(.{ .x = 0, .y = b.h - band, .w = b.w, .h = band }, pal.sidebar, 1);
+    const r = monPillRect(w, b);
+    const hot = w.side_state.hover_mon;
+    fillRound(r, r.h / 2, monPillColor(pal), 1);
+    draw.strokeRound(r, r.h / 2, theme.Color.rgb(0xff, 0xff, 0xff), if (hot) 0.22 else 0.10, look.stroke.hairline);
+    const ink = theme.Color.rgb(0xe8, 0xea, 0xee);
+    const dim = theme.Color.rgb(0x9a, 0xa0, 0xa8);
+    const cy = r.y + r.h / 2;
+    if (w.collapsed) return draw.symbolAt(sym_gauge, r.x + r.w / 2, cy, z(S.strip_symbol), look.weight.medium, if (hot) ink else dim, 1);
+    const rd = sysmon.latest();
+    var cb: [8]u8 = undefined;
+    var mb: [8]u8 = undefined;
+    const fs = z(look.font.caption);
+    // Two readings share the pill: CPU in the left half, memory in the right, each a symbol and its percent.
+    const half = (r.w - z(16)) / 2;
+    const x0 = r.x + z(10);
+    const x1 = x0 + half + z(6);
+    draw.symbolAt(sym_cpu, x0 + z(6), cy, z(11), look.weight.regular, dim, 1);
+    draw.textMid(sysrate.percentText(&cb, rd.cpu), x0 + z(18), cy, half - z(18), fs, ink, .digits);
+    draw.symbolAt(sym_mem, x1 + z(6), cy, z(11), look.weight.regular, dim, 1);
+    draw.textMid(sysrate.percentText(&mb, rd.memPercent()), x1 + z(18), cy, half - z(18), fs, ink, .digits);
+}
+
+// The hover card: each reading with its icon, label, value and history graph, in the dark card of the usage meter.
+
+const MonRow = struct { sym: [:0]const u8, label: []const u8, value: []const u8, metric: sysmon.Metric, color: theme.Color, percent: bool };
+var mon_vals: [6][40]u8 = undefined;
+const mon_card_ops = overlay.CardOps{ .draw = monCardDraw, .click = monCardClick };
+const mon_card_w: f64 = 264;
+const mon_head: f64 = 36;
+const mon_line_h: f64 = 18;
+const mon_graph_h: f64 = 20;
+const mon_row_gap: f64 = 8;
+const mon_card_pad: f64 = 14;
+/// A rate graph never scales below this, so idle noise does not fill the graph.
+const mon_rate_floor: f64 = 100 * 1024;
+
+fn monCardH() f64 {
+    return z(2 * mon_card_pad + mon_head) + 6 * z(mon_line_h + mon_graph_h + mon_row_gap) - z(mon_row_gap);
+}
+
+fn monRows(out: *[6]MonRow) void {
+    const r = sysmon.latest();
+    var a: [24]u8 = undefined;
+    var c: [24]u8 = undefined;
+    var d: [8]u8 = undefined;
+    const mem = std.fmt.bufPrint(&mon_vals[1], "{s} of {s} \u{b7} {s}", .{
+        resources_bytes(&a, r.mem_used),
+        resources_bytes(&c, r.mem_total),
+        sysrate.percentText(&d, r.memPercent()),
+    }) catch "-";
+    const teal = window.palette.accent;
+    const blue = theme.Color.rgb(0x6a, 0xb7, 0xff);
+    const orange = theme.Color.rgb(0xff, 0x9f, 0x6a);
+    out[0] = .{ .sym = sym_cpu, .label = "CPU", .value = sysrate.percentText(&mon_vals[0], r.cpu), .metric = .cpu, .color = teal, .percent = true };
+    out[1] = .{ .sym = sym_mem, .label = "Memory", .value = mem, .metric = .mem, .color = theme.Color.rgb(0xb8, 0x9c, 0xff), .percent = true };
+    out[2] = .{ .sym = sym_dr, .label = "Disk read", .value = sysrate.rateText(&mon_vals[2], r.disk_read), .metric = .disk_read, .color = blue, .percent = false };
+    out[3] = .{ .sym = sym_dw, .label = "Disk write", .value = sysrate.rateText(&mon_vals[3], r.disk_write), .metric = .disk_write, .color = orange, .percent = false };
+    out[4] = .{ .sym = sym_nd, .label = "Network down", .value = sysrate.rateText(&mon_vals[4], r.net_down), .metric = .net_down, .color = blue, .percent = false };
+    out[5] = .{ .sym = sym_nu, .label = "Network up", .value = sysrate.rateText(&mon_vals[5], r.net_up), .metric = .net_up, .color = orange, .percent = false };
+}
+
+fn monCardDraw(body: u.Rect) void {
+    const white = theme.Color.rgb(0xf2, 0xf4, 0xf6);
+    const grey = theme.Color.rgb(0x9a, 0xa0, 0xa8);
+    const pad = z(mon_card_pad);
+    const w = body.w - 2 * pad;
+    var y = body.y + pad;
+    draw.symbolAt(sym_gauge, body.x + pad + z(11), y + z(mon_head) / 2, z(18), look.weight.medium, white, 1);
+    draw.textMid("System usage", body.x + pad + z(30), y + z(mon_head) / 2, w - z(30), z(15), white, .semibold);
+    y += z(mon_head);
+    var rows: [6]MonRow = undefined;
+    monRows(&rows);
+    for (rows) |row| {
+        const cy = y + z(mon_line_h) / 2;
+        // Icon column, label, and the value right-aligned: the same x for every row.
+        draw.symbolAt(row.sym, body.x + pad + z(8), cy, z(12), look.weight.regular, grey, 1);
+        const vw = @min(draw.textWidth(row.value, z(12), .digits), w - z(110));
+        draw.textMid(row.label, body.x + pad + z(26), cy, w - z(26) - vw - z(8), z(12), grey, .regular);
+        draw.textMid(row.value, body.x + body.w - pad - vw, cy, vw + 2, z(12), white, .digits);
+        const g = u.Rect{ .x = body.x + pad, .y = y + z(mon_line_h) + z(2), .w = w, .h = z(mon_graph_h) - z(2) };
+        draw.fillRound(g, z(4), theme.Color.rgb(0xff, 0xff, 0xff), 0.05);
+        const vals = sysmon.history(row.metric).items();
+        var top: f64 = 100;
+        if (!row.percent) {
+            top = mon_rate_floor;
+            for (vals) |v| top = @max(top, @as(f64, @floatFromInt(v)));
+        }
+        draw.sparkline(g, vals, top, sysmon.hist_len, row.color);
+        y += z(mon_line_h + mon_graph_h + mon_row_gap);
+    }
+}
+
+fn monCardClick(_: u.Point) void {}
+
+fn monCardShow(w: *Win, view: objc.Object) void {
+    const hb = overlay.hostFor(w.ns) orelse return;
+    const b = view.getProperty(u.Rect, "bounds");
+    const a = overlay.rectToHost(hb, view, monPillRect(w, b));
+    overlay.showCard(w.ns, a, z(mon_card_w), monCardH(), &mon_card_ops);
+}
+
 // Mouse
 
 fn pointOf(self: u.Id, event: u.Id) u.Point {
@@ -922,6 +1094,7 @@ fn pointOf(self: u.Id, event: u.Id) u.Point {
 
 fn hitAt(w: *Win, p: u.Point) geometry.Hit {
     const width = w.side.getProperty(u.Rect, "bounds").w;
+    if (inMonBand(w, p)) return .{};
     return geometry.hit(w.rows.items, width, w.collapsed, p.x, p.y, w.side_state.scroll);
 }
 
@@ -1114,6 +1287,7 @@ fn focusBack(w: *Win) void {
 fn rightMouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     const w = winOf(self) orelse return;
     const p = pointOf(self, event);
+    if (inMonBand(w, p)) return;
     if (hitAt(w, p).part == .plus) return @import("titlerow.zig").plusMenu(w, u.obj(self), p);
     const row = geometry.rowAt(p.y, w.side_state.scroll, w.rows.items) orelse return;
     var arena = std.heap.ArenaAllocator.init(gpa);
@@ -1130,7 +1304,10 @@ fn mouseMoved(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     const row: ?usize = if (h.part == .body or h.part == .close) h.row else null;
     const strip = h.part == .strip;
     const plus = h.part == .plus;
-    if (row != st.hover or strip != st.hover_strip or plus != st.hover_plus) {
+    const mon = rectHas(monPillRect(w, u.obj(self).getProperty(u.Rect, "bounds")), p);
+    if (row != st.hover or strip != st.hover_strip or plus != st.hover_plus or mon != st.hover_mon) {
+        if (mon and !st.hover_mon) (if (overlay.cardShown(w.ns, &mon_card_ops)) overlay.cardKeep(w.ns) else monCardShow(w, u.obj(self))) else if (mon) overlay.cardKeep(w.ns) else if (st.hover_mon) overlay.cardLeave(w.ns);
+        st.hover_mon = mon;
         st.hover = row;
         st.hover_strip = strip;
         st.hover_plus = plus;
@@ -1143,13 +1320,15 @@ fn mouseExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     w.side_state.hover = null;
     w.side_state.hover_strip = false;
     w.side_state.hover_plus = false;
+    if (w.side_state.hover_mon) overlay.cardLeave(w.ns);
+    w.side_state.hover_mon = false;
     redraw(w);
 }
 
 fn scrollWheel(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     const w = winOf(self) orelse return;
     const st = &w.side_state;
-    const h = u.obj(self).getProperty(u.Rect, "bounds").h;
+    const h = u.obj(self).getProperty(u.Rect, "bounds").h - monBand(w);
     st.scroll = std.math.clamp(st.scroll - u.obj(event).getProperty(f64, "scrollingDeltaY"), 0, geometry.maxScroll(w.rows.items, h));
     redraw(w);
 }

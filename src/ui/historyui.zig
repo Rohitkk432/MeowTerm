@@ -467,7 +467,7 @@ fn selectedSummary(s: *Ui) ?history.Summary {
 
 // Chips: the agent filter, starred, archived, and in the modal date, sort, folder
 
-const ChipKind = enum { agent, starred, archived, deleted, scope, date, sort, expand, scope_this, scope_all, prov_claude, prov_kiro, empty_claude, empty_kiro, empty_settings, empty_clear };
+const ChipKind = enum { agent, starred, archived, deleted, scope, date, sort, expand, scope_this, scope_all, prov_claude, prov_kiro, prov_codex, empty_claude, empty_kiro, empty_codex, empty_settings, empty_clear };
 const Chip = struct { kind: ChipKind, r: u.Rect, label: [48]u8, len: usize, on: bool };
 const max_chips = 10;
 
@@ -614,8 +614,12 @@ fn chips(s: *Ui, out: *[max_chips]Chip) usize {
 /// choice of one; Claude and Kiro each switch on and off.
 fn panelChips(s: *Ui, out: []Chip) usize {
     const w = window.byUid(s.uid);
-    const kinds = [_]ChipKind{ .scope_this, .scope_all, .prov_claude, .prov_kiro };
-    const labels = [_][]const u8{ "This folder", "All", "Claude", "Kiro" };
+    const all_kinds = [_]ChipKind{ .scope_this, .scope_all, .prov_claude, .prov_kiro, .prov_codex };
+    const all_labels = [_][]const u8{ "This folder", "All", "Claude", "Kiro", "Codex" };
+    // Codex has a chip only once it is switched on in Settings > Agents.
+    const count: usize = if (manager.enabled(.codex)) 5 else 4;
+    const kinds = all_kinds[0..count];
+    const labels = all_labels[0..count];
     const y = hl.pad() + hl.searchH() + hl.gap();
     var x: f64 = hl.pad();
     for (kinds, labels, 0..) |k, label, i| {
@@ -623,6 +627,7 @@ fn panelChips(s: *Ui, out: []Chip) usize {
             .scope_this => !s.scope_all,
             .scope_all => s.scope_all,
             .prov_claude => s.provider == .claude,
+            .prov_codex => s.provider == .codex,
             else => s.provider == .kiro,
         } };
         chipLabel(&c, label);
@@ -697,7 +702,7 @@ fn drawIconChip(s: *const Ui, c: Chip, p: theme.Palette) void {
 fn emptyCause(s: *const Ui) history.EmptyCause {
     const needle = std.mem.trim(u8, s.query[0..s.qlen], " \t");
     const filtered = needle.len > 0 or s.provider != null or s.starred_only or s.date != .any;
-    const ready = (manager.enabled(.claude) and manager.installed(.claude)) or (manager.enabled(.kiro) and manager.installed(.kiro));
+    const ready = (manager.enabled(.claude) and manager.installed(.claude)) or (manager.enabled(.kiro) and manager.installed(.kiro)) or (manager.enabled(.codex) and manager.installed(.codex));
     return history.emptyCause(manager.listingBusy(), s.view, filtered, ready);
 }
 
@@ -711,8 +716,9 @@ fn emptyChips(s: *const Ui, out: *[3]Chip) usize {
     switch (cause) {
         .nothing => {
             const claude = manager.enabled(.claude) and manager.installed(.claude);
-            kinds[n] = if (claude) .empty_claude else .empty_kiro;
-            txt[n] = if (claude) "Start Claude" else "Start Kiro";
+            const codex = !claude and !(manager.enabled(.kiro) and manager.installed(.kiro)) and manager.enabled(.codex);
+            kinds[n] = if (claude) .empty_claude else if (codex) .empty_codex else .empty_kiro;
+            txt[n] = if (claude) "Start Claude" else if (codex) "Start Codex" else "Start Kiro";
             n += 1;
             kinds[n] = .empty_settings;
             txt[n] = labels[1];
@@ -828,7 +834,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             x += hl.checkbox() + look.space.md;
         }
         const logo = z(look.history.logo);
-        draw.providerMark(sm.provider == .claude, x + logo / 2, cy, logo, p.text, if (sm.provider == .claude) @import("agentbar.zig").claudeColor() else @import("agentbar.zig").kiroColor());
+        draw.providerMark(sm.provider, x + logo / 2, cy, logo, p.text, @import("agentbar.zig").providerColor(sm.provider));
         x += logo + look.history.logo_gap;
         const starred = store.isStarred(sm.provider, sm.id);
         const title_color = if (s.view != .live) p.secondary else p.text;
@@ -1196,9 +1202,13 @@ fn chipClick(s: *Ui, w: *Win, c: Chip) void {
             s.scope_all = true;
             refresh(s);
         },
-        .empty_claude, .empty_kiro => {
+        .empty_claude, .empty_kiro, .empty_codex => {
             overlay.closePopover(w.ns);
-            manager.launch(w, if (c.kind == .empty_claude) .claude else .kiro);
+            manager.launch(w, switch (c.kind) {
+                .empty_claude => .claude,
+                .empty_codex => .codex,
+                else => .kiro,
+            });
         },
         .empty_settings => {
             overlay.closePopover(w.ns);
@@ -1212,18 +1222,24 @@ fn chipClick(s: *Ui, w: *Win, c: Chip) void {
             s.search.msgSend(void, "setStringValue:", .{u.str("").value});
             refresh(s);
         },
-        .prov_claude, .prov_kiro => {
-            const p: history.Provider = if (c.kind == .prov_claude) .claude else .kiro;
+        .prov_claude, .prov_kiro, .prov_codex => {
+            const p: history.Provider = switch (c.kind) {
+                .prov_claude => .claude,
+                .prov_codex => .codex,
+                else => .kiro,
+            };
             s.provider = if (s.provider == p) null else p;
             refresh(s);
         },
         .agent => {
-            const items = [_]overlay.Item{
+            const all_items = [_]overlay.Item{
                 .{ .title = "All agents", .tag = T_AGENT, .checked = s.provider == null },
                 .{ .title = "Claude", .tag = T_AGENT + 1, .checked = s.provider == .claude },
                 .{ .title = "Kiro", .tag = T_AGENT + 2, .checked = s.provider == .kiro },
+                .{ .title = "Codex", .tag = T_AGENT + 3, .checked = s.provider == .codex },
             };
-            overlay.showMenu(w.ns, s.content, .{ .x = c.r.x, .y = c.r.y + c.r.h + 2 }, &items, null, menuPicked);
+            const items = all_items[0..if (manager.enabled(.codex)) 4 else 3];
+            overlay.showMenu(w.ns, s.content, .{ .x = c.r.x, .y = c.r.y + c.r.h + 2 }, items, null, menuPicked);
         },
         .date => {
             const items = [_]overlay.Item{
@@ -1254,7 +1270,7 @@ fn menuPicked(_: ?*anyopaque, tag: i64) void {
         s.sort = @enumFromInt(@as(u2, @intCast(tag - T_SORT)));
     } else if (tag >= T_DATE) {
         s.date = @enumFromInt(@as(u2, @intCast(tag - T_DATE)));
-    } else s.provider = if (tag == T_AGENT) null else if (tag == T_AGENT + 1) .claude else .kiro;
+    } else s.provider = if (tag == T_AGENT) null else if (tag == T_AGENT + 1) .claude else if (tag == T_AGENT + 3) .codex else .kiro;
     refresh(s);
     // The menu took the keyboard; give it back to the panel.
     _ = w.ns.msgSend(bool, "makeFirstResponder:", .{(if (s.modal) s.content else s.search).value});

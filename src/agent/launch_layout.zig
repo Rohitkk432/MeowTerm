@@ -8,12 +8,13 @@ const look = @import("../ui/look.zig");
 pub const gap: f64 = look.agent_bar.gap;
 pub const pad: f64 = look.agent_bar.pad;
 
-pub const Kind = enum { claude, claude_chev, kiro, kiro_chev, folder, cont };
+pub const Kind = enum { claude, claude_chev, kiro, kiro_chev, codex, codex_chev, folder, cont };
 
 pub const Input = struct {
     /// Width of the name part of each agent chip; 0 when that agent is not offered.
     claude: f64 = 0,
     kiro: f64 = 0,
+    codex: f64 = 0,
     /// Width of the chevron part.
     chev: f64 = 0,
     /// 0 when the tab has no folder.
@@ -26,7 +27,7 @@ pub const Input = struct {
 pub const Placed = struct { kind: Kind, x: f64, w: f64 };
 
 pub const Plan = struct {
-    items: [6]Placed = undefined,
+    items: [8]Placed = undefined,
     n: usize = 0,
 
     fn add(self: *Plan, kind: Kind, x: f64, w: f64) void {
@@ -57,6 +58,11 @@ pub fn plan(avail: f64, in: Input) Plan {
         out.add(.kiro, x, in.kiro);
         out.add(.kiro_chev, x + in.kiro, in.chev);
         x += in.kiro + in.chev + gap;
+    }
+    if (in.codex > 0) {
+        out.add(.codex, x, in.codex);
+        out.add(.codex_chev, x + in.codex, in.chev);
+        x += in.codex + in.chev + gap;
     }
     const room = avail - pad - x;
     const wants_folder = in.folder > 0;

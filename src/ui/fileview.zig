@@ -1813,6 +1813,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             const name: []const u8 = switch (touch.?.provider) {
                 .claude => "Claude",
                 .kiro => "Kiro",
+                .codex => "Codex",
             };
             const nw = draw.textWidth(name, fs, .regular);
             draw.textMid(name, mx, rh + nh / 2, @min(nw + 2, @max(0, room)), fs, p.accent, .regular);

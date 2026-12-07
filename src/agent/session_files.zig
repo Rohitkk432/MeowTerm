@@ -240,7 +240,7 @@ pub fn claudeSettings(gpa: std.mem.Allocator, json: []const u8, model_buf: []u8,
         else => return .{},
     };
     var out = ClaudeSettings{};
-    if (strField(o, "model")) |m| if (m.len <= model_buf.len) {
+    if (strField(o, "model")) |m| if (m.len <= model_buf.len and isRealModel(m)) {
         @memcpy(model_buf[0..m.len], m);
         out.model = model_buf[0..m.len];
     };
@@ -297,7 +297,7 @@ pub fn kiroSession(gpa: std.mem.Allocator, json: []const u8, folder: []const u8,
     if (strField(o, "agentMode")) |m| {
         if (std.mem.eql(u8, m, "vibe")) out.mode = "vibe" else if (std.mem.eql(u8, m, "spec")) out.mode = "spec";
     }
-    if (strField(o, "modelId")) |m| if (m.len <= out.model_buf.len) {
+    if (strField(o, "modelId")) |m| if (m.len <= out.model_buf.len and isRealModel(m)) {
         @memcpy(out.model_buf[0..m.len], m);
         out.model_len = m.len;
     };
@@ -378,13 +378,25 @@ pub fn kiroContext(tail: []const u8) ?ContextUse {
     return .{ .fraction = std.math.clamp(r.value / 100, 0, 1) };
 }
 
-/// The last `"model":"..."` of a transcript tail; the slice points into `tail`.
+/// A real model id: starts with a letter or digit, then letters, digits and `._-:/[]`. Claude Code writes the
+/// placeholder `<synthetic>` on messages it makes itself (interrupts, API errors); that is not a model.
+pub fn isRealModel(m: []const u8) bool {
+    if (m.len == 0 or !std.ascii.isAlphanumeric(m[0])) return false;
+    for (m) |c| if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, "._-:/[]", c) == null) return false;
+    return true;
+}
+
+/// The last real `"model":"..."` of a transcript tail, skipping placeholders like `<synthetic>`; the slice points
+/// into `tail`.
 pub fn claudeModel(tail: []const u8) ?[]const u8 {
-    const p = std.mem.lastIndexOf(u8, tail, "\"model\":\"") orelse return null;
-    const s = p + 9;
-    const end = std.mem.indexOfScalarPos(u8, tail, s, '"') orelse return null;
-    if (end == s) return null;
-    return tail[s..end];
+    var end_at = tail.len;
+    while (std.mem.lastIndexOf(u8, tail[0..end_at], "\"model\":\"")) |p| {
+        const s = p + 9;
+        end_at = p;
+        const end = std.mem.indexOfScalarPos(u8, tail, s, '"') orelse continue;
+        if (isRealModel(tail[s..end])) return tail[s..end];
+    }
+    return null;
 }
 
 /// The string value that follows `key` (given with its opening quote, like `"name":"`) in `text`, up to the next
@@ -459,7 +471,7 @@ pub fn claudeProjectKey(folder: []const u8, buf: []u8) ?[]const u8 {
 
 /// The CLI a foreground process belongs to, from its executable name and (for `node`, `bun`, `deno`,
 /// `env`) its script path. The reference design's rule (`ShellTab.swift:121-148`).
-pub const Provider = enum { claude, kiro };
+pub const Provider = enum { claude, kiro, codex };
 
 pub fn providerOfProcess(exe: []const u8, script: ?[]const u8) ?Provider {
     const base = std.fs.path.basename(exe);
@@ -471,8 +483,65 @@ pub fn providerOfProcess(exe: []const u8, script: ?[]const u8) ?Provider {
     return null;
 }
 
+/// What the tail of a Codex rollout file (`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`) says. A turn starts with an
+/// `event_msg` whose payload type is `task_started` and ends with `task_complete` or `turn_aborted` (newer builds may say
+/// `turn_started`, `turn_complete`); the newest of these decides `working`. `model` is the last `turn_context` model.
+/// Written from the documented layout and codenotch's reading of it; not checked against a real rollout here.
+pub const CodexTail = struct { working: ?bool = null, model: ?[]const u8 = null };
+
+pub fn codexTail(tail: []const u8) CodexTail {
+    var out = CodexTail{};
+    var it = std.mem.splitBackwardsScalar(u8, tail, '\n');
+    while (it.next()) |line| {
+        if (line.len < 12) continue;
+        if (out.working == null and std.mem.indexOf(u8, line, "\"event_msg\"") != null) {
+            if (std.mem.indexOf(u8, line, "\"type\":\"task_started\"") != null or std.mem.indexOf(u8, line, "\"type\":\"turn_started\"") != null) {
+                out.working = true;
+            } else if (std.mem.indexOf(u8, line, "\"type\":\"task_complete\"") != null or std.mem.indexOf(u8, line, "\"type\":\"turn_complete\"") != null or std.mem.indexOf(u8, line, "\"type\":\"turn_aborted\"") != null) {
+                out.working = false;
+            }
+        }
+        if (out.model == null and std.mem.indexOf(u8, line, "\"turn_context\"") != null) {
+            if (std.mem.indexOf(u8, line, "\"model\":\"")) |p| {
+                const s = p + "\"model\":\"".len;
+                if (std.mem.indexOfScalarPos(u8, line, s, '"')) |e| if (e > s and e - s <= 64) {
+                    out.model = line[s..e];
+                };
+            }
+        }
+        if (out.working != null and out.model != null) break;
+    }
+    return out;
+}
+
+/// The session id in a rollout file name `rollout-<time>-<uuid>.jsonl`: the last 36 characters before `.jsonl`.
+pub fn codexRolloutId(name: []const u8) ?[]const u8 {
+    if (!std.mem.endsWith(u8, name, ".jsonl")) return null;
+    const stem = name[0 .. name.len - ".jsonl".len];
+    if (stem.len < 36) return null;
+    const id = stem[stem.len - 36 ..];
+    for (id, 0..) |ch, i| {
+        if (i == 8 or i == 13 or i == 18 or i == 23) {
+            if (ch != '-') return null;
+        } else if (!std.ascii.isHex(ch)) return null;
+    }
+    return id;
+}
+
+test "codex tail: newest turn event decides working; model from turn_context" {
+    const t1 = "{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5-codex\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n";
+    try std.testing.expectEqual(@as(?bool, true), codexTail(t1).working);
+    try std.testing.expectEqualStrings("gpt-5-codex", codexTail(t1).model.?);
+    const t2 = t1 ++ "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n";
+    try std.testing.expectEqual(@as(?bool, false), codexTail(t2).working);
+    try std.testing.expectEqual(@as(?bool, null), codexTail("{\"type\":\"session_meta\"}\n").working);
+    try std.testing.expectEqualStrings("0197aaaa-bbbb-cccc-dddd-eeeeffff0001", codexRolloutId("rollout-2026-12-01T10-00-00-0197aaaa-bbbb-cccc-dddd-eeeeffff0001.jsonl").?);
+    try std.testing.expect(codexRolloutId("rollout-x.jsonl") == null);
+}
+
 fn providerOfName(name: []const u8) ?Provider {
     if (std.mem.eql(u8, name, "claude")) return .claude;
+    if (std.mem.eql(u8, name, "codex")) return .codex;
     if (std.mem.eql(u8, name, "kiro") or std.mem.eql(u8, name, "kiro-cli") or std.mem.eql(u8, name, "kiro-cli-chat")) return .kiro;
     return null;
 }
@@ -584,6 +653,10 @@ test "context readers" {
     try std.testing.expectEqual(@as(f64, 0.4225), k.fraction);
     try std.testing.expect(kiroContext("") == null);
     try std.testing.expectEqualStrings("m2", claudeModel("\"model\":\"m1\" \"model\":\"m2\"").?);
+    // A trailing `<synthetic>` placeholder is skipped back to the last real model; none left gives null.
+    try std.testing.expectEqualStrings("claude-opus-4-5", claudeModel("\"model\":\"claude-opus-4-5\" \"model\":\"<synthetic>\"").?);
+    try std.testing.expect(claudeModel("\"model\":\"<synthetic>\"") == null);
+    try std.testing.expect(!isRealModel("<synthetic>") and !isRealModel("") and isRealModel("claude-opus-4-5[1m]"));
 }
 
 test "project key and process names" {

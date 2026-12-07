@@ -12,10 +12,16 @@ BIN=${1:-$ROOT/zig-out/bin/meowterm}
 if [ -n "${MEOWTERM_E2E:-}" ]; then
   APP=$ROOT/zig-out-e2e/MeowTerm.app
   BUNDLE_ID=dev.rohit.meowterm.e2e
+elif [ -n "${MEOWTERM_DEV:-}" ]; then
+  # -Ddev=true: MeowTerm Dev, a normal app that runs beside the main one (own bundle id, folders and web-view store).
+  APP="$ROOT/zig-out-dev/MeowTerm Dev.app"
+  BUNDLE_ID=dev.rohit.meowterm.dev
 else
   APP=$ROOT/zig-out/MeowTerm.app
   BUNDLE_ID=dev.rohit.meowterm
 fi
+DISPLAY_NAME=MeowTerm
+[ -n "${MEOWTERM_DEV:-}" ] && DISPLAY_NAME="MeowTerm Dev"
 STAGE=$(mktemp -d /tmp/meowterm-bundle.XXXXXX)
 S=$STAGE/MeowTerm.app
 mkdir -p "$S/Contents/MacOS" "$S/Contents/Resources"
@@ -33,7 +39,7 @@ for pair in tuxedo-teal:1-tuxedo-front-teal tuxedo-apricot:2-tuxedo-threequarter
   [ -f "$ROOT/assets/icon/options-3/${pair#*:}/appicon-1024.png" ] && cp "$ROOT/assets/icon/options-3/${pair#*:}/appicon-1024.png" "$S/Contents/Resources/icons/${pair%%:*}.png"
 done
 # Provider logos, drawn in the sidebar, the agent bar and the history list.
-for n in claude kiro; do
+for n in claude kiro codex; do
   [ -f "$ROOT/assets/logos/$n.svg" ] && cp "$ROOT/assets/logos/$n.svg" "$S/Contents/Resources/logo-$n.svg"
 done
 # mermaid.js for the diagram renderer (assets/vendor, with its licence).
@@ -41,13 +47,14 @@ for f in mermaid.min.js mermaid-LICENSE.txt; do
   [ -f "$ROOT/assets/vendor/$f" ] && cp "$ROOT/assets/vendor/$f" "$S/Contents/Resources/$f"
 done
 # `meow` is the same binary under another name (client mode).
-[ -z "${MEOWTERM_E2E:-}" ] && ln -sf meowterm "$ROOT/zig-out/bin/meow" 2>/dev/null || true
+[ -z "${MEOWTERM_E2E:-}" ] && [ -z "${MEOWTERM_DEV:-}" ] && ln -sf meowterm "$ROOT/zig-out/bin/meow" 2>/dev/null || true
 cat > "$S/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-<key>CFBundleName</key><string>MeowTerm</string>
+<key>CFBundleName</key><string>$DISPLAY_NAME</string>
+<key>CFBundleDisplayName</key><string>$DISPLAY_NAME</string>
 $ICONKEY
 <key>CFBundleExecutable</key><string>meowterm</string>
 <key>CFBundlePackageType</key><string>APPL</string>

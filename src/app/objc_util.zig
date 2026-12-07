@@ -70,6 +70,7 @@ pub fn defineFlip() objc.Class {
 
 pub fn log(comptime fmt: []const u8, args: anytype) void {
     std.debug.print("[meowterm] " ++ fmt ++ "\n", args);
+    @import("log.zig").info("app", fmt, args);
 }
 
 /// A new autoreleased NSString from UTF-8 bytes that need no terminator.

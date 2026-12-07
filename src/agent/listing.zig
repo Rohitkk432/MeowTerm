@@ -155,6 +155,96 @@ pub fn scanClaude(arena: std.mem.Allocator, only_key: ?[]const u8) []Summary {
     return out.items;
 }
 
+/// Codex rollout files: `<codex home>/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl`. Each line is
+/// `{"timestamp":..., "type":"session_meta"|"event_msg"|"response_item"|"turn_context", "payload":{...}}`.
+/// The first line (`session_meta`) carries `payload.id` and `payload.cwd`; the user's prompt is the `event_msg`
+/// whose payload type is `user_message` (field `message`). Written from the documented layout; not checked against a
+/// real file here (Codex was signed out on the build machine).
+pub const CodexInfo = struct { id: []const u8, title: []const u8, updated: i64, created: i64, cwd: []const u8 };
+
+pub fn codexSummary(arena: std.mem.Allocator, head: []const u8, tail: []const u8) ?CodexInfo {
+    var id: []const u8 = "";
+    var cwd: []const u8 = "";
+    var prompt: ?[]const u8 = null;
+    var created: i64 = 0;
+    var it = std.mem.splitScalar(u8, head, '\n');
+    while (it.next()) |line| {
+        if (line.len < 8 or line[0] != '{') continue;
+        const is_meta = std.mem.indexOf(u8, line, "\"type\":\"session_meta\"") != null;
+        const is_user = std.mem.indexOf(u8, line, "\"type\":\"user_message\"") != null;
+        if (!is_meta and !is_user) continue;
+        const parsed = std.json.parseFromSlice(std.json.Value, arena, line, .{}) catch continue;
+        if (parsed.value != .object) continue;
+        const o = parsed.value.object;
+        const pl = o.get("payload") orelse continue;
+        if (pl != .object) continue;
+        if (is_meta and id.len == 0) {
+            id = pickStr(pl.object, &.{"id"}) orelse "";
+            cwd = pickStr(pl.object, &.{"cwd"}) orelse "";
+            created = timeOf(pl.object.get("timestamp"));
+            if (created == 0) created = timeOf(o.get("timestamp"));
+        } else if (is_user and prompt == null) {
+            const m = pickStr(pl.object, &.{"message"}) orelse continue;
+            if (std.mem.startsWith(u8, m, "<")) continue;
+            const l = firstLine(m);
+            if (l.len > 0) prompt = l;
+        }
+        if (id.len > 0 and prompt != null) break;
+    }
+    if (id.len == 0) return null;
+    var updated = created;
+    var rit = std.mem.splitBackwardsScalar(u8, tail, '\n');
+    while (rit.next()) |line| {
+        if (jsonStrAfter(line, "\"timestamp\":\"")) |ts| {
+            const v = files.parseIso(ts);
+            if (v > 0) {
+                if (v > updated) updated = v;
+                break;
+            }
+        }
+    }
+    return .{ .id = id, .title = prompt orelse "Untitled", .updated = updated, .created = created, .cwd = cwd };
+}
+
+/// Walks the dated folders of Codex's `sessions` directory.
+pub fn scanCodex(arena: std.mem.Allocator) []Summary {
+    var out: std.ArrayList(Summary) = .empty;
+    var cb: [512]u8 = undefined;
+    const cdir = fsutil.codexDir(&cb) orelse return &.{};
+    var rb: [600]u8 = undefined;
+    const root = fsutil.pathZ(&rb, "{s}/sessions", .{cdir}) orelse return &.{};
+    for (fsutil.listDir(arena, root).items) |y| {
+        var yb: [700]u8 = undefined;
+        const yp = fsutil.pathZ(&yb, "{s}/{s}", .{ root, y }) orelse continue;
+        for (fsutil.listDir(arena, yp).items) |m| {
+            var mb: [800]u8 = undefined;
+            const mp = fsutil.pathZ(&mb, "{s}/{s}", .{ yp, m }) orelse continue;
+            for (fsutil.listDir(arena, mp).items) |d| {
+                var db: [900]u8 = undefined;
+                const dp = fsutil.pathZ(&db, "{s}/{s}", .{ mp, d }) orelse continue;
+                for (fsutil.listDir(arena, dp).items) |n| {
+                    if (!std.mem.startsWith(u8, n, "rollout-") or !std.mem.endsWith(u8, n, ".jsonl")) continue;
+                    var fb: [1100]u8 = undefined;
+                    const fpath = fsutil.pathZ(&fb, "{s}/{s}", .{ dp, n }) orelse continue;
+                    const ends = fsutil.headTail(arena, fpath, chunk) orelse continue;
+                    const info = codexSummary(arena, ends.head, ends.tail) orelse continue;
+                    const st = fsutil.stat(fpath);
+                    out.append(arena, .{
+                        .provider = .codex,
+                        .id = info.id,
+                        .title = clip(info.title),
+                        .updated = if (info.updated > 0) info.updated else if (st) |s| s.mtime else 0,
+                        .created = info.created,
+                        .folder = info.cwd,
+                        .path = arena.dupe(u8, fpath) catch "",
+                    }) catch return out.items;
+                }
+            }
+        }
+    }
+    return out.items;
+}
+
 fn clip(s: []const u8) []const u8 {
     return history.clampTitle(s);
 }
@@ -319,6 +409,12 @@ pub fn agentFiles(arena: std.mem.Allocator, s: Summary) []const []const u8 {
                 if (fsutil.exists(p)) if (arena.dupe(u8, p)) |c| out.append(arena, c) catch {} else |_| {};
             }
         },
+        .codex => if (s.path.len > 0) {
+            var pb: [1200]u8 = undefined;
+            if (fsutil.pathZ(&pb, "{s}", .{s.path})) |p| {
+                if (fsutil.exists(p)) out.append(arena, arena.dupe(u8, p) catch return &.{}) catch {};
+            }
+        },
         .kiro => {
             var rb: [600]u8 = undefined;
             const root = fsutil.pathZ(&rb, "{s}/.kiro/sessions", .{fsutil.home()}) orelse return &.{};
@@ -332,6 +428,23 @@ pub fn agentFiles(arena: std.mem.Allocator, s: Summary) []const []const u8 {
         },
     }
     return out.items;
+}
+
+test "codex summary: id and cwd from session_meta, prompt from the first user_message, time from the tail" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const head =
+        "{\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"0197aaaa-bbbb-cccc-dddd-eeeeffff0001\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"cwd\":\"/w/app\"}}\n" ++
+        "{\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"<environment_context>x</environment_context>\"}}\n" ++
+        "{\"timestamp\":\"2026-12-01T10:00:02.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"Add a retry\\nplease\"}}\n";
+    const tail = "cut line\n{\"timestamp\":\"2026-12-01T10:30:00.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n";
+    const info = codexSummary(a, head, tail).?;
+    try std.testing.expectEqualStrings("0197aaaa-bbbb-cccc-dddd-eeeeffff0001", info.id);
+    try std.testing.expectEqualStrings("/w/app", info.cwd);
+    try std.testing.expectEqualStrings("Add a retry", info.title);
+    try std.testing.expectEqual(files.parseIso("2026-12-01T10:30:00Z"), info.updated);
+    try std.testing.expect(codexSummary(a, "not json\n", "") == null);
 }
 
 test "claude summary: rename beats AI title beats first prompt; time from the last message" {

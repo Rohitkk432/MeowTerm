@@ -16,7 +16,7 @@ const gpa = std.heap.c_allocator;
 pub const git_every_ms: i64 = 5_000;
 pub const none_every_ms: i64 = 60_000;
 pub const pr_every_ms: i64 = 60_000;
-const max_entries = 64;
+const max_entries = 4096;
 const max_jobs = 16;
 
 /// Runs on the main thread after the cache changed; the sidebar redraws.

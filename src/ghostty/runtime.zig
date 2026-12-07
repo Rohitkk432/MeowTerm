@@ -8,6 +8,8 @@ const surface_view = @import("surface_view.zig");
 const actions = @import("actions.zig");
 const theme = @import("../ui/theme.zig");
 const builtin = @import("../model/builtin_theme.zig");
+const custom = @import("../model/customtheme.zig");
+const tl = @import("../model/themelist.zig");
 const commands = @import("../ui/commands.zig");
 const window = @import("../ui/window.zig");
 const keys = @import("../ui/keys.zig");
@@ -84,6 +86,32 @@ fn buildConfig() !c.ghostty_config_t {
     return buildOnce(true, true);
 }
 
+fn fileExists(p: [:0]const u8) bool {
+    return std.c.access(p, 0) == 0;
+}
+
+/// The path of custom theme `name` (see model/customtheme.zig) when its file exists, for `theme = <path>`.
+fn customLookup(name: []const u8, buf: []u8) ?[]const u8 {
+    var fb: [700]u8 = undefined;
+    const p = paths.customThemeFile(&fb, name) orelse return null;
+    if (!fileExists(p) or p.len > buf.len) return null;
+    @memcpy(buf[0..p.len], p);
+    return buf[0..p.len];
+}
+
+/// The accent and sidebar colours of the custom theme in use (previewed, else saved), or null for any other theme. A
+/// light/dark pair uses the half that matches the system appearance.
+fn customExtras() ?custom.Extras {
+    var name: []const u8 = preview orelse builtin.effective(settings.theme);
+    if (tl.parsePair(name)) |p| name = if (systemIsDark()) p.dark else p.light;
+    var fb: [700]u8 = undefined;
+    const p = paths.customThemeFile(&fb, name) orelse return null;
+    const text = paths.readAll(std.heap.c_allocator, p) orelse return null;
+    defer std.heap.c_allocator.free(text);
+    if (!custom.isCustomText(text)) return null;
+    return custom.parseExtras(text);
+}
+
 /// `theme = <value>` for a saved or previewed theme. The built-in MeowTerm theme is written to a theme file in MeowTerm's
 /// own support folder and named by path, so it works with no Ghostty themes folder.
 fn themeLine(out: []u8, value: []const u8) []const u8 {
@@ -94,7 +122,7 @@ fn themeLine(out: []u8, value: []const u8) []const u8 {
         if (builtin.fileText(&pb)) |text| _ = paths.writeAll(p, text);
         break :blk p;
     } else "";
-    const resolved = builtin.resolve(&rb, value, file) orelse return "";
+    const resolved = builtin.resolve(&rb, value, file, customLookup) orelse return "";
     return std.fmt.bufPrint(out, "theme = {s}\n", .{resolved}) catch "";
 }
 
@@ -346,7 +374,15 @@ pub fn themePalette() theme.Palette {
     } else {
         for (&ansi) |*dst| dst.* = fg;
     }
-    return theme.Palette.derive(bg, fg, &ansi);
+    var pal_out = theme.Palette.derive(bg, fg, &ansi);
+    if (customExtras()) |e| {
+        if (e.accent) |a| {
+            pal_out.accent = theme.Color.rgb(a.r, a.g, a.b);
+            pal_out.accent_fg = if (pal_out.accent.luminance() > 0.5) theme.Color.rgb(0x10, 0x14, 0x18) else theme.Color.rgb(0xff, 0xff, 0xff);
+        }
+        if (e.sidebar) |s| pal_out.sidebar = theme.Color.rgb(s.r, s.g, s.b);
+    }
+    return pal_out;
 }
 
 extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;

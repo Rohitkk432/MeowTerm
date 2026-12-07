@@ -153,6 +153,12 @@ pub fn setup() void {
     available = true;
 }
 
+/// Asks the system for permission again (alert and sound). The question appears only while it has not been answered.
+pub fn requestAuth() void {
+    if (!available) return;
+    center().msgSend(void, "requestAuthorizationWithOptions:completionHandler:", .{ @as(u64, 6), &auth_block });
+}
+
 pub fn post(title: []const u8, body: []const u8, target: ?Target) void {
     if (!available) {
         u.log("notification dropped (no bundle): {s} / {s}", .{ title, body });

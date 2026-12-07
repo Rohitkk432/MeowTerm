@@ -104,6 +104,8 @@ pub const Palette = struct {
     /// Text on a filled accent.
     accent_fg: Color,
     background: Color,
+    /// The tab sidebar's background: the ground, unless a custom theme sets its own.
+    sidebar: Color,
     surface: Color,
     surface_hover: Color,
     surface_raised: Color,
@@ -134,6 +136,7 @@ pub const Palette = struct {
         return .{
             .group = .{ ansi[4 + o], ansi[6 + o], ansi[2 + o], ansi[3 + o], ansi[1 + o].mix(0.5, ansi[3 + o]), ansi[1 + o], ansi[5 + o], secondary },
             .background = bg,
+            .sidebar = bg,
             .backdrop = if (light) bg.mix(0.07, Color.rgb(0, 0, 0)) else bg.mix(0.22, Color.rgb(0, 0, 0)),
             .accent_fg = if (light) Color.rgb(0xff, 0xff, 0xff) else Color.rgb(0x0f, 0x1f, 0x1e),
             .surface = bg.mix(0.07, accent),

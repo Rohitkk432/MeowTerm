@@ -364,7 +364,7 @@ fn drawTab(w: *Win, d: *const Data, st: *const State, i: usize, h: f64, p: theme
     const cy = r.y + r.h / 2;
     const mark_cx = r.x + sl.markCx(d.strip.label, r.w);
     const kind = agents.entryOfTab(w, t.id);
-    const claude: ?bool = if (kind) |e| (if (e.reading()) |rd| rd.provider == .claude else null) else null;
+    const claude: ?agents.Provider = if (kind) |e| (if (e.reading()) |rd| rd.provider else null) else null;
     const working = agents.tabWorking(w, t.id);
     if (working and claude != null and !overlay.reduceMotion()) spin_wanted = true;
     sidebar.drawTabMark(t, i + 1, mark_cx, cy, active, tint orelse p.secondary, claude, working, agents.boardState(w, t.id));

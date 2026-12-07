@@ -23,7 +23,7 @@ fn appendParts(a: std.mem.Allocator, content: std.json.Value, out: *std.ArrayLis
         .array => |arr| for (arr.items) |part| {
             if (part != .object) continue;
             const t = part.object.get("type") orelse continue;
-            if (t != .string or !std.mem.eql(u8, t.string, "text")) continue;
+            if (t != .string or !(std.mem.eql(u8, t.string, "text") or std.mem.eql(u8, t.string, "input_text") or std.mem.eql(u8, t.string, "output_text"))) continue;
             const tx = part.object.get("text") orelse continue;
             if (tx != .string) continue;
             if (out.items.len > 0) out.append(a, '\n') catch {};
@@ -59,11 +59,20 @@ pub fn messageText(a: std.mem.Allocator, provider: Provider, line: []const u8) ?
             if (!isChatKind(p)) break :blk null;
             break :blk p;
         },
+        // Codex rollout: {"type":"response_item","payload":{"type":"message","role":"user"|"assistant","content":[{"type":"input_text"|"output_text","text":...}]}}
+        .codex => blk: {
+            const p = objOf(root.get("payload")) orelse break :blk null;
+            const t = p.get("type") orelse break :blk null;
+            if (t != .string or !std.mem.eql(u8, t.string, "message")) break :blk null;
+            const role = p.get("role") orelse break :blk null;
+            if (role != .string or !(std.mem.eql(u8, role.string, "user") or std.mem.eql(u8, role.string, "assistant"))) break :blk null;
+            break :blk p;
+        },
     } orelse return null;
     var out: std.ArrayList(u8) = .empty;
     appendParts(a, body.get("content") orelse return null, &out);
     if (out.items.len == 0) return null;
-    if (provider == .claude and out.items[0] == '<') return null;
+    if (provider != .kiro and out.items[0] == '<') return null;
     return out.items;
 }
 
@@ -141,6 +150,9 @@ pub fn countBlock(block: []const u8, provider: Provider) u32 {
                 } else if (std.mem.indexOf(u8, line, "\"type\":\"user\"") != null and std.mem.indexOf(u8, line, "\"tool_result\"") == null) {
                     n += 1;
                 }
+            },
+            .codex => {
+                if (std.mem.indexOf(u8, line, "\"type\":\"message\"") != null and (std.mem.indexOf(u8, line, "\"role\":\"user\"") != null or std.mem.indexOf(u8, line, "\"role\":\"assistant\"") != null)) n += 1;
             },
             .kiro => {
                 if (std.mem.indexOf(u8, line, "\"payload\":{\"type\":\"user\"") != null or std.mem.indexOf(u8, line, "\"payload\":{\"type\":\"assistant\"") != null) n += 1;

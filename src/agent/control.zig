@@ -10,6 +10,7 @@ pub fn providerName(p: Provider) []const u8 {
     return switch (p) {
         .claude => "Claude",
         .kiro => "Kiro",
+        .codex => "Codex",
     };
 }
 
@@ -121,6 +122,12 @@ pub const Launch = struct {
     /// Kiro `--trust-all-tools` and `--trust-workspace` (from `kiro-cli chat --help`).
     trust_all: bool = false,
     trust_workspace: bool = false,
+    /// Codex `--ask-for-approval` (`untrusted`, `on-request`, `never`) and `--sandbox` (`read-only`, `workspace-write`,
+    /// `danger-full-access`); the reasoning effort goes in `effort` and is sent as `-c model_reasoning_effort="<v>"`.
+    codex_approval: ?[]const u8 = null,
+    codex_sandbox: ?[]const u8 = null,
+    /// Codex `--no-alt-screen`: keep the terminal's own scrollback instead of the full-screen view.
+    no_alt_screen: bool = false,
     /// The user's own extra flags from Settings, typed after the others (see `safeExtra`).
     extra: ?[]const u8 = null,
 };
@@ -184,6 +191,22 @@ pub fn command(gpa: std.mem.Allocator, l: Launch) ![]u8 {
             if (l.trust_workspace) try out.appendSlice(gpa, " --trust-workspace");
             try appendExtra(&out, gpa, l.extra);
         },
+        .codex => {
+            try out.appendSlice(gpa, "codex");
+            if (l.session_id) |id| if (safeWord(id) and l.resume_existing) {
+                try out.appendSlice(gpa, " resume ");
+                try quote(&out, gpa, id);
+            };
+            try appendFlag(&out, gpa, "-m", if (l.model) |m| (if (safeWord(m)) m else null) else null);
+            try appendFlag(&out, gpa, "-a", if (l.codex_approval) |m| (if (safeWord(m)) m else null) else null);
+            try appendFlag(&out, gpa, "-s", if (l.codex_sandbox) |m| (if (safeWord(m)) m else null) else null);
+            if (l.effort) |m| if (safeWord(m)) {
+                var kv: [160]u8 = undefined;
+                if (std.fmt.bufPrint(&kv, "model_reasoning_effort=\"{s}\"", .{m})) |t| try appendFlag(&out, gpa, "-c", t) else |_| {}
+            };
+            if (l.no_alt_screen) try out.appendSlice(gpa, " --no-alt-screen");
+            try appendExtra(&out, gpa, l.extra);
+        },
     }
     return out.toOwnedSlice(gpa);
 }
@@ -198,6 +221,7 @@ pub fn copyResume(gpa: std.mem.Allocator, p: Provider, folder: []const u8, id: [
     switch (p) {
         .claude => try out.appendSlice(gpa, "claude --resume "),
         .kiro => try out.appendSlice(gpa, "kiro-cli chat --resume-id "),
+        .codex => try out.appendSlice(gpa, "codex resume "),
     }
     try quote(&out, gpa, id);
     return out.toOwnedSlice(gpa);
@@ -217,10 +241,18 @@ pub const kiro_modes = [_]ModeOption{
     .{ .id = "spec", .title = "Spec" },
 };
 
+/// Codex's approval policies. Codex has no key that changes one while it runs, so these only name the launch choice.
+pub const codex_modes = [_]ModeOption{
+    .{ .id = "untrusted", .title = "Ask for most" },
+    .{ .id = "on-request", .title = "Ask when needed" },
+    .{ .id = "never", .title = "Never ask" },
+};
+
 pub fn modes(p: Provider) []const ModeOption {
     return switch (p) {
         .claude => &claude_modes,
         .kiro => &kiro_modes,
+        .codex => &codex_modes,
     };
 }
 
@@ -265,6 +297,7 @@ pub fn modeAction(p: Provider, current: []const u8, target: []const u8) ModeActi
             }
             return .{ .unavailable = "Claude does not cycle to this mode from the current one." };
         },
+        .codex => return .{ .unavailable = "Codex cannot change its approval policy while it runs." },
         .kiro => {
             if (std.mem.eql(u8, target, "vibe")) return .{ .relaunch = "default" };
             if (std.mem.eql(u8, target, "spec")) return .{ .relaunch = "spec" };
@@ -284,6 +317,7 @@ pub fn effortLevels(p: Provider) []const []const u8 {
     return switch (p) {
         .claude => &.{ "low", "medium", "high", "xhigh", "max" },
         .kiro => &.{ "low", "medium", "high" },
+        .codex => &.{ "minimal", "low", "medium", "high", "xhigh" },
     };
 }
 

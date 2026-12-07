@@ -418,7 +418,7 @@ fn fillCaption(w: *Win, t: *ws.Tab, pane_id: ws.Id, cs: *CapState) bool {
         },
     }
     var tb: [200]u8 = undefined;
-    const text = if (pane.kind == .file) name else panecap.text(&tb, name, title, if (agent) |a| (if (a == .claude) "Claude" else "Kiro") else null);
+    const text = if (pane.kind == .file) name else panecap.text(&tb, name, title, if (agent) |a| @import("../agent/state.zig").nameOf(a) else null);
     const active = pane_id == t.active_pane;
     const same = cs.pane == pane_id and cs.active == active and cs.agent == agent and std.mem.eql(u8, cs.text[0..cs.len], text);
     if (same) return false;
@@ -466,7 +466,7 @@ fn capDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const cy = b.h / 2;
     if (st.agent) |a| {
         const d = look.z(look.font.caption);
-        draw.providerMark(a == .claude, x + d / 2, cy, d, palette.tertiary, palette.tertiary);
+        draw.providerMark(a, x + d / 2, cy, d, palette.tertiary, palette.tertiary);
         x += d + look.z(look.space.sm);
     }
     draw.textMid(st.text[0..st.len], x, cy, @max(0, b.w - x - look.z(look.space.lg)), look.z(look.font.caption), palette.tertiary, .regular);

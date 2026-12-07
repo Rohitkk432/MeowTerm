@@ -83,7 +83,7 @@ fn errText(e: anyerror) []const u8 {
         error.NoMove => "tab move needs --to N, --by N, --group G or --out",
         error.BadColor => "the colour is a number from 0 to 7",
         error.BadValue => "the value has a line break, is too long, or is reserved",
-        error.BadProvider => "the provider is claude or kiro",
+        error.BadProvider => "the provider is claude, kiro or codex",
         error.NoTitle => "no title given",
         error.NoGroup => "no group given",
         error.NoSuchTheme => "no such theme",
@@ -203,7 +203,7 @@ fn run(comptime H: type, host: *H, arena: std.mem.Allocator, req: proto.Request,
     }
     if (is(cmd, "agent.start")) {
         const p = req.provider orelse return error.BadProvider;
-        if (!is(p, "claude") and !is(p, "kiro")) return error.BadProvider;
+        if (!is(p, "claude") and !is(p, "kiro") and !is(p, "codex")) return error.BadProvider;
         if (req.cwd) |c| if (c.len > 0 and c[0] != '/') return error.NotAbsolute;
         // A session id goes onto a command line the shell reads: letters, digits, `-` and `_` only.
         if (req.value) |v| for (v) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_')) return error.BadValue;
@@ -1137,7 +1137,7 @@ test "notify, agent.start and history" {
     try expectReply(&h, "{\"id\":2,\"cmd\":\"notify\"}", "{\"id\":2,\"ok\":false,\"error\":\"no title given\"}");
     _ = call(&h, "{\"id\":3,\"cmd\":\"agent.start\",\"provider\":\"claude\",\"value\":\"abc-1\",\"cwd\":\"/tmp\"}", &out);
     try std.testing.expectEqualStrings("claude:abc-1", h.agent.?);
-    try expectReply(&h, "{\"id\":4,\"cmd\":\"agent.start\",\"provider\":\"gpt\"}", "{\"id\":4,\"ok\":false,\"error\":\"the provider is claude or kiro\"}");
+    try expectReply(&h, "{\"id\":4,\"cmd\":\"agent.start\",\"provider\":\"gpt\"}", "{\"id\":4,\"ok\":false,\"error\":\"the provider is claude, kiro or codex\"}");
     try expectReply(&h, "{\"id\":5,\"cmd\":\"agent.start\",\"provider\":\"kiro\",\"value\":\"a;rm\"}", "{\"id\":5,\"ok\":false,\"error\":\"the value has a line break, is too long, or is reserved\"}");
     try expectReply(&h, "{\"id\":6,\"cmd\":\"history\"}", "{\"id\":6,\"ok\":true,\"sessions\":[{\"provider\":\"claude\",\"id\":\"abc-1\",\"title\":\"Fix \\\"it\\\"\",\"folder\":\"/x\",\"updated\":5}]}");
 }

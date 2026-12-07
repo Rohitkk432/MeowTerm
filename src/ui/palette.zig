@@ -23,6 +23,7 @@ const gpa = std.heap.c_allocator;
 const special_base: usize = 1 << 24;
 const start_claude = special_base;
 const start_kiro = special_base + 1;
+const start_codex = special_base + 5;
 /// A saved preset: this plus its place in `Palette.presets`.
 const preset_base = special_base + 16;
 
@@ -140,7 +141,7 @@ fn tabDetail(a: std.mem.Allocator, w: *Win, id: ws.Id) []const u8 {
     var parts: [3][]const u8 = undefined;
     var n: usize = 0;
     if (manager.entryOfTab(w, id)) |e| if (e.reading()) |r| {
-        parts[n] = if (r.provider == .claude) "Claude" else "Kiro";
+        parts[n] = @import("../agent/state.zig").nameOf(r.provider);
         n += 1;
     };
     if (w.model.activeCwd(id)) |c| if (c.len > 0) {
@@ -171,6 +172,7 @@ fn build(p: *Palette, w: *Win) !void {
     }
     try p.items.append(gpa, .{ .kind = .action, .title = "Start Claude in This Tab", .id = start_claude });
     try p.items.append(gpa, .{ .kind = .action, .title = "Start Kiro in This Tab", .id = start_kiro });
+    if (manager.enabled(.codex)) try p.items.append(gpa, .{ .kind = .action, .title = "Start Codex in This Tab", .id = start_codex });
     const infos = presets.list(a);
     const names = try a.alloc([]const u8, infos.len);
     for (infos, names, 0..) |info, *n, k| {
@@ -210,7 +212,7 @@ fn snapshotHistory(p: *Palette, text: []const u8) void {
             .folder = a.dupe(u8, s.folder) catch return,
         };
         var ab: [16]u8 = undefined;
-        const detail = std.fmt.allocPrint(a, "{s} \u{b7} {s} \u{b7} {s}", .{ if (s.provider == .claude) "Claude" else "Kiro", std.fs.path.basename(s.folder), history.ageText(&ab, fsutil.now(), s.updated) }) catch return;
+        const detail = std.fmt.allocPrint(a, "{s} \u{b7} {s} \u{b7} {s}", .{ @import("../agent/state.zig").nameOf(s.provider), std.fs.path.basename(s.folder), history.ageText(&ab, fsutil.now(), s.updated) }) catch return;
         const title = a.dupe(u8, history.displayTitle(store, copy)) catch return;
         p.sums.append(gpa, copy) catch return;
         p.items.append(gpa, .{ .kind = .history, .title = title, .detail = detail, .id = p.sums.items.len - 1 }) catch return;
@@ -262,6 +264,7 @@ fn pick(ctx: ?*anyopaque, i: usize) void {
         .action => switch (it.id) {
             start_claude => manager.launch(w, .claude),
             start_kiro => manager.launch(w, .kiro),
+            start_codex => manager.launch(w, .codex),
             preset_base...preset_base + 4095 => if (it.id - preset_base < p.preset_names.len) {
                 _ = presets.open(p.preset_names[it.id - preset_base]);
             },

@@ -14,6 +14,7 @@
 const std = @import("std");
 const build_options = @import("build_options");
 const u = @import("objc_util.zig");
+const applog = @import("log.zig");
 const objc = u.objc;
 const paths = @import("paths.zig");
 const downloader = @import("downloader.zig");
@@ -57,7 +58,13 @@ var restart_at: i64 = 0;
 pub var on_change: ?*const fn () void = null;
 pub var on_event: ?*const fn (ev: Event) void = null;
 
+var last_phase_logged: ?@TypeOf(phase) = null;
+
 fn changed() void {
+    if (last_phase_logged == null or last_phase_logged.? != phase) {
+        last_phase_logged = phase;
+        applog.info("updater", "phase: {s}", .{@tagName(phase)});
+    }
     if (on_change) |f| f();
 }
 
@@ -145,7 +152,7 @@ fn updatesDir(buf: []u8) ?[:0]const u8 {
 pub fn start() void {
     if (started) return;
     started = true;
-    if (!enabled()) return;
+    if (!enabled()) return applog.info("updater", "not active (not an installed app, or test mode)", .{});
     var pb: [700]u8 = undefined;
     if (supportFile(&pb, "updates.state")) |p| if (paths.readAll(gpa, p)) |t| {
         defer gpa.free(t);
@@ -310,6 +317,7 @@ pub fn checkNow(ask: bool) void {
         else => {},
     }
     _ = currentVersion();
+    applog.info("updater", "check started (asked={}, pre-releases={})", .{ ask, runtime.settings.update_prereleases });
     asked = ask;
     phase = .checking;
     clearMessage();
@@ -319,6 +327,7 @@ pub fn checkNow(ask: bool) void {
 }
 
 fn checkFailed(msg: []const u8, wait: ?i64) void {
+    applog.warn("updater", "check failed: {s}", .{msg});
     const now = fsutil.now();
     saved.last_check = now;
     saved.failures +|= 1;
@@ -389,6 +398,7 @@ fn apiDone(exit: i32, hdr: update.Headers, text: ?[]u8) void {
 }
 
 fn upToDate(now: i64) void {
+    applog.info("updater", "up to date ({s})", .{currentVersion()});
     saved.last_check = now;
     saved.failures = 0;
     saved.backoff_until = 0;

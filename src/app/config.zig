@@ -54,6 +54,13 @@ pub const AppIcon = enum {
     }
 };
 
+/// The id of a custom app icon (`app-icon = custom:<id>`): letters, digits, `-` and `_`, 3 to 40 of them.
+pub fn validIconId(id: []const u8) bool {
+    if (id.len < 3 or id.len > 40) return false;
+    for (id) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_')) return false;
+    return true;
+}
+
 pub const Diag = struct { line: usize, message: []const u8 };
 
 pub const Config = struct {
@@ -74,6 +81,8 @@ pub const Config = struct {
     update_mode: []const u8 = "automatic",
     update_interval_h: u32 = 6,
     update_prereleases: bool = false,
+    /// Debug lines in `~/Library/Logs/MeowTerm/meowterm.log` too (app/log.zig).
+    verbose_logging: bool = false,
     /// Cmd+Q asks first (model/quitconfirm.zig).
     quit_confirm: bool = true,
     /// The Memory guard (app/resources.zig): at warning or critical memory pressure, or with less available RAM than
@@ -82,7 +91,6 @@ pub const Config = struct {
     /// Available RAM, in megabytes, under which the guard acts. 0: only macOS's pressure state counts.
     memory_floor_mb: u32 = 1024,
     /// The most agents MeowTerm launches at once. 0: no limit.
-    max_agents: u32 = 4,
     /// The icons-only sidebar.
     sidebar_collapsed: bool = false,
     new_tab_position: NewTabPosition = .after_current,
@@ -104,6 +112,8 @@ pub const Config = struct {
     welcome_at_launch: bool = false,
     /// The app icon shown in the Dock and on the About page.
     app_icon: AppIcon = .tuxedo_teal,
+    /// Set when `app-icon = custom:<id>`: the icon made from the user's own image (ui/customicon.zig). Empty otherwise.
+    app_icon_custom: []const u8 = "",
     /// Where new windows and new tabs start, as written (`~` allowed). Null: the usual rules.
     default_folder: ?[]const u8 = null,
     /// The terminal font family; null leaves Ghostty's own `font-family`.
@@ -124,6 +134,25 @@ pub const Config = struct {
     agent_launch: AgentLaunch = .buttons,
     agent_enabled_claude: bool = true,
     agent_enabled_kiro: bool = true,
+    /// Off until the user turns it on: Codex is not one of the agents most people have.
+    agent_enabled_codex: bool = false,
+    /// `codex -m`, `-a` (`untrusted`, `on-request`, `never`), `-s` (`read-only`, `workspace-write`, `danger-full-access`),
+    /// `-c model_reasoning_effort=...`, `--no-alt-screen` and extra flags. Empty: the CLI's own default.
+    agent_codex_model: []const u8 = "",
+    agent_codex_effort: []const u8 = "",
+    agent_codex_approval: []const u8 = "",
+    agent_codex_sandbox: []const u8 = "",
+    agent_codex_no_alt_screen: bool = false,
+    agent_codex_args: []const u8 = "",
+    agent_icon_codex: []const u8 = "",
+    /// Plan-use meters per agent. Kiro's reading runs a headless `kiro-cli chat /usage`, which can spend credits: off.
+    agent_usage_claude: bool = true,
+    agent_usage_codex: bool = true,
+    agent_usage_kiro: bool = false,
+    /// Claude artifacts also from local `~/.claude` files. Off: they come from claude.ai only (ui/claudeweb.zig).
+    artifacts_claude_local: bool = false,
+    /// A background check of claude.ai artifacts every 5 minutes while signed in (ui/claudeweb.zig).
+    claudeweb_check: bool = true,
     /// `manual`, `acceptEdits`, `plan`, `auto` or `last`.
     agent_claude_mode: []const u8 = "auto",
     /// `opus` is the CLI's alias for its newest Opus (`claude --help`, `--model`).
@@ -253,7 +282,13 @@ fn applyKey(cfg: *Config, a: std.mem.Allocator, binds: *std.ArrayList(keys.Bind)
     } else if (eql(u8, key, "notify-approval-bounce")) {
         cfg.notify_approval_bounce = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "app-icon")) {
-        cfg.app_icon = AppIcon.parse(value) orelse return "expected tuxedo-teal, tuxedo-apricot, aussie-slate or aussie-plum";
+        if (std.mem.startsWith(u8, value, "custom:")) {
+            if (!validIconId(value[7..])) return "expected custom: and an id of letters, digits, - and _";
+            cfg.app_icon_custom = a.dupe(u8, value[7..]) catch return "out of memory";
+        } else {
+            cfg.app_icon = AppIcon.parse(value) orelse return "expected tuxedo-teal, tuxedo-apricot, aussie-slate, aussie-plum or custom:<id>";
+            cfg.app_icon_custom = "";
+        }
     } else if (eql(u8, key, "welcome-at-launch")) {
         cfg.welcome_at_launch = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "default-folder")) {
@@ -304,6 +339,30 @@ fn applyAgentKey(cfg: *Config, a: std.mem.Allocator, key: []const u8, value: []c
         cfg.agent_enabled_claude = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "agent-enabled-kiro")) {
         cfg.agent_enabled_kiro = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-enabled-codex")) {
+        cfg.agent_enabled_codex = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-usage-claude")) {
+        cfg.agent_usage_claude = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-usage-codex")) {
+        cfg.agent_usage_codex = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "claudeweb-check")) {
+        cfg.claudeweb_check = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "artifacts-claude-local")) {
+        cfg.artifacts_claude_local = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-usage-kiro")) {
+        cfg.agent_usage_kiro = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-codex-no-alt-screen")) {
+        cfg.agent_codex_no_alt_screen = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-codex-model") or eql(u8, key, "agent-codex-effort") or eql(u8, key, "agent-codex-approval") or eql(u8, key, "agent-codex-sandbox")) {
+        if (value.len > 0 and !control.safeWord(value)) return "expected a name with no spaces or quotes";
+        const v = a.dupe(u8, value) catch return "out of memory";
+        if (eql(u8, key, "agent-codex-model")) cfg.agent_codex_model = v else if (eql(u8, key, "agent-codex-effort")) cfg.agent_codex_effort = v else if (eql(u8, key, "agent-codex-approval")) cfg.agent_codex_approval = v else cfg.agent_codex_sandbox = v;
+    } else if (eql(u8, key, "agent-codex-args")) {
+        if (!control.safeExtra(value)) return "expected flags with no ; & | < > ` $ \\ ( ) or line breaks";
+        cfg.agent_codex_args = a.dupe(u8, value) catch return "out of memory";
+    } else if (eql(u8, key, "agent-icon-codex")) {
+        if (value.len > 16) return "expected one emoji";
+        cfg.agent_icon_codex = a.dupe(u8, value) catch return "out of memory";
     } else if (eql(u8, key, "agent-claude-mode")) {
         const ok = for ([_][]const u8{ "manual", "acceptEdits", "plan", "auto", "last" }) |m| {
             if (eql(u8, value, m)) break true;
@@ -356,11 +415,7 @@ fn applyAgentKey(cfg: *Config, a: std.mem.Allocator, key: []const u8, value: []c
             if (std.fmt.parseInt(u32, value, 10) catch 99999 == m) break m;
         } else return "expected 0, 512, 1024, 2048 or 4096 (megabytes)";
     } else if (eql(u8, key, "max-agents")) {
-        cfg.max_agents = if (eql(u8, value, "unlimited")) 0 else blk: {
-            const n = std.fmt.parseInt(u32, value, 10) catch return "expected 1 to 8 or unlimited";
-            if (n < 1 or n > 8) return "expected 1 to 8 or unlimited";
-            break :blk n;
-        };
+        // Removed: agents are never limited. Old files still load.
     } else if (eql(u8, key, "update-mode")) {
         cfg.update_mode = for ([_][]const u8{ "automatic", "manual", "off" }) |m| {
             if (eql(u8, value, m)) break m;
@@ -371,6 +426,8 @@ fn applyAgentKey(cfg: *Config, a: std.mem.Allocator, key: []const u8, value: []c
         } else return "expected 1, 6, 12 or 24 (hours)";
     } else if (eql(u8, key, "update-prereleases")) {
         cfg.update_prereleases = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "verbose-logging")) {
+        cfg.verbose_logging = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "notify-history")) {
         cfg.notify_history = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "agent-row-compact")) {
@@ -561,18 +618,12 @@ test "memory guard keys: defaults, values and refusals" {
     defer d.deinit();
     try std.testing.expect(d.memory_guard);
     try std.testing.expectEqual(@as(u32, 1024), d.memory_floor_mb);
-    try std.testing.expectEqual(@as(u32, 4), d.max_agents);
     var c = try parse(gpa, "memory-guard = false\nmemory-floor-mb = 0\nmax-agents = unlimited\n");
     defer c.deinit();
     try std.testing.expect(!c.memory_guard);
     try std.testing.expectEqual(@as(u32, 0), c.memory_floor_mb);
-    try std.testing.expectEqual(@as(u32, 0), c.max_agents);
-    var e = try parse(gpa, "max-agents = 8\n");
-    defer e.deinit();
-    try std.testing.expectEqual(@as(u32, 8), e.max_agents);
     var bad = try parse(gpa, "max-agents = 9\nmemory-floor-mb = 7\n");
     defer bad.deinit();
-    try std.testing.expectEqual(@as(u32, 4), bad.max_agents);
     try std.testing.expectEqual(@as(u32, 1024), bad.memory_floor_mb);
 }
 
@@ -660,6 +711,19 @@ test "per-agent launch keys: values kept, empty clears, unsafe flags refused" {
     try std.testing.expectEqual(@as(usize, 2), c.diags.len);
 }
 
+test "codex keys: off by default, values kept, unsafe values refused" {
+    var d = try parse(std.testing.allocator, "");
+    defer d.deinit();
+    try std.testing.expect(!d.agent_enabled_codex and !d.agent_usage_kiro and d.agent_usage_claude);
+    var c = try parse(std.testing.allocator, "agent-enabled-codex = true\nagent-codex-approval = on-request\nagent-codex-sandbox = a b\nagent-codex-args = --search\n");
+    defer c.deinit();
+    try std.testing.expect(c.agent_enabled_codex);
+    try std.testing.expectEqualStrings("on-request", c.agent_codex_approval);
+    try std.testing.expectEqualStrings("", c.agent_codex_sandbox);
+    try std.testing.expectEqualStrings("--search", c.agent_codex_args);
+    try std.testing.expectEqual(@as(usize, 1), c.diags.len);
+}
+
 test "provider tab icons: empty by default, an emoji is kept, a long value is refused" {
     var d = try parse(std.testing.allocator, "");
     defer d.deinit();
@@ -698,4 +762,14 @@ test "app-icon parses its four values, defaults to tuxedo-teal and rejects other
     defer bad.deinit();
     try std.testing.expectEqual(AppIcon.tuxedo_teal, bad.app_icon);
     try std.testing.expectEqual(@as(usize, 1), bad.diags.len);
+}
+
+test "verbose-logging key: off by default, parses a boolean" {
+    const gpa = std.testing.allocator;
+    var d = try parse(gpa, "");
+    defer d.deinit();
+    try std.testing.expect(!d.verbose_logging);
+    var c = try parse(gpa, "verbose-logging = true\n");
+    defer c.deinit();
+    try std.testing.expect(c.verbose_logging);
 }

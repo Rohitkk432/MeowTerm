@@ -16,6 +16,20 @@ pub const Reading = struct {
     five_hour_resets: i64 = 0,
     week_resets: i64 = 0,
     signed_out: bool = false,
+    /// Every other limit the answer carries (per-model weekly windows), in the order the CLI listed them.
+    extra: [5]Extra = undefined,
+    extra_n: u8 = 0,
+};
+
+pub const Extra = struct {
+    key: [32]u8 = undefined,
+    key_len: u8 = 0,
+    used: f64 = 0,
+    resets_at: i64 = 0,
+
+    pub fn name(self: *const Extra) []const u8 {
+        return self.key[0..self.key_len];
+    }
 };
 
 fn num(v: ?std.json.Value) ?f64 {
@@ -72,6 +86,20 @@ pub fn parse(gpa: std.mem.Allocator, output: []const u8) ?Reading {
             r.week = num(w.object.get("utilization"));
             r.week_resets = when(w.object.get("resets_at"));
         };
+        // Any other window the protocol reports (seven_day_opus, seven_day_sonnet, ...) is kept under its key.
+        var lit = limits.iterator();
+        while (lit.next()) |kv| {
+            if (r.extra_n >= r.extra.len) break;
+            if (std.mem.eql(u8, kv.key_ptr.*, "five_hour") or std.mem.eql(u8, kv.key_ptr.*, "seven_day")) continue;
+            if (kv.value_ptr.* != .object) continue;
+            const used = num(kv.value_ptr.object.get("utilization")) orelse continue;
+            var e = Extra{ .used = used, .resets_at = when(kv.value_ptr.object.get("resets_at")) };
+            const n = @min(kv.key_ptr.len, e.key.len);
+            @memcpy(e.key[0..n], kv.key_ptr.*[0..n]);
+            e.key_len = @intCast(n);
+            r.extra[r.extra_n] = e;
+            r.extra_n += 1;
+        }
         return r;
     }
     return null;

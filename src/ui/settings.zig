@@ -29,6 +29,11 @@ const snippets = @import("../model/snippets.zig");
 const Page = model.Page;
 const updater = @import("../app/updater.zig");
 const resources = @import("../app/resources.zig");
+const fsutil = @import("../agent/fsutil.zig");
+const applog = @import("../app/log.zig");
+const trustfile = @import("../agent/trustfile.zig");
+const perms = @import("../app/perms.zig");
+const trustflow = @import("trustflow.zig");
 const L = look.settings;
 const gpa = std.heap.c_allocator;
 
@@ -381,6 +386,13 @@ fn addControl(cd: objc.Object, cw: f64, y: f64, h: f64, idx: usize, it: model.It
             lab.msgSend(void, "setAlignment:", .{@as(i64, 2)}); // right
             slider_label[idx] = lab;
         },
+        .info => {
+            var ib: [96]u8 = undefined;
+            const t = infoText(it.key, &ib);
+            const lab = label(cd, t, right - L.control_w - 40, y + (h - 18) / 2, L.control_w + 40, look.font.label, look.weight.regular, wnd.palette.secondary);
+            lab.msgSend(void, "setAlignment:", .{@as(i64, 2)}); // right
+            ctl[idx] = lab;
+        },
         .action => |label_text| {
             const w = L.action_w + 40;
             const btn = setctl.button(.{ .x = right - w, .y = y + (h - L.button_h) / 2, .w = w, .h = L.button_h }, label_text, .normal, ctxOf(idx), cbAction);
@@ -497,6 +509,198 @@ fn header(doc: objc.Object, p: Page, width: f64) f64 {
 
 var tile_cls: ?objc.Class = null;
 
+// Collapsible sections of the Agents page: a header row (logo or icon, name, one status line, chevron, and for an agent its
+// on/off switch) and, when open, the rows. Closed by default; the state is kept in settings-folds.txt.
+
+const Fold = model.Fold;
+var fold_open: [model.fold_count]bool = @splat(false);
+var folds_loaded = false;
+var fold_cls: ?objc.Class = null;
+/// The text under "Trusted folders" and "Agent bar and History" headers, set when the page is built.
+var fold_note: [model.fold_count][96]u8 = undefined;
+var fold_note_len: [model.fold_count]usize = @splat(0);
+const fold_h: f64 = 56;
+
+fn foldsLoad() void {
+    if (folds_loaded) return;
+    folds_loaded = true;
+    var pb: [600]u8 = undefined;
+    const p = paths.foldsFile(&pb) orelse return;
+    const text = paths.readAll(gpa, p) orelse return;
+    defer gpa.free(text);
+    fold_open = model.parseFolds(text);
+}
+
+fn foldsSave() void {
+    var pb: [600]u8 = undefined;
+    const p = paths.foldsFile(&pb) orelse return;
+    var tb: [160]u8 = undefined;
+    paths.makeParents(p);
+    _ = paths.writeAll(p, model.foldsText(&tb, fold_open));
+}
+
+fn foldProvider(f: Fold) ?agents.Provider {
+    return switch (f) {
+        .claude => .claude,
+        .codex => .codex,
+        .kiro => .kiro,
+        else => null,
+    };
+}
+
+fn foldClass() objc.Class {
+    return fold_cls orelse blk: {
+        fold_cls = u.defineClass("NSView", "MTSettingsFold", "mt_fold", .{
+            .{ "isFlipped", isFlipped },
+            .{ "drawRect:", foldDraw },
+            .{ "mouseDown:", foldDown },
+            .{ "acceptsFirstMouse:", acceptsFirst },
+        }, null);
+        break :blk fold_cls.?;
+    };
+}
+
+fn foldOf(self: u.Id) ?Fold {
+    const raw = @intFromPtr(u.obj(self).getInstanceVariable("mt_fold").value);
+    if (raw == 0 or raw % 8 != 0 or raw / 8 > model.fold_count) return null;
+    return @enumFromInt(raw / 8 - 1);
+}
+
+fn foldDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
+    const f = foldOf(self) orelse return;
+    const pal = wnd.palette;
+    const b = u.obj(self).getProperty(u.Rect, "bounds");
+    draw.fillRound(b, L.card_radius, pal.surface, 1);
+    draw.strokeRound(b, L.card_radius, pal.text, look.alpha.border, look.stroke.hairline);
+    const cy = b.h / 2;
+    // The mark: the agent's logo, or a coloured tile with a symbol like the page list.
+    if (foldProvider(f)) |p| {
+        draw.providerMark(p, 30, cy, 24, pal.text, @import("agentbar.zig").providerColor(p));
+    } else {
+        const hex: u32 = if (f == .bar) 0x5E5CE6 else 0x30D158;
+        draw.fillRound(.{ .x = 17, .y = cy - 13, .w = 26, .h = 26 }, 7, rgb(hex), 1);
+        draw.symbolAt(if (f == .bar) "dock.rectangle" else "checkmark.shield", 30, cy, 14, look.weight.medium, theme.Color.rgb(0xff, 0xff, 0xff), 1);
+    }
+    draw.textMid(f.title(), 54, cy - 9, b.w - 160, look.font.body + 1, pal.text, .semibold);
+    var sb: [160]u8 = undefined;
+    const status: []const u8 = if (foldProvider(f)) |p| blk: {
+        const key: []const u8 = switch (p) {
+            .claude => "info-claude",
+            .codex => "info-codex",
+            .kiro => "info-kiro",
+        };
+        if (!agents.enabled(p)) break :blk "Off";
+        const t = infoText(key, &sb);
+        // "Installed . signed in as x" reads as "Signed in as x" on one line.
+        const sep = "signed in as ";
+        if (std.mem.indexOf(u8, t, sep)) |at| {
+            var out: [160]u8 = undefined;
+            const r = std.fmt.bufPrint(&out, "Signed in as {s}", .{t[at + sep.len ..]}) catch t;
+            @memcpy(sb[0..r.len], r);
+            break :blk sb[0..r.len];
+        }
+        break :blk t;
+    } else fold_note[@intFromEnum(f)][0..fold_note_len[@intFromEnum(f)]];
+    draw.textMid(status, 54, cy + 10, b.w - 170, look.font.caption, pal.secondary, .regular);
+    draw.symbolAt(if (fold_open[@intFromEnum(f)]) "chevron.down" else "chevron.right", b.w - 24, cy, 12, look.weight.semibold, pal.secondary, 1);
+}
+
+fn foldDown(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    const f = foldOf(self) orelse return;
+    fold_open[@intFromEnum(f)] = !fold_open[@intFromEnum(f)];
+    foldsSave();
+    // Rebuilt after this click returns: the header being clicked is part of the page.
+    u.onMain(null, rebuildCb);
+}
+
+fn setFoldNote(f: Fold, text: []const u8) void {
+    const n = @min(text.len, fold_note[0].len);
+    @memcpy(fold_note[@intFromEnum(f)][0..n], text[0..n]);
+    fold_note_len[@intFromEnum(f)] = n;
+}
+
+/// The header of section `f`. An agent's header carries its on/off switch (the "Use <agent>" row). Returns the y under it.
+fn foldHeader(doc: objc.Object, y: f64, width: f64, f: Fold) f64 {
+    const v = foldClass().msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = L.detail_pad, .y = y, .w = width, .h = fold_h }});
+    v.setInstanceVariable("mt_fold", objc.Object.fromId(@as(u.Id, @ptrFromInt((@as(usize, @intFromEnum(f)) + 1) * 8))));
+    doc.msgSend(void, "addSubview:", .{v.value});
+    if (foldProvider(f) != null) {
+        const key: []const u8 = switch (f) {
+            .claude => "agent-enabled-claude",
+            .codex => "agent-enabled-codex",
+            else => "agent-enabled-kiro",
+        };
+        const idx = itemIndex(key);
+        var vb: [32]u8 = undefined;
+        const on = std.mem.eql(u8, model.valueOf(&runtime.settings, key, &vb), "true");
+        const sw = setctl.toggle(.{ .x = width - 48 - setctl.switch_w, .y = (fold_h - setctl.switch_h) / 2, .w = setctl.switch_w, .h = setctl.switch_h }, on, ctxOf(idx), cbToggle);
+        v.msgSend(void, "addSubview:", .{sw.value});
+        ctl[idx] = sw;
+    }
+    return y + fold_h + (if (fold_open[@intFromEnum(f)]) look.space.md else L.detail_gap);
+}
+
+/// The agent sections, the shared bar and History, and the trusted folders. `plain` and `adv` are the page's items.
+fn buildAgents(doc: objc.Object, y_in: f64, width: f64, plain: []const model.Item, adv: []const model.Item) f64 {
+    foldsLoad();
+    var y = y_in;
+    var bar_first: usize = 0;
+    var bar_n: usize = 0;
+    var i: usize = 0;
+    while (i < plain.len) {
+        var j = i + 1;
+        while (j < plain.len and std.mem.eql(u8, plain[j].card, plain[i].card)) j += 1;
+        var found: ?Fold = null;
+        for ([_]Fold{ .claude, .codex, .kiro }) |f| if (std.mem.eql(u8, plain[i].card, f.title())) {
+            found = f;
+        };
+        if (found) |f| {
+            y = foldHeader(doc, y, width, f);
+            // The first two rows (the switch, the status) are in the header.
+            if (fold_open[@intFromEnum(f)]) y = buildCard(doc, y, width, plain, i + 2, j - i - 2, "");
+        } else {
+            bar_first = i;
+            bar_n = j - i;
+        }
+        i = j;
+    }
+    setFoldNote(.bar, "Usage rings, restart, History and prompt snippets");
+    y = foldHeader(doc, y, width, .bar);
+    if (fold_open[@intFromEnum(Fold.bar)]) {
+        if (bar_n > 0) y = buildCard(doc, y, width, plain, bar_first, bar_n, "");
+        if (adv.len > 0) {
+            y = disclosure(doc, y, width, adv.len);
+            if (adv_open[@intFromEnum(Page.agents)]) {
+                y = cardsOf(doc, y, width, adv);
+                y = buildSnippets(doc, buildHistoryData(doc, y, width), width);
+            }
+        }
+    }
+    var nb: [48]u8 = undefined;
+    var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+    defer arena.deinit();
+    const nf = trustfile.list(arena.allocator());
+    setFoldNote(.trusted, std.fmt.bufPrint(&nb, "{d} folder{s} you added", .{ nf.len, if (nf.len == 1) "" else "s" }) catch "");
+    y = foldHeader(doc, y, width, .trusted);
+    if (fold_open[@intFromEnum(Fold.trusted)]) y = buildTrusted(doc, y, width);
+    return y;
+}
+
+/// Opens Settings > Agents with `p`'s section open (a click on its ring or chip).
+pub fn showAgent(p: agents.Provider) void {
+    foldsLoad();
+    const f: Fold = switch (p) {
+        .claude => .claude,
+        .codex => .codex,
+        .kiro => .kiro,
+    };
+    fold_open[@intFromEnum(f)] = true;
+    foldsSave();
+    const existed = win != null;
+    show(.agents);
+    if (existed) rebuildCurrent();
+}
+
 fn tile_class() objc.Class {
     return tile_cls orelse blk: {
         tile_cls = u.defineClass("NSView", "MTSettingsTile", "mt_page", .{ .{ "isFlipped", isFlipped }, .{ "drawRect:", tileDraw } }, null);
@@ -526,10 +730,10 @@ fn cardsOf(doc: objc.Object, y_in: f64, width: f64, all: []const model.Item) f64
 /// The page's plain cards, then (when it has any) a disclosure row and the Advanced cards under it.
 fn buildItemsPage(p: Page, doc: objc.Object, width: f64) f64 {
     var y = header(doc, p, width);
-    var buf: [40]model.Item = undefined;
+    var buf: [96]model.Item = undefined;
     const its = model.itemsOf(p, &buf);
-    var plain: [40]model.Item = undefined;
-    var adv: [40]model.Item = undefined;
+    var plain: [96]model.Item = undefined;
+    var adv: [96]model.Item = undefined;
     var np: usize = 0;
     var na: usize = 0;
     for (its) |it| {
@@ -541,13 +745,11 @@ fn buildItemsPage(p: Page, doc: objc.Object, width: f64) f64 {
             np += 1;
         }
     }
+    if (p == .agents) return buildAgents(doc, y, width, plain[0..np], adv[0..na]);
     y = cardsOf(doc, y, width, plain[0..np]);
     if (na == 0) return y;
     y = disclosure(doc, y, width, na);
-    if (adv_open[@intFromEnum(p)]) {
-        y = cardsOf(doc, y, width, adv[0..na]);
-        if (p == .agents) y = buildSnippets(doc, buildHistoryData(doc, y, width), width);
-    }
+    if (adv_open[@intFromEnum(p)]) y = cardsOf(doc, y, width, adv[0..na]);
     return y;
 }
 
@@ -637,6 +839,146 @@ fn buildSnippets(doc: objc.Object, y_in: f64, width: f64) f64 {
     const b = setctl.button(.{ .x = width - L.row_pad_x - 110, .y = (L.note_row_h - 24) / 2, .w = 110, .h = 24 }, "Open file", .normal, null, cbOpenSnippets);
     cd.msgSend(void, "addSubview:", .{b.value});
     return y + L.note_row_h + L.detail_gap;
+}
+
+// Permissions: one row per macOS permission MeowTerm uses (app/perms.zig), re-read when the page opens, when the app comes
+// to the front and on Refresh.
+
+pub fn permissionsChanged() void {
+    if (win == null or current != .permissions) return;
+    perms.refreshNotifications();
+    u.onMain(null, rebuildCb);
+}
+
+fn permsChip(parent: objc.Object, x: f64, y: f64, w: f64, text: []const u8, c: theme.Color) void {
+    const v = flipView(.{ .x = x, .y = y, .w = w, .h = 20 });
+    v.msgSend(void, "setWantsLayer:", .{true});
+    const layer = v.getProperty(objc.Object, "layer");
+    layer.msgSend(void, "setBackgroundColor:", .{cgColor(c, 0.18)});
+    layer.msgSend(void, "setCornerRadius:", .{@as(f64, 10)});
+    parent.msgSend(void, "addSubview:", .{v.value});
+    const t = label(v, text, 0, 2, w, look.font.caption, look.weight.medium, c);
+    t.msgSend(void, "setAlignment:", .{@as(i64, 1)}); // centre
+}
+
+fn permsRows(doc: objc.Object, y: f64, width: f64, title_: []const u8, kinds: []const perms.Kind) f64 {
+    const pal = wnd.palette;
+    const yy = cardHead(doc, y, width, title_);
+    const total = L.note_row_h * @as(f64, @floatFromInt(kinds.len));
+    const cd = card(doc, .{ .x = L.detail_pad, .y = yy, .w = width, .h = total });
+    for (kinds, 0..) |k, i| {
+        const ry = L.note_row_h * @as(f64, @floatFromInt(i));
+        const st = perms.status(k);
+        const chip_w: f64 = 104;
+        const btn_w: f64 = 118;
+        rowText(cd, width, ry, L.note_row_h, perms.title(k), if (st == .unknown) perms.how(k) else perms.why(k), i + 1 == kinds.len, chip_w + btn_w + 16);
+        const col = switch (st) {
+            .granted => pal.success,
+            .not_granted => pal.danger,
+            .not_asked => pal.warning,
+            .unknown => pal.tertiary,
+        };
+        permsChip(cd, width - L.row_pad_x - btn_w - 8 - chip_w, ry + (L.note_row_h - 20) / 2, chip_w, st.text(), col);
+        const b = setctl.button(.{ .x = width - L.row_pad_x - btn_w, .y = ry + (L.note_row_h - 24) / 2, .w = btn_w, .h = 24 }, perms.buttonLabel(k, st), .normal, @ptrFromInt(@as(usize, @intFromEnum(k)) + 1), cbPerm);
+        cd.msgSend(void, "addSubview:", .{b.value});
+    }
+    return yy + total + L.detail_gap;
+}
+
+fn buildPermissions(doc: objc.Object, width: f64) f64 {
+    var y = header(doc, .permissions, width);
+    perms.on_change = permissionsChanged;
+    perms.refreshNotifications();
+    const top = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = L.note_row_h });
+    rowText(top, width, 0, L.note_row_h, "Check again", "Read when this page opens and when MeowTerm comes to the front.", true, 100);
+    const rb = setctl.button(.{ .x = width - L.row_pad_x - 100, .y = (L.note_row_h - 24) / 2, .w = 100, .h = 24 }, "Refresh", .normal, null, cbPermRefresh);
+    top.msgSend(void, "addSubview:", .{rb.value});
+    y += L.note_row_h + L.detail_gap;
+    y = permsRows(doc, y, width, "Notifications", &.{.notifications});
+    y = permsRows(doc, y, width, "Files and folders", &.{ .desktop, .documents, .downloads });
+    y = permsRows(doc, y, width, "Full Disk Access", &.{.full_disk});
+    y = textCard(doc, y, width, &.{
+        .{ "Not listed", "Accessibility, Automation, Microphone, Camera, Screen Recording and Local Network: MeowTerm's code does not use them." },
+    });
+    return y;
+}
+
+fn cbPerm(ctx: ?*anyopaque, _: f64, _: bool) void {
+    const i = @intFromPtr(ctx.?) - 1;
+    if (i >= perms.all.len) return;
+    const k = perms.all[i];
+    perms.act(k, perms.status(k));
+    u.onMain(null, rebuildCb);
+}
+
+fn cbPermRefresh(_: ?*anyopaque, _: f64, _: bool) void {
+    permissionsChanged();
+}
+
+// Trusted folders: the folders the user added, with what Claude's config says about each. Nothing is listed or trusted
+// by itself; Add folder asks first, and Claude's own file changes only through "Trust in Claude" and its confirm.
+
+const trusted_max = 24;
+var trusted_rows: [trusted_max][1100]u8 = undefined;
+var trusted_len: [trusted_max]usize = @splat(0);
+
+fn trustDone() void {
+    u.onMain(null, rebuildCb);
+}
+
+fn buildTrusted(doc: objc.Object, y_in: f64, width: f64) f64 {
+    // The section header above names it; this is the card.
+    const y = y_in;
+    var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+    defer arena.deinit();
+    const list = trustfile.list(arena.allocator());
+    const n = @min(list.len, trusted_max);
+    const total = L.note_row_h * @as(f64, @floatFromInt(1 + n));
+    const cd = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = total });
+    rowText(cd, width, 0, L.note_row_h, "Add a folder", "Only folders you add. The home folder and folders above it are refused.", n == 0, 120);
+    const add = setctl.button(.{ .x = width - L.row_pad_x - 120, .y = (L.note_row_h - 24) / 2, .w = 120, .h = 24 }, "Add folder\u{2026}", .normal, null, cbTrustAdd);
+    cd.msgSend(void, "addSubview:", .{add.value});
+    for (list[0..n], 0..) |folder, i| {
+        const len = @min(folder.len, trusted_rows[i].len);
+        @memcpy(trusted_rows[i][0..len], folder[0..len]);
+        trusted_len[i] = len;
+        const ry = L.note_row_h * @as(f64, @floatFromInt(1 + i));
+        const st = trustfile.claudeStatus(folder);
+        var nb: [220]u8 = undefined;
+        const note = std.fmt.bufPrint(&nb, "Claude: {s}. Kiro: trusted by MeowTerm (--trust-workspace).", .{switch (st) {
+            .trusted => "trusted",
+            .trusted_by_parent => "trusted through a folder above",
+            .not_trusted => "not trusted",
+            .unknown => "unknown (config not readable)",
+        }}) catch "";
+        rowText(cd, width, ry, L.note_row_h, folder, note, i + 1 == n, 230);
+        const rm = setctl.button(.{ .x = width - L.row_pad_x - 70, .y = ry + (L.note_row_h - 24) / 2, .w = 70, .h = 24 }, "Remove", .normal, @ptrFromInt(i + 1), cbTrustRemove);
+        cd.msgSend(void, "addSubview:", .{rm.value});
+        if (st == .not_trusted) {
+            const tb = setctl.button(.{ .x = width - L.row_pad_x - 70 - 8 - 130, .y = ry + (L.note_row_h - 24) / 2, .w = 130, .h = 24 }, "Trust in Claude", .normal, @ptrFromInt(i + 1), cbTrustClaude);
+            cd.msgSend(void, "addSubview:", .{tb.value});
+        }
+    }
+    return y + total + L.detail_gap;
+}
+
+fn cbTrustAdd(_: ?*anyopaque, _: f64, _: bool) void {
+    const ns = win orelse return;
+    trustflow.addFolder(ns, trustDone);
+}
+
+fn cbTrustRemove(ctx: ?*anyopaque, _: f64, _: bool) void {
+    const i = @intFromPtr(ctx.?) - 1;
+    if (i >= trusted_max) return;
+    trustflow.remove(trusted_rows[i][0..trusted_len[i]]);
+    trustDone();
+}
+
+fn cbTrustClaude(ctx: ?*anyopaque, _: f64, _: bool) void {
+    const i = @intFromPtr(ctx.?) - 1;
+    const ns = win orelse return;
+    if (i >= trusted_max) return;
+    trustflow.trustFolder(ns, .claude, trusted_rows[i][0..trusted_len[i]], trustDone);
 }
 
 fn cbOpenSnippets(_: ?*anyopaque, _: f64, _: bool) void {
@@ -816,15 +1158,14 @@ fn buildResources(doc: objc.Object, width: f64) f64 {
     }
     y += total + L.detail_gap;
     refreshResources();
-    var buf: [40]model.Item = undefined;
+    var buf: [16]model.Item = undefined;
     y = cardsOf(doc, y, width, model.itemsOf(.resources, &buf));
     _ = label(doc, "What the guard controls", L.detail_pad + 2, y, width, look.font.body, look.weight.semibold, pal.text);
     y += L.card_title_h + 2;
     y = textCard(doc, y, width, &.{
         .{ "Paused while memory is short", "The Artifacts background scan, thumbnail making, web artifact fetches and the message counts in History. A search you type and a Rescan you ask for still run." },
-        .{ "Asks first", "A new Claude or Kiro chat started by MeowTerm asks \"Start anyway?\". Your answer applies to that one chat." },
-        .{ "Limited", "Chats MeowTerm starts: the agent buttons, History, the palette and workspace presets stop at Max concurrent agents." },
-        .{ "Never touched", "Running agents, shells and other apps are never killed, suspended or capped. A command you type yourself is not counted. There is no hard RAM cap." },
+        .{ "A note, never a refusal", "A new chat started under memory pressure adds a note to the notifications centre and starts anyway. Terminals and agents are never limited." },
+        .{ "Never touched", "Running agents, shells and other apps are never killed, suspended or capped. There is no hard RAM cap." },
     });
     armRes();
     return y;
@@ -887,6 +1228,7 @@ fn buildPage(p: Page) objc.Object {
         .about => buildAbout(doc, width),
         .updates => buildUpdates(doc, width),
         .resources => buildResources(doc, width),
+        .permissions => buildPermissions(doc, width),
         else => buildItemsPage(p, doc, width),
     };
     fillScroll(sv, doc, end);
@@ -1015,12 +1357,15 @@ fn select(p: Page) void {
             page_views[idx] = v;
         }
     } else if (p == .appearance) themes.shown_again();
+    if (p == .permissions and page_views[idx] != null) permissionsChanged();
     if (p == .resources) {
         if (res_vals[0] != null) refreshResources();
         armRes();
     }
     list_view.msgSend(void, "setNeedsDisplay:", .{true});
     updateBar();
+    // The page was added above the overlay layer: bring the layer (a dialog, menu, tip or the update popover) back in front.
+    if (win) |w| overlay.raiseHost(w);
 }
 
 // Actions
@@ -1098,10 +1443,48 @@ fn resetPageConfirmed(_: ?*anyopaque) void {
     rebuildCurrent();
 }
 
+/// The Status row of an agent card: whether its CLI is found and, for Codex, whether it has signed in. Only
+/// the existence of Codex's sign-in file is checked, never its content.
+fn infoText(key: []const u8, buf: []u8) []const u8 {
+    const p: agents.Provider = if (std.mem.eql(u8, key, "info-claude")) .claude else if (std.mem.eql(u8, key, "info-codex")) .codex else .kiro;
+    if (!agents.installed(p)) return "Not found on this Mac";
+    agents.authRefresh(p, false);
+    const au = agents.authOf(p);
+    switch (au.status) {
+        .signed_in => return if (au.account_len > 0) (std.fmt.bufPrint(buf, "Installed \u{b7} signed in as {s}", .{au.accountText()}) catch "Installed \u{b7} signed in") else "Installed \u{b7} signed in",
+        .signed_out => return "Installed \u{b7} signed out",
+        .checking => return "Installed \u{b7} checking sign-in\u{2026}",
+        .unknown => {},
+    }
+    if (p == .codex) {
+        var cb: [512]u8 = undefined;
+        if (fsutil.codexDir(&cb)) |dir| {
+            var pb: [600]u8 = undefined;
+            if (fsutil.pathZ(&pb, "{s}/auth.json", .{dir})) |path| if (fsutil.exists(path)) return std.fmt.bufPrint(buf, "Installed \u{b7} signed in", .{}) catch "Installed";
+        }
+    }
+    return "Installed";
+}
+
+fn openLogFolder() void {
+    var b: [600]u8 = undefined;
+    const dir = applog.folder(&b) orelse return;
+    const url = u.cls("NSURL").msgSend(objc.Object, "fileURLWithPath:", .{u.strn(dir).value});
+    _ = u.cls("NSWorkspace").msgSend(objc.Object, "sharedWorkspace", .{}).msgSend(bool, "openURL:", .{url.value});
+}
+
 fn cbAction(ctx: ?*anyopaque, _: f64, _: bool) void {
     const key = itemOfCtx(ctx).key;
     if (std.mem.eql(u8, key, "relaunch")) @import("commands.zig").relaunch();
     if (std.mem.eql(u8, key, "update-check")) updater.checkNow(true);
+    if (std.mem.eql(u8, key, "open-notifications")) show(.notifications);
+    if (std.mem.eql(u8, key, "open-log-folder")) openLogFolder();
+    if (std.mem.eql(u8, key, "claudeweb-claude")) @import("claudeweb.zig").signIn();
+    if (std.mem.startsWith(u8, key, "account-")) {
+        const p: agents.Provider = if (std.mem.eql(u8, key, "account-claude")) .claude else if (std.mem.eql(u8, key, "account-codex")) .codex else .kiro;
+        const w = wnd.current() orelse return overlay.alert(win.?, "No terminal window", "Open a terminal window first; the account window opens in it.");
+        @import("accountui.zig").show(w, p);
+    }
 }
 
 fn cbToggle(ctx: ?*anyopaque, v: f64, _: bool) void {

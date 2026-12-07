@@ -11,6 +11,7 @@ const draw = @import("draw.zig");
 const window = @import("window.zig");
 const commands = @import("commands.zig");
 const settings = @import("settings.zig");
+const accountui = @import("accountui.zig");
 const overlay = @import("overlay.zig");
 const agentbar = @import("agentbar.zig");
 const agents = @import("../agent/manager.zig");
@@ -149,6 +150,7 @@ fn setLabels(w: *Win, width: f64) void {
     const cw = if (chip.len > 0) @max(z(look.title_row.chip_h), draw.textWidth(chip, z(look.font.caption), .medium) + 2 * z(look.title_row.chip_pad)) else 0;
     geometry.setTitleLabels(if (wide) labelledW(label_awake) else 0, if (wide) labelledW(label_history) else 0, cw);
     geometry.setBell(runtime.settings.notify_history);
+    geometry.setAccountChips(agents.chipCount());
 }
 
 fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
@@ -183,6 +185,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             .waiting => "",
             .bell => "bell",
             .artifacts => "square.grid.2x2",
+            .chip0, .chip1, .chip2 => "",
         };
         // The cup is faint while off, secondary while it holds, the text colour on hover (StayAwakeButton.swift:27).
         const tint = if (holding) pal.accent else if (btn == .awake and !hot) pal.tertiary else if (hot or open) pal.text else pal.secondary;
@@ -194,6 +197,26 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         if (btn == .awake and agents.awake_state == .paused) draw.fillDot(x + size - z(6), top + z(6), z(6), pal.warning);
         // Events nobody has seen yet: a teal point on the bell's top trailing corner.
         if (btn == .bell and shown and notifications.unseen() > 0) draw.fillDot(x + size - z(7), top + z(7), z(look.notifications.dot), pal.accent);
+    }
+    // One chip per agent that is on, right after Artifacts: its logo and a dot for its sign-in state.
+    for (0..agents.chipCount()) |i| {
+        const prov = agents.chipProvider(i) orelse break;
+        const btn: geometry.TitleButton = switch (i) {
+            0 => .chip0,
+            1 => .chip1,
+            else => .chip2,
+        };
+        const x = geometry.titleButtonX(b.w, btn);
+        const hot = w.title_state.hover != null and w.title_state.hover.? == btn;
+        if (hot) draw.fillRound(.{ .x = x, .y = top, .w = size, .h = size }, look.z(look.radius.control), pal.surface, 1);
+        draw.providerMark(prov, x + size / 2, top + size / 2, look.z(look.title_row.symbol), if (hot) pal.text else pal.secondary, agentbar.providerColor(prov));
+        const dot_col = switch (agents.authOf(prov).status) {
+            .signed_in => pal.success,
+            .signed_out => pal.tertiary,
+            else => pal.warning,
+        };
+        draw.fillDot(x + size - z(6), top + size - z(6), z(8), pal.backdrop);
+        draw.fillDot(x + size - z(6), top + size - z(6), z(6), dot_col);
     }
     // Agents waiting for you: an amber chip left of Stay Awake. A click jumps to the one that has waited longest.
     const cw = geometry.titleButtonW(.waiting);
@@ -224,6 +247,9 @@ fn mouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
             .bell => notifications.toggle(w),
             // The same action as View > Artifacts and ⇧⌘A.
             .artifacts => @import("artifactui.zig").show(w, null),
+            .chip0 => if (agents.chipProvider(0)) |pv| accountui.show(w, pv),
+            .chip1 => if (agents.chipProvider(1)) |pv| accountui.show(w, pv),
+            .chip2 => if (agents.chipProvider(2)) |pv| accountui.show(w, pv),
         }
         return;
     }
@@ -337,6 +363,7 @@ fn mouseExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
 }
 
 var awake_tip: [96]u8 = undefined;
+var chip_tip: [160]u8 = undefined;
 
 fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
     const b = u.obj(self).getProperty(u.Rect, "bounds");
@@ -358,5 +385,8 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
         .waiting => "Jump to the agent that has waited longest (⇧⌘U)",
         .bell => "Notifications",
         .artifacts => "Artifacts (⇧⌘A)",
+        .chip0 => if (agents.chipProvider(0)) |pv| accountui.tipText(&chip_tip, pv) else null,
+        .chip1 => if (agents.chipProvider(1)) |pv| accountui.tipText(&chip_tip, pv) else null,
+        .chip2 => if (agents.chipProvider(2)) |pv| accountui.tipText(&chip_tip, pv) else null,
     };
 }

@@ -9,7 +9,12 @@ set -u
 E2E_DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$E2E_DIR/../.." && pwd)
 export E2E_DIR ROOT
-E2E_HOME=${MEOWTERM_E2E_HOME:-$HOME/.meowterm-e2e}
+# Isolation (docs/fix-w-report.md): the test build has its own bundle id, data folder (HOME, XDG, support and the
+# control socket all move under E2E_HOME), log (~/Library/Logs/MeowTerm/meowterm-test.log), in-memory WebKit store,
+# and no updater, usage reads, sign-in checks or claude.ai sync. It can run beside the user's own MeowTerm.
+# FOCUS GUARD: start only with `open -g -n`; guard() aborts the run when the test app becomes the front app. Never
+# use `open` without -g, never activate the test app, never quit or signal any pid but the one found below.
+E2E_HOME=${MEOWTERM_E2E_HOME:-$HOME/Developer/tmp/meowterm-e2e}
 case "$E2E_HOME" in */meowterm-e2e) ;; *) echo "MEOWTERM_E2E_HOME must end in /meowterm-e2e"; exit 2 ;; esac
 export E2E_HOME
 OUT=$ROOT/docs/e2e/latest

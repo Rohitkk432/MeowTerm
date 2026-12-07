@@ -25,6 +25,7 @@ fn testHome() void {
         putErr(null, "meowterm (test mode): MEOWTERM_HOME must be an absolute path\n");
         std.process.exit(2);
     }
+    if (std.c.getenv("HOME")) |h| paths.setRealHome(std.mem.span(h));
     paths.setOverride(dir);
     var hb: [600:0]u8 = undefined;
     const home = std.fmt.bufPrintSentinel(&hb, "{s}/home", .{dir}, 0) catch std.process.exit(2);
@@ -34,6 +35,18 @@ fn testHome() void {
     var xb: [620:0]u8 = undefined;
     const xdg = std.fmt.bufPrintSentinel(&xb, "{s}/xdg", .{dir}, 0) catch std.process.exit(2);
     _ = setenv("XDG_CONFIG_HOME", xdg.ptr, 1);
+}
+
+/// MeowTerm Dev (`-Ddev`): config, support folder, socket, state and session files go to
+/// ~/Library/Application Support/MeowTerm Dev. HOME is unchanged, so shells, agent history and usage reads work.
+fn devHome() void {
+    var b: [600:0]u8 = undefined;
+    const h = std.c.getenv("HOME") orelse return;
+    const dir = std.fmt.bufPrint(&b, "{s}/Library/Application Support/MeowTerm Dev", .{std.mem.span(h)}) catch return;
+    paths.dev = true;
+    paths.setOverride(dir);
+    var kb: [640]u8 = undefined;
+    paths.makeParents(std.fmt.bufPrint(&kb, "{s}/x", .{dir}) catch return);
 }
 
 fn putOut(_: ?*anyopaque, bytes: []const u8) void {
@@ -135,6 +148,7 @@ pub fn main(init: std.process.Init) !void {
     // Checks only: all config and session files move into one folder (see paths.zig).
     if (selftest.isEnabled()) if (selftest.stringDefault("MeowTermConfigDir")) |d| paths.setOverride(d);
     if (comptime u.test_mode) testHome();
+    if (comptime build_options.dev) devHome();
     crashlog.install();
     try app.run();
 }

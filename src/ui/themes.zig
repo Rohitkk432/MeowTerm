@@ -13,6 +13,8 @@ const config = @import("../app/config.zig");
 const runtime = @import("../ghostty/runtime.zig");
 const tl = @import("../model/themelist.zig");
 const builtin = @import("../model/builtin_theme.zig");
+const customthemes = @import("customthemes.zig");
+const customicon = @import("customicon.zig");
 const look = @import("look.zig");
 const draw = @import("draw.zig");
 const overlay = @import("overlay.zig");
@@ -34,6 +36,8 @@ var status_len: usize = 0;
 /// Called when the status line changes, so the settings window's Save bar can redraw.
 pub var on_status: ?*const fn () void = null;
 var delegate_class: ?objc.Class = null;
+var custom_btn: ?objc.Object = null;
+const custom_w: f64 = 88;
 var grid_class: ?objc.Class = null;
 
 var names: [][]u8 = &.{};
@@ -70,6 +74,9 @@ pub fn loadList() void {
     var user: std.ArrayList([]const u8) = .empty;
     var bundled: std.ArrayList([]const u8) = .empty;
     var ub: [600]u8 = undefined;
+    // Custom themes first, so a custom theme hides a bundled one of the same name (its file is what Ghostty is given).
+    const custom = customthemes.names(arena);
+    for (custom) |n| user.append(arena, n) catch {};
     if (paths.userThemes(&ub)) |p| readNames(p, &user, arena);
     if (std.c.getenv("GHOSTTY_RESOURCES_DIR")) |r| {
         var rb: [700]u8 = undefined;
@@ -102,8 +109,10 @@ fn themeFor(name: []const u8) tl.Theme {
     var t = tl.Theme{};
     var buf: [900]u8 = undefined;
     var ub: [600]u8 = undefined;
+    var cb: [900]u8 = undefined;
     const user: ?[:0]const u8 = if (paths.userThemes(&ub)) |d| (std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ d, name }, 0) catch null) else null;
-    var data = if (user) |p| paths.readAll(gpa, p) else null;
+    var data = if (paths.customThemeFile(&cb, name)) |cp| paths.readAll(gpa, cp) else null;
+    if (data == null) data = if (user) |p| paths.readAll(gpa, p) else null;
     if (data == null) if (std.c.getenv("GHOSTTY_RESOURCES_DIR")) |r| {
         if (std.fmt.bufPrintSentinel(&buf, "{s}/themes/{s}", .{ std.mem.span(r), name }, 0)) |p| data = paths.readAll(gpa, p) else |_| {}
     };
@@ -115,13 +124,115 @@ fn themeFor(name: []const u8) tl.Theme {
     return t;
 }
 
+/// The colours of theme `name`, for the custom theme builder.
+pub fn themeOf(name: []const u8) tl.Theme {
+    return themeFor(name);
+}
+
+/// The theme the picker shows now (previewed, else saved); the dark half of a light/dark pair. Valid until the next change.
+pub fn currentName() ?[]const u8 {
+    const n = session.shown() orelse return null;
+    if (tl.parsePair(n)) |p| return p.dark;
+    return n;
+}
+
+/// Back to what the picker shows (the preview of a custom theme being edited ended).
+pub fn restorePreview() void {
+    runtime.previewTheme(session.previewing());
+    redraw();
+}
+
+fn forget(name: []const u8) void {
+    if (cache.fetchRemove(name)) |kv| gpa.free(kv.key);
+}
+
+/// A custom theme was added, copied or removed: the list is read again.
+pub fn customListChanged() void {
+    if (!attached) return;
+    loadList();
+    relayout();
+    redraw();
+}
+
+/// "Use" in the Custom panel: previews the theme like a click on its card.
+pub fn previewCustom(name: []const u8) void {
+    if (!session.preview(name)) return;
+    setStatus("Previewing {s}: not saved", .{name});
+    redraw();
+    u.onMain(null, runPreview);
+}
+
+/// A custom theme was saved: its card is read again and it is previewed, ready for Save.
+pub fn customSaved(name: []const u8) void {
+    forget(name);
+    customListChanged();
+    if (session.preview(name)) setStatus("Previewing {s}: not saved", .{name});
+    runtime.previewTheme(session.previewing());
+    redraw();
+}
+
+/// The saved theme was renamed in the builder: the config follows it.
+pub fn customRenamed(old: []const u8, new: []const u8) void {
+    forget(old);
+    const saved = session.saved() orelse return;
+    if (!std.mem.eql(u8, saved, old)) return;
+    writeThemeKey(new);
+    session.setSaved(new);
+}
+
+/// A custom theme is about to go: when it is the saved theme the key is cleared, when it is the preview the preview ends.
+pub fn customDeleted(name: []const u8) void {
+    forget(name);
+    if (session.saved()) |s| if (std.mem.eql(u8, s, name)) {
+        writeThemeKey(null);
+        _ = session.revert();
+        session.setSaved(null);
+    };
+    if (session.previewing()) |p| if (std.mem.eql(u8, p, name)) {
+        _ = session.revert();
+    };
+    runtime.previewTheme(session.previewing());
+    customListChanged();
+}
+
+fn writeThemeKey(value: ?[]const u8) void {
+    var pb: [600]u8 = undefined;
+    const p = paths.meowtermConfig(&pb) orelse return;
+    const old: []u8 = paths.readAll(gpa, p) orelse (gpa.alloc(u8, 0) catch return);
+    defer gpa.free(old);
+    const fresh = config.setKey(gpa, old, "theme", value) catch return;
+    defer gpa.free(fresh);
+    _ = paths.writeAll(p, fresh);
+}
+
+fn onCustom(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    if (host) |h| customthemes.open(h);
+}
+
 fn color(c: tl.Rgb) theme.Color {
     return theme.Color.rgb(c.r, c.g, c.b);
 }
 
 // Geometry, in the grid's flipped coordinates
 
-const Layout = struct { cols: usize, cw: f64, ch: f64, pitch: f64, caption_y: f64, search_y: f64, top: f64, card_y: f64, icon_cap_y: f64, icon_y: f64 };
+const Layout = struct { cols: usize, cw: f64, ch: f64, pitch: f64, caption_y: f64, search_y: f64, top: f64, card_y: f64, icon_cap_y: f64, icon_y: f64, icon_per_row: usize };
+
+/// The icon tiles: the four cats, the user's own icons, then the Add tile.
+var icon_ids: std.ArrayList([]const u8) = .empty;
+var icon_arena: std.heap.ArenaAllocator = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+const cats = config.AppIcon.all.len;
+
+fn tileCount() usize {
+    return cats + icon_ids.items.len + 1;
+}
+
+fn reloadIcons() void {
+    _ = icon_arena.reset(.retain_capacity);
+    icon_ids = .empty;
+    for (customicon.list(icon_arena.allocator())) |id| icon_ids.append(icon_arena.allocator(), id) catch {};
+}
+
+const icon_row_h: f64 = P.icon_tile + P.icon_label_h + 6;
 
 fn layoutFor(w: f64) Layout {
     const inner = @max(w - 2 * P.pad, P.card_min);
@@ -133,42 +244,77 @@ fn layoutFor(w: f64) Layout {
     const card_y = caption_y + 18;
     const icon_cap_y = card_y + P.current_h + P.section_gap;
     const icon_y = icon_cap_y + 18;
-    const search_y = icon_y + P.icon_tile + P.icon_label_h + P.section_gap;
-    return .{ .icon_cap_y = icon_cap_y, .icon_y = icon_y, .cols = cols, .cw = cw, .ch = ch, .pitch = ch + P.grid_gap, .caption_y = caption_y, .search_y = search_y, .top = search_y + P.search_h + P.section_gap, .card_y = card_y };
+    const per_row: usize = @max(1, @as(usize, @intFromFloat(@floor((inner + P.grid_gap) / (P.icon_tile + P.grid_gap)))));
+    const rows: f64 = @floatFromInt((tileCount() + per_row - 1) / per_row);
+    const search_y = icon_y + rows * icon_row_h + P.section_gap - 6;
+    return .{ .icon_per_row = per_row, .icon_cap_y = icon_cap_y, .icon_y = icon_y, .cols = cols, .cw = cw, .ch = ch, .pitch = ch + P.grid_gap, .caption_y = caption_y, .search_y = search_y, .top = search_y + P.search_h + P.section_gap, .card_y = card_y };
 }
 
-/// App icon tile `i` (see config.AppIcon.all).
+/// App icon tile `i`: the cats first, then the user's icons, then the Add tile.
 fn iconRect(l: Layout, i: usize) u.Rect {
-    return .{ .x = P.pad + @as(f64, @floatFromInt(i)) * (P.icon_tile + P.grid_gap), .y = l.icon_y, .w = P.icon_tile, .h = P.icon_tile };
+    const col: f64 = @floatFromInt(i % l.icon_per_row);
+    const row: f64 = @floatFromInt(i / l.icon_per_row);
+    return .{ .x = P.pad + col * (P.icon_tile + P.grid_gap), .y = l.icon_y + row * icon_row_h, .w = P.icon_tile, .h = P.icon_tile };
 }
 
 var icon_hover: ?usize = null;
 
 fn iconAtPoint(l: Layout, p: u.Point) ?usize {
-    for (config.AppIcon.all, 0..) |_, i| {
+    for (0..tileCount()) |i| {
         const r = iconRect(l, i);
         if (p.x >= r.x and p.x <= r.x + r.w and p.y >= r.y and p.y <= r.y + r.h + P.icon_label_h) return i;
     }
     return null;
 }
 
+/// The small x at the corner of one of the user's own icons.
+fn removeRect(r: u.Rect) u.Rect {
+    return .{ .x = r.x + r.w - 20, .y = r.y + 4, .w = 16, .h = 16 };
+}
+
+fn inRect(r: u.Rect, p: u.Point) bool {
+    return p.x >= r.x and p.x <= r.x + r.w and p.y >= r.y and p.y <= r.y + r.h;
+}
+
 fn drawIcons(l: Layout) void {
     const pal = wnd.palette;
     draw.textFace("APP ICON", P.pad, l.icon_cap_y, 200, look.font.caption, pal.secondary, .medium);
     const res = u.cls("NSBundle").msgSend(objc.Object, "mainBundle", .{}).getProperty(objc.Object, "resourcePath");
-    for (config.AppIcon.all, 0..) |ic, i| {
+    const current = runtime.settings.app_icon_custom;
+    for (0..tileCount()) |i| {
         const r = iconRect(l, i);
-        const picked = runtime.settings.app_icon == ic;
         const hot = icon_hover != null and icon_hover.? == i;
+        const is_add = i == tileCount() - 1;
         draw.fillRound(r, look.radius.panel, if (hot) pal.surface_raised else pal.surface, 1);
-        if (res.value != null) {
+        var picked = false;
+        var label: []const u8 = "";
+        if (is_add) {
+            draw.symbolAt("plus", r.x + r.w / 2, r.y + r.h / 2, 22, look.weight.regular, if (hot) pal.text else pal.secondary, 1);
+            label = "Add your own";
+        } else if (i < cats) {
+            const ic = config.AppIcon.all[i];
+            picked = current.len == 0 and runtime.settings.app_icon == ic;
+            label = ic.label();
+            if (res.value != null) {
+                var pb: [900]u8 = undefined;
+                if (std.fmt.bufPrint(&pb, "{s}/icons/{s}.png", .{ u.utf8(res), ic.id() })) |path| {
+                    _ = draw.imageFile(path, .{ .x = r.x + 6, .y = r.y + 6, .w = r.w - 12, .h = r.h - 12 });
+                } else |_| {}
+            }
+        } else {
+            const id = icon_ids.items[i - cats];
+            picked = std.mem.eql(u8, current, id);
+            label = "Your icon";
             var pb: [900]u8 = undefined;
-            if (std.fmt.bufPrint(&pb, "{s}/icons/{s}.png", .{ u.utf8(res), ic.id() })) |path| {
-                _ = draw.imageFile(path, .{ .x = r.x + 6, .y = r.y + 6, .w = r.w - 12, .h = r.h - 12 });
-            } else |_| {}
+            if (customicon.pathOf(&pb, id)) |path| _ = draw.imageFile(path, .{ .x = r.x + 6, .y = r.y + 6, .w = r.w - 12, .h = r.h - 12 });
+            if (hot) {
+                const x = removeRect(r);
+                draw.fillDot(x.x + x.w / 2, x.y + x.h / 2, x.w, pal.background);
+                draw.symbolAt("xmark", x.x + x.w / 2, x.y + x.h / 2, 9, look.weight.semibold, pal.text, 1);
+            }
         }
         if (picked) draw.strokeRound(r, look.radius.panel, pal.accent, 1, look.stroke.emphasis) else draw.strokeRound(r, look.radius.panel, pal.text, if (hot) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
-        draw.textFace(ic.label(), r.x, r.y + r.h + 4, P.icon_tile + P.grid_gap - 2, look.font.caption, if (picked) pal.text else pal.secondary, .regular);
+        draw.textFace(label, r.x, r.y + r.h + 4, P.icon_tile + P.grid_gap - 2, look.font.caption, if (picked) pal.text else pal.secondary, .regular);
     }
 }
 
@@ -241,7 +387,11 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
         const sx = roleX(cr, i);
         if (p.x >= sx and p.x <= sx + P.swatch and p.y >= cr.y and p.y <= cr.y + cr.h) return n;
     }
-    if (iconAtPoint(l, p)) |i| return config.AppIcon.all[i].label();
+    if (iconAtPoint(l, p)) |i| {
+        if (i < cats) return config.AppIcon.all[i].label();
+        if (i == tileCount() - 1) return "Add your own: a PNG, JPEG or ICNS file. Choose one, or drop it on this page.";
+        return "Your icon. Click to use it; the x removes it.";
+    }
     for (shown.items, 0..) |_, i| {
         const r = cardRect(l, i);
         if (p.x >= r.x and p.x <= r.x + r.w and p.y >= r.y and p.y <= r.y + r.h) return nameAt(i);
@@ -286,7 +436,8 @@ fn setFrameSize(self: u.Id, _: u.Sel, size: u.Size) callconv(.c) void {
     const l = layoutFor(size.w);
     const v = u.obj(self);
     v.msgSendSuper(u.cls("NSView"), void, "setFrameSize:", .{u.Size{ .w = size.w, .h = docHeight(l) }});
-    search.msgSend(void, "setFrame:", .{u.Rect{ .x = P.pad, .y = l.search_y, .w = size.w - 2 * P.pad, .h = P.search_h }});
+    search.msgSend(void, "setFrame:", .{u.Rect{ .x = P.pad, .y = l.search_y, .w = size.w - 2 * P.pad - custom_w - P.grid_gap, .h = P.search_h }});
+    if (custom_btn) |b| b.msgSend(void, "setFrame:", .{u.Rect{ .x = size.w - P.pad - custom_w, .y = l.search_y, .w = custom_w, .h = P.search_h }});
     v.msgSend(void, "setNeedsDisplay:", .{true});
 }
 
@@ -324,7 +475,13 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const v = u.obj(self);
     const p = v.msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
     const l = layoutFor(v.getProperty(u.Rect, "bounds").w);
-    if (iconAtPoint(l, p)) |i| return pickIcon(i);
+    if (iconAtPoint(l, p)) |i| {
+        if (i < cats) return pickIcon(i);
+        if (i == tileCount() - 1) return addIcon();
+        const id = icon_ids.items[i - cats];
+        if (inRect(removeRect(iconRect(l, i)), p)) return removeIcon(id);
+        return pickCustomIcon(id);
+    }
     for (shown.items, 0..) |_, i| {
         const r = cardRect(l, i);
         if (p.x >= r.x and p.x <= r.x + r.w and p.y >= r.y and p.y <= r.y + r.h) return pick(i);
@@ -334,6 +491,81 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
 // Actions
 
 /// A tile was clicked: the choice is written to the config at once (no Save bar), and the reload applies it.
+fn pickCustomIcon(id: []const u8) void {
+    var vb: [64]u8 = undefined;
+    const v = std.fmt.bufPrint(&vb, "{s}{s}", .{ customicon.prefix, id }) catch return;
+    @import("settings.zig").commit("app-icon", v);
+    refresh();
+}
+
+fn removeIcon(id: []const u8) void {
+    var keep: [48]u8 = undefined;
+    if (id.len > keep.len) return;
+    @memcpy(keep[0..id.len], id);
+    const was_current = std.mem.eql(u8, runtime.settings.app_icon_custom, id);
+    customicon.remove(keep[0..id.len]);
+    reloadIcons();
+    if (was_current) @import("settings.zig").commit("app-icon", config.AppIcon.tuxedo_teal.id());
+    relayout();
+    refresh();
+}
+
+fn iconFailed(e: customicon.Error) void {
+    const h = host orelse return;
+    overlay.alert(h, "App icon", switch (e) {
+        error.TooMany => "You can keep up to 8 icons of your own. Remove one first.",
+        error.NotImage => "That file is not a PNG, JPEG or ICNS image MeowTerm can read.",
+        else => "The icon could not be saved.",
+    });
+}
+
+/// A picked or dropped image becomes a square icon in MeowTerm's support folder and is used at once.
+fn addIconFrom(path: []const u8) void {
+    var ib: [16]u8 = undefined;
+    const id = customicon.importFile(path, &ib) catch |e| return iconFailed(e);
+    reloadIcons();
+    relayout();
+    pickCustomIcon(id);
+}
+
+fn addIcon() void {
+    const dlg = u.cls("NSOpenPanel").msgSend(objc.Object, "openPanel", .{});
+    dlg.msgSend(void, "setCanChooseFiles:", .{true});
+    dlg.msgSend(void, "setCanChooseDirectories:", .{false});
+    dlg.msgSend(void, "setAllowsMultipleSelection:", .{false});
+    dlg.msgSend(void, "setPrompt:", .{u.str("Use as icon").value});
+    const exts = [_][:0]const u8{ "png", "jpg", "jpeg", "icns" };
+    var ids: [exts.len]u.Id = undefined;
+    for (exts, 0..) |e, i| ids[i] = u.str(e).value;
+    const arr = u.cls("NSArray").msgSend(objc.Object, "arrayWithObjects:count:", .{ @as([*]const u.Id, &ids), @as(u64, exts.len) });
+    dlg.msgSend(void, "setAllowedFileTypes:", .{arr.value});
+    if (dlg.msgSend(i64, "runModal", .{}) != 1) return;
+    const url = dlg.getProperty(u.Id, "URL");
+    if (url == null) return;
+    addIconFrom(u.utf8(u.obj(url).getProperty(objc.Object, "path")));
+}
+
+fn draggingEntered(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) u64 {
+    return 1; // copy
+}
+
+fn performDrag(_: u.Id, _: u.Sel, info: u.Id) callconv(.c) bool {
+    const pb = u.obj(info).msgSend(objc.Object, "draggingPasteboard", .{});
+    const classes = u.cls("NSArray").msgSend(objc.Object, "arrayWithObject:", .{u.cls("NSURL").value});
+    const yes_n = u.cls("NSNumber").msgSend(objc.Object, "numberWithBool:", .{true});
+    const opts = u.cls("NSDictionary").msgSend(objc.Object, "dictionaryWithObject:forKey:", .{ yes_n.value, u.str("NSPasteboardURLReadingFileURLsOnlyKey").value });
+    const urls = pb.msgSend(u.Id, "readObjectsForClasses:options:", .{ classes.value, opts.value });
+    if (urls == null or u.obj(urls).msgSend(u64, "count", .{}) == 0) return false;
+    const path = u.obj(urls).msgSend(objc.Object, "objectAtIndex:", .{@as(u64, 0)}).msgSend(u.Id, "path", .{});
+    if (path == null) return false;
+    addIconFrom(u.utf8(u.obj(path)));
+    return true;
+}
+
+fn yesArg(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) bool {
+    return true;
+}
+
 fn pickIcon(i: usize) void {
     @import("settings.zig").commit("app-icon", config.AppIcon.all[i].id());
     refresh();
@@ -498,6 +730,7 @@ pub fn attach(parent: objc.Object, frame: u.Rect, window_obj: objc.Object) objc.
         .{ "mtUseGhostty:", onUseGhostty },
         .{ "mtUseLight:", onUseLight },
         .{ "mtUseDark:", onUseDark },
+        .{ "mtCustom:", onCustom },
     }, null);
     grid_class = u.defineClass("NSView", "MTThemeGrid", null, .{
         .{ "isFlipped", isFlipped },
@@ -506,6 +739,9 @@ pub fn attach(parent: objc.Object, frame: u.Rect, window_obj: objc.Object) objc.
         .{ "mouseDown:", mouseDown },
         .{ "mouseMoved:", mouseMoved },
         .{ "mouseExited:", mouseExited },
+        .{ "draggingEntered:", draggingEntered },
+        .{ "prepareForDragOperation:", yesArg },
+        .{ "performDragOperation:", performDrag },
     }, null);
     delegate = delegate_class.?.msgSend(objc.Object, "new", .{});
 
@@ -519,11 +755,19 @@ pub fn attach(parent: objc.Object, frame: u.Rect, window_obj: objc.Object) objc.
     grid = grid_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = frame.w, .h = 100 }});
     grid.msgSend(void, "setAutoresizingMask:", .{@as(u64, 2)});
     grid.msgSend(void, "addSubview:", .{search.value});
+    const drop_types = u.cls("NSArray").msgSend(objc.Object, "arrayWithObject:", .{u.str("public.file-url").value});
+    grid.msgSend(void, "registerForDraggedTypes:", .{drop_types.value});
+    reloadIcons();
     // mouseEnteredAndExited | mouseMoved | activeInKeyWindow | inVisibleRect
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x20 | 0x200), grid.value, @as(?*anyopaque, null) });
     grid.msgSend(void, "addTrackingArea:", .{area.value});
     addUseButton(frame.w);
+    const cb = u.cls("NSButton").msgSend(objc.Object, "buttonWithTitle:target:action:", .{ u.str("Custom\u{2026}").value, delegate.value, objc.sel("mtCustom:").value });
+    cb.msgSend(void, "setBezelStyle:", .{@as(u64, 1)});
+    cb.msgSend(void, "setAutoresizingMask:", .{@as(u64, 1)});
+    grid.msgSend(void, "addSubview:", .{cb.value});
+    custom_btn = cb;
     addToolTips();
     scroll = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{frame});
     scroll.msgSend(void, "setDocumentView:", .{grid.value});
@@ -564,6 +808,7 @@ fn addToolTips() void {
 /// Called when the page is shown again: the list and the saved name may have changed.
 pub fn shown_again() void {
     if (!attached) return;
+    reloadIcons();
     if (session.previewing() == null) session.setSaved(runtime.settings.theme);
     relayout();
     refresh();

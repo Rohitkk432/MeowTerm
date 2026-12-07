@@ -215,7 +215,7 @@ const AppHost = struct {
 
     pub fn agentStart(_: *AppHost, uid: u64, a: ops.AgentStart) !ws.Created {
         const w = try win(uid);
-        const p: agents.Provider = if (std.mem.eql(u8, a.provider, "claude")) .claude else .kiro;
+        const p: agents.Provider = if (std.mem.eql(u8, a.provider, "claude")) .claude else if (std.mem.eql(u8, a.provider, "codex")) .codex else .kiro;
         return agents.startInNewTab(w, p, a.cwd, a.resume_id);
     }
 

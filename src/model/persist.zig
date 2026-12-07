@@ -112,10 +112,10 @@ fn snapPane(a: std.mem.Allocator, n: *const panes.Node) !PaneSnap {
 }
 
 /// The agent a tab of a preset runs.
-pub const TabAgent = struct { tab: ws.Id, claude: bool };
+pub const TabAgent = struct { tab: ws.Id, claude: bool, codex: bool = false };
 
 fn agentOf(list: []const TabAgent, tab: ws.Id) ?[]const u8 {
-    for (list) |x| if (x.tab == tab) return if (x.claude) "claude" else "kiro";
+    for (list) |x| if (x.tab == tab) return if (x.codex) "codex" else if (x.claude) "claude" else "kiro";
     return null;
 }
 
@@ -232,7 +232,7 @@ fn buildTab(w: *ws.Window, s: TabSnap) !ws.Tab {
 /// Adds a tab built from `t` to `w`, in group `gid`; a preset tab that runs an agent is listed in `agents`.
 fn adoptSnap(w: *ws.Window, gid: ?ws.Id, t: TabSnap, agents: ?*std.ArrayList(TabAgent)) !void {
     const tab = try buildTab(w, t);
-    if (agents) |l| if (t.agent) |name| try l.append(w.gpa, .{ .tab = tab.id, .claude = std.mem.eql(u8, name, "claude") });
+    if (agents) |l| if (t.agent) |name| try l.append(w.gpa, .{ .tab = tab.id, .claude = std.mem.eql(u8, name, "claude"), .codex = std.mem.eql(u8, name, "codex") });
     try w.adoptTab(gid, tab);
 }
 
@@ -338,7 +338,7 @@ pub fn removePreset(gpa: std.mem.Allocator, existing: []const u8, name: []const 
 }
 
 /// What a preset list shows: the name, how many tabs, and whether tabs run agents. Strings are allocated from `a`.
-pub const PresetInfo = struct { name: []const u8, tabs: usize, claude: usize, kiro: usize };
+pub const PresetInfo = struct { name: []const u8, tabs: usize, claude: usize, kiro: usize, codex: usize = 0 };
 
 pub fn listPresets(a: std.mem.Allocator, existing: []const u8) []PresetInfo {
     var out: std.ArrayList(PresetInfo) = .empty;
@@ -356,7 +356,7 @@ pub fn listPresets(a: std.mem.Allocator, existing: []const u8) []PresetInfo {
 fn countTab(info: *PresetInfo, t: TabSnap) void {
     info.tabs += 1;
     if (t.agent) |n| {
-        if (std.mem.eql(u8, n, "claude")) info.claude += 1 else info.kiro += 1;
+        if (std.mem.eql(u8, n, "claude")) info.claude += 1 else if (std.mem.eql(u8, n, "codex")) info.codex += 1 else info.kiro += 1;
     }
 }
 

@@ -3,6 +3,8 @@
 //! that are safe in a signal handler (open, write, backtrace_symbols_fd, unlink, signal, raise).
 //! The session file is written on every change, so it needs no flush here.
 const std = @import("std");
+const paths = @import("paths.zig");
+const build_options = @import("build_options");
 
 extern "c" fn signal(sig: c_int, handler: usize) usize;
 extern "c" fn raise(sig: c_int) c_int;
@@ -36,7 +38,7 @@ pub fn header(buf: []u8, sig: c_int, when: i64, pid: c_int) []const u8 {
 
 /// The log file for a home folder.
 pub fn pathFor(buf: []u8, home: []const u8) ?[:0]const u8 {
-    return std.fmt.bufPrintSentinel(buf, "{s}/Library/Logs/MeowTerm/crash.log", .{home}, 0) catch null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/Library/Logs/MeowTerm/{s}", .{ home, if (build_options.test_mode) "crash-test.log" else if (build_options.dev) "crash-dev.log" else "crash.log" }, 0) catch null;
 }
 
 fn handler(sig: c_int) callconv(.c) void {
@@ -58,7 +60,7 @@ fn handler(sig: c_int) callconv(.c) void {
 /// Call once at launch. Creates the log folder.
 pub fn install() void {
     if (installed) return;
-    const home = std.mem.span(std.c.getenv("HOME") orelse return);
+    const home = paths.real_home orelse std.mem.span(std.c.getenv("HOME") orelse return);
     var pb: [600]u8 = undefined;
     const p = pathFor(&pb, home) orelse return;
     @memcpy(log_path[0..p.len], p);

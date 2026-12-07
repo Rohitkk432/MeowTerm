@@ -9,7 +9,7 @@
 //!   meow tab badge [ID] [on|off]     meow tab icon [ID] TEXT|none     meow tab color [ID] 0-7|none
 //!   meow group new|add|remove|rename|color|icon|fold|unfold|ungroup ...
 //!   meow notify TITLE [BODY] [--tab ID]
-//!   meow agent claude|kiro [--resume ID] [--cwd D]     meow history [--json]
+//!   meow agent claude|kiro|codex [--resume ID] [--cwd D]     meow history [--json]
 //!   meow theme ls|current|set NAME   meow reload   meow open DIR   meow events [--type T]
 //!
 //! A command without an ID acts on the tab it runs in (MEOWTERM_TAB). `--json` prints the raw reply.
@@ -58,7 +58,7 @@ pub const usage =
     \\  board undo|redo    board section new [NAME] [--right|--down] [--near S]    board section rename S NAME    board section remove S
     \\  file PATH [--board B [--section S]]         open a file in a tab, or in a board's empty tile
     \\  notify TITLE [BODY] [--tab ID]        post a notification that selects the tab when clicked
-    \\  agent claude|kiro [--resume ID] [--cwd D]   open a tab and start the agent
+    \\  agent claude|kiro|codex [--resume ID] [--cwd D]   open a tab and start the agent
     \\  history [--json]                      list agent sessions
     \\  send [ID] TEXT [--enter] [--pane P]         type text into a tab's pane
     \\  theme ls | current | set NAME
@@ -544,7 +544,7 @@ fn planNotify(arena: std.mem.Allocator, rest: []const []const u8, env: Env, json
 }
 
 fn planAgent(arena: std.mem.Allocator, rest: []const []const u8, env: Env, json: bool, err: *[]const u8) !Plan {
-    if (rest.len == 0 or !(std.mem.eql(u8, rest[0], "claude") or std.mem.eql(u8, rest[0], "kiro"))) return fail(err, "agent needs claude or kiro");
+    if (rest.len == 0 or !(std.mem.eql(u8, rest[0], "claude") or std.mem.eql(u8, rest[0], "kiro") or std.mem.eql(u8, rest[0], "codex"))) return fail(err, "agent needs claude, kiro or codex");
     var b = try Builder.begin(arena, "agent.start", env);
     try b.string("provider", rest[0]);
     var cwd: []const u8 = if (env.tab != null) env.cwd else "";
@@ -851,7 +851,7 @@ test "tab move, badge, icon, colour, group, notify, agent and history" {
     try std.testing.expectEqualStrings("{\"id\":1,\"cmd\":\"notify\",\"from\":7,\"title\":\"done\",\"text\":\"all green\"}", tplan(a, &.{ "notify", "done", "all green" }, env).?.request);
     try std.testing.expect(std.mem.indexOf(u8, tfail(a, &.{"notify"}, env), "notify takes") != null);
     try std.testing.expectEqualStrings("{\"id\":1,\"cmd\":\"agent.start\",\"from\":7,\"provider\":\"claude\",\"value\":\"abc\",\"cwd\":\"/work\"}", tplan(a, &.{ "agent", "claude", "--resume", "abc" }, env).?.request);
-    try std.testing.expectEqualStrings("agent needs claude or kiro", tfail(a, &.{ "agent", "gpt" }, env));
+    try std.testing.expectEqualStrings("agent needs claude, kiro or codex", tfail(a, &.{ "agent", "gpt" }, env));
     try std.testing.expectEqual(Kind.history, tplan(a, &.{"history"}, env).?.kind);
     try std.testing.expectEqualStrings("{\"id\":1,\"cmd\":\"tab.focus\",\"from\":7,\"match\":\"build\"}", tplan(a, &.{ "tab", "focus", "@build" }, env).?.request);
     try std.testing.expectEqualStrings("{\"id\":1,\"cmd\":\"send\",\"from\":7,\"match\":\"build\",\"text\":\"ls\"}", tplan(a, &.{ "send", "@build", "ls" }, env).?.request);

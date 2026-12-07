@@ -1,21 +1,23 @@
 //! Provider logos (copied from the reference design's `Logos.swift`) are SVG files in the app bundle:
-//! `Resources/logo-claude.svg` and `Resources/logo-kiro.svg`. Claude's keeps its own colour. Kiro's
+//! `Resources/logo-claude.svg`, `logo-kiro.svg` and `logo-codex.svg`. Claude's keeps its own colour. Kiro's
 //! is a template that uses `currentColor`, which is replaced by the tint before the SVG is loaded.
 const std = @import("std");
 
 pub const Provider = enum {
     claude,
     kiro,
+    codex,
 
     pub fn file(self: Provider) []const u8 {
         return switch (self) {
             .claude => "logo-claude.svg",
             .kiro => "logo-kiro.svg",
+            .codex => "logo-codex.svg",
         };
     }
 
     pub fn isTemplate(self: Provider) bool {
-        return self == .kiro;
+        return self != .claude;
     }
 };
 

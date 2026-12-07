@@ -12,11 +12,13 @@ pub const Page = enum {
     /// The sidebar and how tabs open.
     tabs,
     text,
-    /// Launch buttons, defaults for new chats, the agent bar, Stay Awake, history.
+    /// One card per agent, then the agent bar, restart and History.
     agents,
     notifications,
+    /// What macOS lets MeowTerm do, one row per permission it uses (app/perms.zig).
+    permissions,
     shortcuts,
-    /// Live memory figures, the Memory guard and the agent limit (app/resources.zig).
+    /// Live memory figures and the Memory guard (app/resources.zig).
     resources,
     /// Automatic updates (app/updater.zig).
     updates,
@@ -30,6 +32,7 @@ pub const Page = enum {
             .text => "Text",
             .agents => "Agents",
             .notifications => "Notifications",
+            .permissions => "Permissions",
             .shortcuts => "Shortcuts",
             .resources => "Resources",
             .updates => "Updates",
@@ -44,10 +47,11 @@ pub const Page = enum {
             .general => "Where windows start, what comes back, and the shell panel.",
             .tabs => "Where tabs live and how a new one opens.",
             .text => "Size of the whole interface and the terminal font.",
-            .agents => "Defaults for new Claude and Kiro chats, the agent bar and history.",
+            .agents => "Switch Claude, Codex and Kiro on or off, set how each starts, and the bar and History they share.",
             .notifications => "Sounds and Dock bounces while MeowTerm is in the background.",
+            .permissions => "What macOS lets MeowTerm do, and a button for each one that is not on.",
             .shortcuts => "Every key MeowTerm knows, and where it comes from.",
-            .resources => "Memory in use, the Memory guard and how many agents MeowTerm starts.",
+            .resources => "Memory in use and the Memory guard. Terminals and agents are never limited.",
             .updates => "New versions of MeowTerm, checked against a signature before they install.",
             .about => "Version and licence.",
         };
@@ -62,6 +66,7 @@ pub const Page = enum {
             .text => "textformat.size",
             .agents => "sparkles",
             .notifications => "bell",
+            .permissions => "hand.raised",
             .shortcuts => "keyboard",
             .resources => "memorychip",
             .updates => "arrow.down.circle",
@@ -78,6 +83,7 @@ pub const Page = enum {
             .text => 0xFF9F0A,
             .agents => 0xFF375F,
             .notifications => 0xFF453A,
+            .permissions => 0x30D158,
             .shortcuts => 0x636366,
             .resources => 0x5E5CE6,
             .updates => 0x34C759,
@@ -123,6 +129,8 @@ pub const Kind = union(enum) {
     popup: struct { values: []const []const u8, labels: []const []const u8, seg: bool = false },
     /// A button with this label; it writes nothing. The key names what it does.
     action: []const u8,
+    /// A line of read-only text at the right (an agent's install state); the key names which one.
+    info,
 };
 
 pub const Item = struct {
@@ -150,24 +158,19 @@ pub fn cardNote(card: []const u8) []const u8 {
         .{ "Closing", "What happens when you close a tab or a window." },
         .{ "Sidebar", "Where the tabs are listed." },
         .{ "New tabs", "How a tab opens and what it is called." },
-        .{ "Launch", "Which agents can be started, and how." },
-        .{ "New Claude chats", "Applied to every Claude tab you start from MeowTerm." },
-        .{ "New Kiro chats", "Applied to every Kiro tab you start from MeowTerm." },
-        .{ "Agent bar", "The strip under an agent's terminal." },
-        .{ "After a restart", "What happens to agent tabs when MeowTerm opens again." },
-        .{ "History", "The clock in the title row." },
+                .{ "Claude", "Defaults for every Claude chat MeowTerm starts. The CLI's own settings still apply to anything left empty." },
+        .{ "Codex", "Off until you turn it on. MeowTerm cannot tell when Codex waits for you." },
+        .{ "Kiro", "Defaults for every Kiro chat MeowTerm starts." },
+        .{ "Trusted folders", "Folders the agents may start in without asking about trust. Off until you add one." },
+        .{ "Agent bar and History", "Shared by all agents: the strip under a terminal, the usage rings, restart and the History list." },
         .{ "A command finishes", "A shell command ends in a tab you are not looking at." },
         .{ "A terminal sends a notification", "Includes the terminal bell." },
         .{ "An agent needs you", "An agent asks for permission or finishes a turn." },
-        .{ "Claude flags", "Typed after the options above." },
-        .{ "Kiro options", "Less common Kiro launch options." },
-        .{ "Kiro checkpoint", "Asks Kiro to save its state before its context fills." },
-        .{ "Tab icons", "An emoji in place of the agent's logo on its tabs." },
         .{ "History options", "Search and naming details." },
         .{ "Restart", "Fonts already in use change only when MeowTerm starts again." },
         .{ "Artifacts", "The library of Kiro, Claude and web artifacts." },
         .{ "Memory guard", "Holds MeowTerm's own background work back while the Mac is short of memory." },
-        .{ "Agents", "How many chats MeowTerm starts at once." },
+        .{ "Log", "What MeowTerm records about itself. No secrets, tokens or message text are written." },
         .{ "Updates", "Checked on GitHub. An update installs only when its checksum and signature are right." },
     };
     for (pairs) |pr| if (eql(u8, pr[0], card)) return pr[1];
@@ -223,8 +226,8 @@ pub const items = [_]Item{
     .{ .page = .general, .card = "Start", .title = "Reopen tabs at launch", .note = "Brings back your tabs, groups and splits.", .key = "restore-session", .kind = .toggle, .default = "true" },
     .{ .page = .general, .card = "Terminal panel", .title = "Show in new windows", .key = "panel-visible", .kind = .toggle, .default = "false" },
     .{ .page = .general, .card = "Terminal panel", .title = "Default height", .note = "0 is automatic: 240 points or 40 percent. At least 120 otherwise.", .key = "panel-height", .kind = .{ .slider = .{ .min = 0, .max = 800, .step = 20, .unit = " pt", .zero_below = 120 } }, .default = "0" },
-    .{ .page = .general, .card = "Artifacts", .title = "Open artifacts in", .note = "Where a double-click in the Artifacts library, or a pick in the quick switcher, shows an artifact.", .key = "artifact-open", .kind = .{ .popup = .{ .values = &.{ "new-tab", "new-window", "current-tab" }, .labels = &.{ "New tab", "New window", "Current tab" }, .seg = true } }, .default = "new-tab" },
-    .{ .page = .general, .card = "Closing", .title = "Confirm before quitting", .note = "Cmd+Q asks first and says what would end. Also set by Don't ask again in that question.", .key = "quit-confirm", .kind = .toggle, .default = "true" },
+    .{ .page = .general, .card = "Artifacts", .title = "Open artifacts in", .note = "Where a double-click in the library or a quick-switcher pick shows it.", .key = "artifact-open", .kind = .{ .popup = .{ .values = &.{ "new-tab", "new-window", "current-tab" }, .labels = &.{ "New tab", "New window", "Current tab" }, .seg = true } }, .default = "new-tab" },
+    .{ .page = .general, .card = "Closing", .title = "Confirm before quitting", .note = "Cmd+Q asks first and says what would end.", .key = "quit-confirm", .kind = .toggle, .default = "true" },
     .{ .page = .general, .card = "Closing", .title = "Confirm before closing", .note = "Ghostty asks only when a command is running.", .key = "close-confirm", .kind = .{ .popup = .{ .values = &.{ "ghostty", "always", "never" }, .labels = &.{ "When busy", "Always", "Never" }, .seg = true } }, .default = "ghostty" },
     // Tabs and sidebar
     .{ .page = .tabs, .card = "Sidebar", .title = "Vertical tabs", .note = "On: tabs in the sidebar. Off: a row of tabs across the top.", .key = "vertical-tabs", .kind = .toggle, .default = "true" },
@@ -232,14 +235,14 @@ pub const items = [_]Item{
     .{ .page = .tabs, .card = "Sidebar", .title = "Width", .key = "sidebar-width", .kind = .{ .slider = .{ .min = 160, .max = 360, .step = 10, .unit = " pt" } }, .default = "220", .needs = "sidebar-visible" },
     .{ .page = .tabs, .card = "Sidebar", .title = "Icons only", .note = "Collapse the sidebar to a narrow bar.", .key = "sidebar-collapsed", .kind = .toggle, .default = "false", .needs = "sidebar-visible" },
     .{ .page = .tabs, .card = "Sidebar", .title = "Colours", .note = "From the terminal theme, or the system look.", .key = "sidebar-theme", .kind = .{ .popup = .{ .values = &.{ "terminal", "system" }, .labels = &.{ "Terminal theme", "System" }, .seg = true } }, .default = "terminal" },
-    .{ .page = .tabs, .card = "Rows", .title = "Git branch on terminal tabs", .note = "Shows the branch and a dot for uncommitted changes at the right of a terminal tab. Read in the background, at most every 5 seconds.", .key = "tab-git", .kind = .toggle, .default = "true" },
-    .{ .page = .tabs, .card = "Rows", .title = "Pull request number", .note = "Also shows the branch's pull request, read with gh once a minute. Needs gh signed in and a network.", .key = "tab-git-pr", .kind = .toggle, .default = "false", .needs = "tab-git" },
-    .{ .page = .tabs, .card = "Split panes", .title = "Pane captions", .note = "A line above each pane with its folder, agent or running command. The active pane is underlined.", .key = "pane-captions", .kind = .{ .popup = .{ .values = &.{ "off", "splits", "always" }, .labels = &.{ "Off", "Splits only", "Always" }, .seg = true } }, .default = "splits" },
+    .{ .page = .tabs, .card = "Rows", .title = "Git branch on terminal tabs", .note = "Branch and a dot for uncommitted changes. Read every 5 seconds at most.", .key = "tab-git", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Rows", .title = "Pull request number", .note = "Read with gh once a minute. Needs gh signed in.", .key = "tab-git-pr", .kind = .toggle, .default = "false", .needs = "tab-git" },
+    .{ .page = .tabs, .card = "Split panes", .title = "Pane captions", .note = "A line above each pane: folder, agent or command.", .key = "pane-captions", .kind = .{ .popup = .{ .values = &.{ "off", "splits", "always" }, .labels = &.{ "Off", "Splits only", "Always" }, .seg = true } }, .default = "splits" },
     .{ .page = .tabs, .card = "New tabs", .title = "Position", .key = "new-tab-position", .kind = .{ .popup = .{ .values = &.{ "end", "after-current" }, .labels = &.{ "At the end", "After current" }, .seg = true } }, .default = "after-current" },
     .{ .page = .tabs, .card = "New tabs", .title = "Starts in", .key = "new-tab-cwd", .kind = .{ .popup = .{ .values = &.{ "inherit", "home" }, .labels = &.{ "Same folder", "Home" }, .seg = true } }, .default = "inherit" },
     .{ .page = .tabs, .card = "New tabs", .title = "Tab name", .note = "What a tab shows until you rename it.", .key = "tab-title", .kind = .{ .popup = .{ .values = &.{ "terminal", "cwd", "command" }, .labels = &.{ "Terminal title", "Folder", "Command" }, .seg = true } }, .default = "terminal" },
     .{ .page = .tabs, .card = "New tabs", .title = "Number tabs 1 to 9", .note = "Shows the number instead of the terminal symbol.", .key = "tab-numbering", .kind = .toggle, .default = "false" },
-    .{ .page = .text, .card = "Restart", .title = "Redraw everything", .note = "Chats and files already open keep their old font until MeowTerm restarts. Tabs come back.", .key = "relaunch", .kind = .{ .action = "Relaunch MeowTerm" }, .default = "" },
+    .{ .page = .text, .card = "Restart", .title = "Redraw everything", .note = "Open chats and files keep their old font until a restart.", .key = "relaunch", .kind = .{ .action = "Relaunch MeowTerm" }, .default = "" },
     // Notifications
     .{ .page = .notifications, .card = "A command finishes", .title = "Sound", .note = "Only while MeowTerm is not the front app.", .key = "notify-finished-sound", .kind = .{ .popup = .{ .values = &sounds, .labels = &sound_labels } }, .default = "none" },
     .{ .page = .notifications, .card = "A command finishes", .title = "Bounce the Dock icon", .key = "notify-finished-bounce", .kind = .toggle, .default = "false" },
@@ -247,46 +250,68 @@ pub const items = [_]Item{
     .{ .page = .notifications, .card = "A terminal sends a notification", .title = "Bounce the Dock icon", .key = "notify-alert-bounce", .kind = .toggle, .default = "false" },
     .{ .page = .notifications, .card = "An agent needs you", .title = "Sound", .note = "Unset: the same as a terminal notification.", .key = "notify-approval-sound", .kind = .{ .popup = .{ .values = &sounds, .labels = &sound_labels } }, .default = "none" },
     .{ .page = .notifications, .card = "An agent needs you", .title = "Bounce the Dock icon", .key = "notify-approval-bounce", .kind = .toggle, .default = "false" },
-    .{ .page = .notifications, .card = "Notifications centre", .title = "Keep history", .note = "The bell in the title row lists the last 50 events: a finished agent, an agent that needs you, a terminal notification. Kept in memory only.", .key = "notify-history", .kind = .toggle, .default = "true" },
+    .{ .page = .notifications, .card = "Notifications centre", .title = "Keep history", .note = "The bell in the title row lists the last 50 events. Kept in memory only.", .key = "notify-history", .kind = .toggle, .default = "true" },
     // Updates
     // Resources: the live figures are drawn by ui/settings.zig above these cards.
-    .{ .page = .resources, .card = "Memory guard", .title = "Memory guard", .note = "At warning or critical memory pressure, or with less available RAM than the floor, MeowTerm pauses its own background indexing, thumbnails and web fetches and asks before starting a new agent. It never stops, suspends or limits a process that is already running.", .key = "memory-guard", .kind = .toggle, .default = "true" },
-    .{ .page = .resources, .card = "Memory guard", .title = "Available RAM floor", .note = "The guard acts when available RAM falls under this. Off: only macOS's pressure state counts.", .key = "memory-floor-mb", .kind = .{ .popup = .{ .values = &.{ "0", "512", "1024", "2048", "4096" }, .labels = &.{ "Off", "512 MB", "1 GB", "2 GB", "4 GB" } } }, .default = "1024", .needs = "memory-guard" },
-    .{ .page = .resources, .card = "Agents", .title = "Max concurrent agents", .note = "MeowTerm refuses to start another Claude or Kiro chat from its own buttons, History, palette and presets once this many run. Chats you start by typing the command yourself are not stopped.", .key = "max-agents", .kind = .{ .popup = .{ .values = &.{ "1", "2", "3", "4", "5", "6", "7", "8", "unlimited" }, .labels = &.{ "1", "2", "3", "4", "5", "6", "7", "8", "Unlimited" } } }, .default = "4" },
-    .{ .page = .updates, .card = "Updates", .title = "Mode", .note = "Automatic downloads and prepares an update in the background, then asks to restart. Manual tells you and waits for you.", .key = "update-mode", .kind = .{ .popup = .{ .values = &.{ "automatic", "manual", "off" }, .labels = &.{ "Automatic", "Manual", "Off" }, .seg = true } }, .default = "automatic" },
+    .{ .page = .resources, .card = "Memory guard", .title = "Memory guard", .note = "Under memory pressure MeowTerm pauses its own background work. Terminals and agents are never blocked.", .key = "memory-guard", .kind = .toggle, .default = "true" },
+    .{ .page = .resources, .card = "Memory guard", .title = "Available RAM floor", .note = "The guard acts below this much free RAM. Off: only macOS's pressure counts.", .key = "memory-floor-mb", .kind = .{ .popup = .{ .values = &.{ "0", "512", "1024", "2048", "4096" }, .labels = &.{ "Off", "512 MB", "1 GB", "2 GB", "4 GB" } } }, .default = "1024", .needs = "memory-guard" },
+    .{ .page = .updates, .card = "Updates", .title = "Mode", .note = "Automatic prepares an update, then asks to restart. Manual only tells you.", .key = "update-mode", .kind = .{ .popup = .{ .values = &.{ "automatic", "manual", "off" }, .labels = &.{ "Automatic", "Manual", "Off" }, .seg = true } }, .default = "automatic" },
     .{ .page = .updates, .card = "Updates", .title = "Check every", .key = "update-interval", .kind = .{ .popup = .{ .values = &.{ "1", "6", "12", "24" }, .labels = &.{ "Hour", "6 hours", "12 hours", "Day" } } }, .default = "6" },
     .{ .page = .updates, .card = "Updates", .title = "Include pre-releases", .note = "Beta and release-candidate builds. Off offers only finished releases.", .key = "update-prereleases", .kind = .toggle, .default = "false" },
     .{ .page = .updates, .card = "Updates", .title = "Check now", .note = "Asks GitHub for the newest release.", .key = "update-check", .kind = .{ .action = "Check Now" }, .default = "" },
-    // Agents
-    .{ .page = .agents, .card = "Launch", .title = "Start agents with", .note = "Two buttons under the terminal, or one menu.", .key = "agent-launch", .kind = .{ .popup = .{ .values = &.{ "buttons", "menu" }, .labels = &.{ "Buttons", "Menu" }, .seg = true } }, .default = "buttons" },
-    .{ .page = .agents, .card = "Launch", .title = "Claude", .key = "agent-enabled-claude", .kind = .toggle, .default = "true" },
-    .{ .page = .agents, .card = "Launch", .title = "Kiro", .key = "agent-enabled-kiro", .kind = .toggle, .default = "true" },
-    .{ .page = .agents, .card = "New Claude chats", .title = "Permission mode", .note = "Passed as --permission-mode. Last used keeps the mode you picked before.", .key = "agent-claude-mode", .kind = .{ .popup = .{ .values = &.{ "last", "manual", "acceptEdits", "plan", "auto" }, .labels = &.{ "Last used", "Manual", "Edit automatically", "Plan", "Auto" } } }, .default = "auto" },
-    .{ .page = .agents, .card = "New Claude chats", .title = "Model", .note = "An alias (opus, sonnet) or a full name. Empty leaves the CLI default.", .key = "agent-claude-model", .kind = .text, .default = "opus" },
-    .{ .page = .agents, .card = "New Claude chats", .title = "Effort", .note = "Passed as --effort.", .key = "agent-claude-effort", .kind = .{ .popup = .{ .values = &.{ "", "low", "medium", "high", "xhigh", "max" }, .labels = &.{ "CLI default", "Low", "Medium", "High", "Extra high", "Max" } } }, .default = "high" },
-    .{ .page = .agents, .card = "New Kiro chats", .title = "Mode", .key = "agent-kiro-mode", .kind = .{ .popup = .{ .values = &.{ "default", "spec" }, .labels = &.{ "Default", "Spec" }, .seg = true } }, .default = "default" },
-    .{ .page = .agents, .card = "New Kiro chats", .title = "Model", .note = "For example claude-opus-5.5. Empty leaves the CLI default.", .key = "agent-kiro-model", .kind = .text, .default = "" },
-    .{ .page = .agents, .card = "New Kiro chats", .title = "Effort", .note = "Passed as --effort.", .key = "agent-kiro-effort", .kind = .{ .popup = .{ .values = &.{ "", "low", "medium", "high", "xhigh", "max" }, .labels = &.{ "CLI default", "Low", "Medium", "High", "Extra high", "Max" } } }, .default = "" },
-    .{ .page = .agents, .card = "Agent bar", .title = "Show the bar", .note = "Mode, model, effort and the rest, under an agent's terminal.", .key = "agent-bar", .kind = .toggle, .default = "true" },
-    .{ .page = .agents, .card = "Agent bar", .title = "Usage meters", .note = "Claude's 5-hour and weekly plan use.", .key = "agent-bar-meters", .kind = .toggle, .default = "true", .needs = "agent-bar" },
-    .{ .page = .agents, .card = "Agent bar", .title = "Detail in the sidebar", .note = "Provider, model, state and sub-agents under a tab's name.", .key = "agent-sidebar-detail", .kind = .toggle, .default = "true" },
-    .{ .page = .agents, .card = "Agent bar", .title = "Compact agent rows", .note = "One line per agent tab: name, mark and state.", .key = "agent-row-compact", .kind = .toggle, .default = "false", .needs = "agent-sidebar-detail" },
-    .{ .page = .agents, .card = "Agent bar", .title = "Dim idle agents", .note = "Fades an agent's row after it has been idle this long. Nothing is closed.", .key = "agent-idle-dim", .kind = .{ .popup = .{ .values = &.{ "off", "1h", "2h", "4h", "8h" }, .labels = &.{ "Off", "After 1 hour", "After 2 hours", "After 4 hours", "After 8 hours" } } }, .default = "off" },
-    .{ .page = .agents, .card = "Agent bar", .title = "Stay awake", .note = "Keeps the Mac from sleeping. Pauses under 20 percent battery.", .key = "agent-stay-awake", .kind = .{ .popup = .{ .values = &.{ "off", "agents", "always", "1h", "4h" }, .labels = &.{ "Off", "While agents work", "Always", "For 1 hour", "For 4 hours" } } }, .default = "off" },
-    .{ .page = .agents, .card = "After a restart", .title = "Agent tabs", .note = "Resume runs each tab's Claude or Kiro session again. It starts a billed CLI.", .key = "agent-restore", .kind = .{ .popup = .{ .values = &.{ "resume", "ask", "off" }, .labels = &.{ "Resume at once", "Type the resume command, wait for Return", "Do nothing" } } }, .default = "resume" },
-    .{ .page = .agents, .card = "History", .title = "Show", .key = "history-scope", .kind = .{ .popup = .{ .values = &.{ "folder", "all" }, .labels = &.{ "This folder", "All folders" }, .seg = true } }, .default = "folder" },
-    .{ .page = .agents, .card = "History", .title = "Search inside chats", .note = "Finds words said in a chat, not only its title. Reads the newest 300 chats of the list, from 3 characters on.", .key = "history-search-content", .kind = .toggle, .default = "true" },
-    .{ .page = .agents, .card = "History", .title = "Sort by", .key = "history-sort", .kind = .{ .popup = .{ .values = &.{ "updated", "created", "title", "starred" }, .labels = &.{ "Last updated", "Created", "Title", "Starred first" } } }, .default = "updated" },
+    .{ .page = .general, .advanced = true, .card = "Log", .title = "Verbose logging", .note = "Adds debug lines to the log. Info, warnings and errors are always written.", .key = "verbose-logging", .kind = .toggle, .default = "false" },
+    .{ .page = .general, .advanced = true, .card = "Log", .title = "Log folder", .note = "~/Library/Logs/MeowTerm/meowterm.log. It rotates at 2 MB and keeps three files.", .key = "open-log-folder", .kind = .{ .action = "Open log folder" }, .default = "" },
+    // Agents: one card per agent (toggle first, then its own defaults), then what is shared.
+    .{ .page = .agents, .card = "Claude", .title = "Use Claude", .note = "Off hides Claude's launch button, its History filter and its usage ring.", .key = "agent-enabled-claude", .kind = .toggle, .default = "true" },
+    .{ .page = .agents, .card = "Claude", .title = "Status", .key = "info-claude", .kind = .info, .default = "" },
+    .{ .page = .agents, .card = "Claude", .title = "Account", .note = "Sign in runs claude auth login in a new tab.", .key = "account-claude", .kind = .{ .action = "Manage\u{2026}" }, .default = "", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Permission mode", .note = "Passed as --permission-mode. Last used keeps the mode you picked before.", .key = "agent-claude-mode", .kind = .{ .popup = .{ .values = &.{ "last", "manual", "acceptEdits", "plan", "auto" }, .labels = &.{ "Last used", "Manual", "Edit automatically", "Plan", "Auto" } } }, .default = "auto", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Model", .note = "An alias (opus, sonnet) or a full name. Empty leaves the CLI default.", .key = "agent-claude-model", .kind = .text, .default = "opus", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Effort", .note = "Passed as --effort.", .key = "agent-claude-effort", .kind = .{ .popup = .{ .values = &.{ "", "low", "medium", "high", "xhigh", "max" }, .labels = &.{ "CLI default", "Low", "Medium", "High", "Extra high", "Max" } } }, .default = "high", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Extra flags", .note = "For example --chrome. No ; & | < > ` $ \\ ( ).", .key = "agent-claude-args", .kind = .text, .default = "", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Tab icon", .note = "An emoji in place of Claude's logo on its tabs. Empty: the logo.", .key = "agent-icon-claude", .kind = .text, .default = "", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "claude.ai artifacts", .note = "Opens a sign-in window (macOS web view). The Artifacts tab lists your claude.ai artifacts after Sync.", .key = "claudeweb-claude", .kind = .{ .action = "Sign in\u{2026}" }, .default = "", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Check claude.ai every 5 minutes", .note = "Looks for new or changed claude.ai artifacts in the background while signed in. Sync always reads everything again.", .key = "claudeweb-check", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Also scan local Claude files", .note = "Off: Claude artifacts come from claude.ai only.", .key = "artifacts-claude-local", .kind = .toggle, .default = "false", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Usage ring", .note = "Session and weekly limits, asked of Claude every 3 minutes.", .key = "agent-usage-claude", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Codex", .title = "Use Codex", .note = "Off by default. On adds Codex's launch button, History filter and ring.", .key = "agent-enabled-codex", .kind = .toggle, .default = "false" },
+    .{ .page = .agents, .card = "Codex", .title = "Status", .key = "info-codex", .kind = .info, .default = "" },
+    .{ .page = .agents, .card = "Codex", .title = "Account", .note = "Sign in runs codex login in a new tab.", .key = "account-codex", .kind = .{ .action = "Manage\u{2026}" }, .default = "", .needs = "agent-enabled-codex" },
+    .{ .page = .agents, .card = "Codex", .title = "Approval policy", .note = "Passed as --ask-for-approval. Empty leaves the CLI default.", .key = "agent-codex-approval", .kind = .{ .popup = .{ .values = &.{ "", "untrusted", "on-request", "never" }, .labels = &.{ "CLI default", "Ask for most", "Ask when needed", "Never ask" } } }, .default = "", .needs = "agent-enabled-codex" },
+    .{ .page = .agents, .card = "Codex", .title = "Sandbox", .note = "Passed as --sandbox. Empty leaves the CLI default.", .key = "agent-codex-sandbox", .kind = .{ .popup = .{ .values = &.{ "", "read-only", "workspace-write", "danger-full-access" }, .labels = &.{ "CLI default", "Read only", "Workspace write", "Full access" } } }, .default = "", .needs = "agent-enabled-codex" },
+    .{ .page = .agents, .card = "Codex", .title = "Model", .note = "For example gpt-5-codex. Empty leaves the CLI default.", .key = "agent-codex-model", .kind = .text, .default = "", .needs = "agent-enabled-codex" },
+    .{ .page = .agents, .card = "Codex", .title = "Reasoning effort", .note = "Passed as -c model_reasoning_effort.", .key = "agent-codex-effort", .kind = .{ .popup = .{ .values = &.{ "", "minimal", "low", "medium", "high", "xhigh" }, .labels = &.{ "CLI default", "Minimal", "Low", "Medium", "High", "Extra high" } } }, .default = "", .needs = "agent-enabled-codex" },
+    .{ .page = .agents, .card = "Codex", .title = "Keep terminal scrollback", .note = "Passed as --no-alt-screen: Codex draws in the normal screen, so you can scroll back.", .key = "agent-codex-no-alt-screen", .kind = .toggle, .default = "false", .needs = "agent-enabled-codex" },
+    .{ .page = .agents, .card = "Codex", .title = "Extra flags", .note = "For example --search. No ; & | < > ` $ \\ ( ).", .key = "agent-codex-args", .kind = .text, .default = "", .needs = "agent-enabled-codex" },
+    .{ .page = .agents, .card = "Codex", .title = "Tab icon", .note = "An emoji in place of Codex's logo on its tabs. Empty: the logo.", .key = "agent-icon-codex", .kind = .text, .default = "", .needs = "agent-enabled-codex" },
+    .{ .page = .agents, .card = "Codex", .title = "Usage ring", .note = "5-hour and weekly limits, asked of Codex every 5 minutes.", .key = "agent-usage-codex", .kind = .toggle, .default = "true", .needs = "agent-enabled-codex" },
+    .{ .page = .agents, .card = "Kiro", .title = "Use Kiro", .note = "Off hides Kiro's launch button, its History filter and its usage ring.", .key = "agent-enabled-kiro", .kind = .toggle, .default = "true" },
+    .{ .page = .agents, .card = "Kiro", .title = "Status", .key = "info-kiro", .kind = .info, .default = "" },
+    .{ .page = .agents, .card = "Kiro", .title = "Account", .note = "Sign in runs kiro-cli login in a new tab.", .key = "account-kiro", .kind = .{ .action = "Manage\u{2026}" }, .default = "", .needs = "agent-enabled-kiro" },
+    .{ .page = .agents, .card = "Kiro", .title = "Mode", .key = "agent-kiro-mode", .kind = .{ .popup = .{ .values = &.{ "default", "spec" }, .labels = &.{ "Default", "Spec" }, .seg = true } }, .default = "default", .needs = "agent-enabled-kiro" },
+    .{ .page = .agents, .card = "Kiro", .title = "Model", .note = "For example claude-opus-5.5. Empty leaves the CLI default.", .key = "agent-kiro-model", .kind = .text, .default = "", .needs = "agent-enabled-kiro" },
+    .{ .page = .agents, .card = "Kiro", .title = "Effort", .note = "Passed as --effort.", .key = "agent-kiro-effort", .kind = .{ .popup = .{ .values = &.{ "", "low", "medium", "high", "xhigh", "max" }, .labels = &.{ "CLI default", "Low", "Medium", "High", "Extra high", "Max" } } }, .default = "", .needs = "agent-enabled-kiro" },
+    .{ .page = .agents, .card = "Kiro", .title = "Agent profile", .note = "Passed as --agent. Empty leaves the CLI default.", .key = "agent-kiro-agent", .kind = .text, .default = "", .needs = "agent-enabled-kiro" },
+    .{ .page = .agents, .card = "Kiro", .title = "Trust all tools", .note = "Passed as --trust-all-tools: no confirmation before a tool runs.", .key = "agent-kiro-trust-all", .kind = .toggle, .default = "false", .needs = "agent-enabled-kiro" },
+    .{ .page = .agents, .card = "Kiro", .title = "Trust the workspace", .note = "Passed as --trust-workspace: skips the trust prompt for this launch.", .key = "agent-kiro-trust-workspace", .kind = .toggle, .default = "false", .needs = "agent-enabled-kiro" },
+    .{ .page = .agents, .card = "Kiro", .title = "Extra flags", .note = "For example --tui. No ; & | < > ` $ \\ ( ).", .key = "agent-kiro-args", .kind = .text, .default = "", .needs = "agent-enabled-kiro" },
+    .{ .page = .agents, .card = "Kiro", .title = "Checkpoint at 85 percent", .note = "When Kiro's context passes 85 percent and it is idle, type the prompt file once.", .key = "agent-kiro-checkpoint", .kind = .toggle, .default = "false", .needs = "agent-enabled-kiro" },
+    .{ .page = .agents, .card = "Kiro", .title = "Checkpoint prompt file", .note = "A text file with the prompt.", .key = "agent-kiro-checkpoint-prompt", .kind = .text, .default = "", .needs = "agent-kiro-checkpoint" },
+    .{ .page = .agents, .card = "Kiro", .title = "Tab icon", .note = "An emoji in place of Kiro's logo on its tabs. Empty: the logo.", .key = "agent-icon-kiro", .kind = .text, .default = "", .needs = "agent-enabled-kiro" },
+    .{ .page = .agents, .card = "Kiro", .title = "Read usage automatically", .note = "Reads kiro-cli /usage every 15 minutes. It can spend credits. Off: only when you hover the ring.", .key = "agent-usage-kiro", .kind = .toggle, .default = "false", .needs = "agent-enabled-kiro" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Start agents with", .note = "Buttons or one menu under a terminal that runs no agent.", .key = "agent-launch", .kind = .{ .popup = .{ .values = &.{ "buttons", "menu" }, .labels = &.{ "Buttons", "Menu" }, .seg = true } }, .default = "buttons" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Show the bar", .note = "Mode, model, effort and the rest, under an agent's terminal.", .key = "agent-bar", .kind = .toggle, .default = "true" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Usage rings", .note = "A dark pill at the bar's right end with one ring per agent.", .key = "agent-bar-meters", .kind = .toggle, .default = "true", .needs = "agent-bar" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Detail in the sidebar", .note = "Agent, model, state and sub-agents under a tab's name.", .key = "agent-sidebar-detail", .kind = .toggle, .default = "true" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Compact agent rows", .note = "One line per agent tab: name, mark and state.", .key = "agent-row-compact", .kind = .toggle, .default = "false", .needs = "agent-sidebar-detail" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Dim idle agents", .note = "Fades an agent's row after it has been idle this long. Nothing is closed.", .key = "agent-idle-dim", .kind = .{ .popup = .{ .values = &.{ "off", "1h", "2h", "4h", "8h" }, .labels = &.{ "Off", "After 1 hour", "After 2 hours", "After 4 hours", "After 8 hours" } } }, .default = "off" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Stay awake", .note = "Keeps the Mac from sleeping. Pauses under 20 percent battery.", .key = "agent-stay-awake", .kind = .{ .popup = .{ .values = &.{ "off", "agents", "always", "1h", "4h" }, .labels = &.{ "Off", "While agents work", "Always", "For 1 hour", "For 4 hours" } } }, .default = "off" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "After a restart", .note = "Resume starts a billed CLI for each agent tab.", .key = "agent-restore", .kind = .{ .popup = .{ .values = &.{ "resume", "ask", "off" }, .labels = &.{ "Resume at once", "Type the resume command, wait for Return", "Do nothing" } } }, .default = "resume" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "History shows", .key = "history-scope", .kind = .{ .popup = .{ .values = &.{ "folder", "all" }, .labels = &.{ "This folder", "All folders" }, .seg = true } }, .default = "folder" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Search inside chats", .note = "Finds words said in a chat. Reads the newest 300 chats.", .key = "history-search-content", .kind = .toggle, .default = "true" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "History sort", .key = "history-sort", .kind = .{ .popup = .{ .values = &.{ "updated", "created", "title", "starred" }, .labels = &.{ "Last updated", "Created", "Title", "Starred first" } } }, .default = "updated" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Sounds and alerts", .note = "Sounds and Dock bounce for a finished or waiting agent.", .key = "open-notifications", .kind = .{ .action = "Open Notifications" }, .default = "" },
     // Agents, Advanced
-    .{ .page = .agents, .advanced = true, .card = "Claude flags", .title = "Extra flags", .note = "For example --chrome. No ; & | < > ` $ \\ ( ).", .key = "agent-claude-args", .kind = .text, .default = "" },
-    .{ .page = .agents, .advanced = true, .card = "Kiro options", .title = "Agent profile", .note = "Passed as --agent. Empty leaves the CLI default.", .key = "agent-kiro-agent", .kind = .text, .default = "" },
-    .{ .page = .agents, .advanced = true, .card = "Kiro options", .title = "Trust all tools", .note = "Passed as --trust-all-tools: no confirmation before a tool runs.", .key = "agent-kiro-trust-all", .kind = .toggle, .default = "false" },
-    .{ .page = .agents, .advanced = true, .card = "Kiro options", .title = "Trust the workspace", .note = "Passed as --trust-workspace: skips the trust prompt for this launch.", .key = "agent-kiro-trust-workspace", .kind = .toggle, .default = "false" },
-    .{ .page = .agents, .advanced = true, .card = "Kiro options", .title = "Extra flags", .note = "For example --tui.", .key = "agent-kiro-args", .kind = .text, .default = "" },
-    .{ .page = .agents, .advanced = true, .card = "Kiro checkpoint", .title = "Checkpoint at 85 percent", .note = "When Kiro's context passes 85 percent and it is idle, type the prompt file once.", .key = "agent-kiro-checkpoint", .kind = .toggle, .default = "false" },
-    .{ .page = .agents, .advanced = true, .card = "Kiro checkpoint", .title = "Prompt file", .note = "A text file with the prompt.", .key = "agent-kiro-checkpoint-prompt", .kind = .text, .default = "", .needs = "agent-kiro-checkpoint" },
-    .{ .page = .agents, .advanced = true, .card = "Tab icons", .title = "Claude", .note = "Empty: the logo.", .key = "agent-icon-claude", .kind = .text, .default = "" },
-    .{ .page = .agents, .advanced = true, .card = "Tab icons", .title = "Kiro", .note = "Empty: the logo.", .key = "agent-icon-kiro", .kind = .text, .default = "" },
     .{ .page = .agents, .advanced = true, .card = "History options", .title = "Search folder and id too", .key = "history-search-extra", .kind = .toggle, .default = "true" },
     .{ .page = .agents, .advanced = true, .card = "History options", .title = "Rename inside Claude too", .note = "Types /rename into an open, idle Claude prompt. Off: names stay in MeowTerm only.", .key = "history-rename-in-cli", .kind = .toggle, .default = "false" },
 };
@@ -338,10 +363,10 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "quit-confirm")) return boolStr(cfg.quit_confirm);
     if (eql(u8, key, "memory-guard")) return boolStr(cfg.memory_guard);
     if (eql(u8, key, "memory-floor-mb")) return std.fmt.bufPrint(buf, "{d}", .{cfg.memory_floor_mb}) catch "1024";
-    if (eql(u8, key, "max-agents")) return if (cfg.max_agents == 0) "unlimited" else std.fmt.bufPrint(buf, "{d}", .{cfg.max_agents}) catch "4";
     if (eql(u8, key, "update-mode")) return cfg.update_mode;
     if (eql(u8, key, "update-interval")) return std.fmt.bufPrint(buf, "{d}", .{cfg.update_interval_h}) catch "6";
     if (eql(u8, key, "update-prereleases")) return boolStr(cfg.update_prereleases);
+    if (eql(u8, key, "verbose-logging")) return boolStr(cfg.verbose_logging);
     if (eql(u8, key, "notify-history")) return boolStr(cfg.notify_history);
     if (eql(u8, key, "notify-finished-sound")) return soundStr(cfg.notify_finished_sound);
     if (eql(u8, key, "notify-finished-bounce")) return boolStr(cfg.notify_finished_bounce);
@@ -354,6 +379,19 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "agent-launch")) return @tagName(cfg.agent_launch);
     if (eql(u8, key, "agent-enabled-claude")) return boolStr(cfg.agent_enabled_claude);
     if (eql(u8, key, "agent-enabled-kiro")) return boolStr(cfg.agent_enabled_kiro);
+    if (eql(u8, key, "agent-enabled-codex")) return boolStr(cfg.agent_enabled_codex);
+    if (eql(u8, key, "agent-usage-claude")) return boolStr(cfg.agent_usage_claude);
+    if (eql(u8, key, "agent-usage-codex")) return boolStr(cfg.agent_usage_codex);
+    if (eql(u8, key, "agent-usage-kiro")) return boolStr(cfg.agent_usage_kiro);
+    if (eql(u8, key, "artifacts-claude-local")) return boolStr(cfg.artifacts_claude_local);
+    if (eql(u8, key, "claudeweb-check")) return boolStr(cfg.claudeweb_check);
+    if (eql(u8, key, "agent-codex-model")) return cfg.agent_codex_model;
+    if (eql(u8, key, "agent-codex-effort")) return cfg.agent_codex_effort;
+    if (eql(u8, key, "agent-codex-approval")) return cfg.agent_codex_approval;
+    if (eql(u8, key, "agent-codex-sandbox")) return cfg.agent_codex_sandbox;
+    if (eql(u8, key, "agent-codex-no-alt-screen")) return boolStr(cfg.agent_codex_no_alt_screen);
+    if (eql(u8, key, "agent-codex-args")) return cfg.agent_codex_args;
+    if (eql(u8, key, "agent-icon-codex")) return cfg.agent_icon_codex;
     if (eql(u8, key, "agent-claude-mode")) return cfg.agent_claude_mode;
     if (eql(u8, key, "agent-claude-model")) return cfg.agent_claude_model;
     if (eql(u8, key, "agent-claude-effort")) return cfg.agent_claude_effort;
@@ -394,7 +432,7 @@ pub fn sliderValue(k: anytype, pos: f64, buf: []u8) []const u8 {
 /// Whether a row gets the "changed" dot and a Reset button. An action row has no value, and the approval
 /// keys read as the alert keys when unset, so they have no clear default of their own.
 pub fn hasDefault(it: Item) bool {
-    if (it.kind == .action) return false;
+    if (it.kind == .action or it.kind == .info) return false;
     return !std.mem.startsWith(u8, it.key, "notify-approval-");
 }
 
@@ -424,7 +462,7 @@ test "changed marker compares with the default, not for actions or approval keys
 }
 
 test "settings search matches title, note, card and key, ignoring case" {
-    const t = Item{ .page = .agents, .card = "Agent bar", .title = "Usage meters", .note = "Claude's 5-hour use.", .key = "agent-bar-meters", .kind = .toggle, .default = "true" };
+    const t = Item{ .page = .agents, .card = "Agent bar and History", .title = "Usage rings", .note = "One ring per agent.", .key = "agent-bar-meters", .kind = .toggle, .default = "true" };
     try std.testing.expect(matches(t, "METERS"));
     try std.testing.expect(matches(t, "5-hour"));
     try std.testing.expect(matches(t, "agent bar"));
@@ -495,7 +533,7 @@ test "every value a control can write parses without a diagnostic and reads back
             .toggle => for (bool_values) |v| try roundTrip(gpa, it.key, v, &buf),
             .folder => try roundTrip(gpa, it.key, "~/Developer", &buf),
             .text => try roundTrip(gpa, it.key, "name-1", &buf),
-            .action => {},
+            .action, .info => {},
             .popup => |p| {
                 try std.testing.expectEqual(p.values.len, p.labels.len);
                 for (p.values) |v| try roundTrip(gpa, it.key, v, &buf);
@@ -542,7 +580,7 @@ test "slider snaps to the step, clamps, and the panel height is 0 or at least 12
 }
 
 test "advanced items come after the plain ones on a page, and every card has a note" {
-    var out: [32]Item = undefined;
+    var out: [96]Item = undefined;
     for (pages) |pg| {
         var seen_adv = false;
         for (itemsOf(pg, &out)) |it| {
@@ -641,4 +679,60 @@ test "two stacked lines in a 40 point row do not overlap" {
     try std.testing.expectEqual(@as(f64, 3), y[0]);
     try std.testing.expect(y[0] + 18 <= y[1]);
     try std.testing.expect(y[1] + 16 <= 40);
+}
+
+/// A collapsible section of the Agents page. The names are what the fold file holds.
+pub const Fold = enum {
+    claude,
+    codex,
+    kiro,
+    bar,
+    trusted,
+
+    pub fn title(self: Fold) []const u8 {
+        return switch (self) {
+            .claude => "Claude",
+            .codex => "Codex",
+            .kiro => "Kiro",
+            .bar => "Agent bar and History",
+            .trusted => "Trusted folders",
+        };
+    }
+};
+
+pub const fold_count = std.enums.values(Fold).len;
+
+/// The file text for the open sections: names, one per line.
+pub fn foldsText(buf: []u8, open: [fold_count]bool) []const u8 {
+    var n: usize = 0;
+    for (std.enums.values(Fold)) |f| if (open[@intFromEnum(f)]) {
+        const name = @tagName(f);
+        if (n + name.len + 1 > buf.len) break;
+        @memcpy(buf[n .. n + name.len], name);
+        buf[n + name.len] = '\n';
+        n += name.len + 1;
+    };
+    return buf[0..n];
+}
+
+/// The open sections named in `text`; unknown words are ignored. Everything else stays closed.
+pub fn parseFolds(text: []const u8) [fold_count]bool {
+    var out: [fold_count]bool = @splat(false);
+    var it = std.mem.tokenizeAny(u8, text, " \r\n,");
+    while (it.next()) |w| if (std.meta.stringToEnum(Fold, w)) |f| {
+        out[@intFromEnum(f)] = true;
+    };
+    return out;
+}
+
+test "fold state round trips and unknown words are ignored" {
+    var open: [fold_count]bool = @splat(false);
+    open[@intFromEnum(Fold.kiro)] = true;
+    open[@intFromEnum(Fold.trusted)] = true;
+    var b: [128]u8 = undefined;
+    const t = foldsText(&b, open);
+    try std.testing.expectEqualStrings("kiro\ntrusted\n", t);
+    try std.testing.expectEqual(open, parseFolds(t));
+    const none = parseFolds("whatever\n");
+    for (none) |v| try std.testing.expect(!v);
 }

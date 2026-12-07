@@ -3,12 +3,12 @@
 //! active tab's name before them, down to 72; past that the strip scrolls with `»N` after it. A tab group
 //! has a chip before its tabs. Everything is a function of the width alone, so a switch, a new tab or a
 //! scroll measures nothing. Pure Zig.
-//! shortcut: at most `max_tabs` tabs and `max_chips` group chips are laid out; any more are not placed.
+//! shortcut: at most `max_tabs` (4096) tabs and `max_chips` (512) group chips are laid out; far above real use. Size the arrays from the count if it is ever reached.
 const std = @import("std");
 const look = @import("look.zig");
 
-pub const max_tabs = 512;
-pub const max_chips = 64;
+pub const max_tabs = 4096;
+pub const max_chips = 512;
 
 const S = look.strip;
 
