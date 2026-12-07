@@ -4,7 +4,7 @@
 const std = @import("std");
 const fileindex = @import("fileindex.zig");
 
-pub const Kind = enum { tab, action, history };
+pub const Kind = enum { tab, action, history, artifact };
 
 pub const Item = struct {
     kind: Kind,
@@ -19,8 +19,8 @@ pub const Item = struct {
 
 pub const Hit = struct { item: usize, score: i32 };
 
-pub const group_cap = [_]usize{ 8, 8, 6 };
-const kinds = [_]Kind{ .tab, .action, .history };
+pub const group_cap = [_]usize{ 8, 8, 6, 6 };
+const kinds = [_]Kind{ .tab, .action, .history, .artifact };
 
 /// What a match on the secondary line is worth against one on the title.
 const detail_penalty: i32 = 800;
@@ -30,6 +30,7 @@ pub fn sectionName(k: Kind) []const u8 {
         .tab => "Tabs",
         .action => "Actions",
         .history => "History",
+        .artifact => "Artifacts",
     };
 }
 

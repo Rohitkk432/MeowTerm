@@ -485,7 +485,7 @@ pub fn drawTabMark(t: *const ws.Tab, ordinal: usize, cx: f64, cy: f64, active: b
         .file => {
             const p = t.panes.find(t.active_pane);
             const fpath = if (p) |x| (x.path orelse "") else "";
-            const sym = textfile.symbolFor(std.fs.path.basename(fpath), false);
+            const sym = if (@import("../model/artifacts.zig").isPseudo(fpath)) "tray.full" else textfile.symbolFor(std.fs.path.basename(fpath), false);
             draw.symbolAt(sym, cx, cy, z(S.mark_symbol), look.weight.regular, if (active) pal.text else tint, 1);
         },
         .terminal => draw.symbolAt("terminal", cx, cy, z(S.mark_symbol), look.weight.regular, if (active) pal.text else tint, 1),
@@ -849,6 +849,8 @@ fn dwellOutline(rows: []const ws.Row, row: usize, scroll: f64, width: f64, c: th
 /// The file a tab shows no longer exists. shortcut: one stat per drawn file row per frame, no watcher; upgrade
 /// with a cached flag when a file-heavy sidebar shows cost.
 pub fn fileGone(path: []const u8) bool {
+    // The Artifacts tabs have a made-up path (`meow://...`): there is no file to be gone.
+    if (@import("../model/artifacts.zig").isPseudo(path)) return false;
     var pb: [1024]u8 = undefined;
     const z0 = std.fmt.bufPrintSentinel(&pb, "{s}", .{path}, 0) catch return false;
     return !@import("../agent/fsutil.zig").exists(z0);
@@ -910,7 +912,7 @@ fn tipFor(w: *Win, p: u.Point) ?[]const u8 {
         },
         .body => return switch (w.rows.items[h.row]) {
             // the reference design `TabItem.help`: a file tab adds its path under the title, and says when it is gone.
-            .tab => |id| if (w.model.filePathOf(id)) |fp| std.fmt.bufPrint(&tip_buf, "{s}\n{s}{s}", .{
+            .tab => |id| if (w.model.filePathOf(id)) |fp| if (@import("../model/artifacts.zig").isPseudo(fp)) w.model.displayTitle(id) else std.fmt.bufPrint(&tip_buf, "{s}\n{s}{s}", .{
                 w.model.displayTitle(id),
                 if (!fileGone(fp)) "" else "Deleted on disk\n",
                 fp,

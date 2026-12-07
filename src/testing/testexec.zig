@@ -109,6 +109,15 @@ fn run(a: std.mem.Allocator, req: tc.Request, cmd: tc.Cmd, out: *proto.Out) anye
             try out.key("command");
             try out.str(cmd_line);
         },
+        .claudeweb => |w| {
+            @import("../ui/claudeweb.zig").testSync(w.url, w.timeout_ms);
+        },
+        .claudeweb_check => @import("../ui/claudeweb.zig").testCheck(),
+        .claudeweb_status => {
+            const cw = @import("../ui/claudeweb.zig");
+            try out.key("busy");
+            try out.raw(if (cw.busy) "true" else "false");
+        },
         .drop => |d| {
             const ns = pickWindow(req.win) orelse return error.NoWindow;
             const s = dropTarget(ns) orelse return error.NoElement;
@@ -508,7 +517,7 @@ fn titleButtons(a: std.mem.Allocator, w: *Win, h: f64, list: *std.ArrayList(Elem
         const r = topLeft(w.side.msgSend(u.Rect, "convertRect:toView:", .{ u.Rect{ .x = geometry.plusButtonX(sb.w), .y = look.z(look.sidebar.strip_top), .w = bs, .h = bs }, @as(?*anyopaque, null) }), h);
         try list.append(a, .{ .name = "title:new_tab", .role = "titlebutton", .cls = "MTSidebar", .ident = "", .x = r.x, .y = r.y, .w = r.w, .h = r.h });
     }
-    inline for (.{ geometry.TitleButton.new_tab, geometry.TitleButton.settings, geometry.TitleButton.history, geometry.TitleButton.awake }) |btn| {
+    inline for (.{ geometry.TitleButton.new_tab, geometry.TitleButton.settings, geometry.TitleButton.artifacts, geometry.TitleButton.history, geometry.TitleButton.awake }) |btn| {
         const r = topLeft(tv.msgSend(u.Rect, "convertRect:toView:", .{ u.Rect{ .x = geometry.titleButtonX(b.w, btn), .y = top, .w = size, .h = size }, @as(?*anyopaque, null) }), h);
         try list.append(a, .{ .name = "title:" ++ @tagName(btn), .role = "titlebutton", .cls = "MTTitleRow", .ident = "", .x = r.x, .y = r.y, .w = r.w, .h = r.h });
     }

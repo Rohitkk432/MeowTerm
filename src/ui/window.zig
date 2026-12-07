@@ -31,6 +31,8 @@ const bridge = @import("../ipc/app_host.zig");
 const fileview = @import("fileview.zig");
 const files_ui = @import("files.zig");
 const boardui = @import("boardui.zig");
+const artifactui = @import("artifactui.zig");
+const artifacts = @import("../model/artifacts.zig");
 const boardlayout = @import("../model/boardlayout.zig");
 const tabstrip = @import("tabstrip.zig");
 const recents = @import("../model/recents.zig");
@@ -90,6 +92,8 @@ pub const Win = struct {
     cap_used: usize = 0,
     /// R5: the file panes' views, by pane id, .
     files: std.AutoHashMapUnmanaged(ws.Id, *fileview.FileView) = .empty,
+    /// The Artifacts tab's views, by pane id (a file pane whose path is `meow://artifacts`).
+    arts: std.AutoHashMapUnmanaged(ws.Id, *artifactui.View) = .empty,
     /// Files shown in this window, newest first (Go to File lists them while nothing is typed).
     recent_files: std.ArrayList([]u8) = .empty,
     /// R6: the overlay with the sections' and tiles' headers of the active board.
@@ -226,6 +230,10 @@ fn makeFiles(w: *Win, t: *ws.Tab, _: void) void {
         const pane = t.panes.find(pid).?;
         if (pane.kind != .file) continue;
         const path = pane.path orelse continue;
+        if (artifacts.isPseudo(path)) {
+            if (!w.arts.contains(pid)) if (artifactui.create(w, pid, w.container, path)) |av| w.arts.put(gpa, pid, av) catch artifactui.destroy(av);
+            continue;
+        }
         if (w.files.get(pid)) |fv| {
             fileview.setPath(fv, path);
             continue;
@@ -274,11 +282,21 @@ fn sync(w: *Win) void {
         if (w.files.fetchRemove(pid)) |kv| fileview.destroy(kv.value);
     }
     gone.clearRetainingCapacity();
+    var ait = w.arts.iterator();
+    while (ait.next()) |e| {
+        const pane = w.model.paneRef(e.key_ptr.*);
+        const keep = pane != null and pane.?.kind == .file and pane.?.path != null and artifacts.isPseudo(pane.?.path.?);
+        if (!keep) gone.append(gpa, e.key_ptr.*) catch {};
+    }
+    for (gone.items) |pid| {
+        if (w.arts.fetchRemove(pid)) |kv| artifactui.destroy(kv.value);
+    }
 }
 
 fn hidePane(w: *Win, pid: ws.Id) void {
     if (w.surfaces.get(pid)) |s| s.setVisible(false);
     if (w.files.get(pid)) |fv| fileview.setVisible(fv, false);
+    if (w.arts.get(pid)) |av| artifactui.setVisible(av, false);
 }
 
 fn layoutTab(w: *Win, t: *ws.Tab, _: void) void {
@@ -334,6 +352,11 @@ fn layoutTab(w: *Win, t: *ws.Tab, _: void) void {
                 s.setVisible(true);
             },
             .file => {
+                if (w.arts.get(p.pane)) |av| {
+                    artifactui.setFrame(av, want);
+                    artifactui.setVisible(av, true);
+                    continue;
+                }
                 const fv = w.files.get(p.pane) orelse continue;
                 // File views are flipped containers placed like the surfaces: bottom-left origin.
                 fileview.setFrame(fv, want);
@@ -457,6 +480,7 @@ fn capMouseDown(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     const st = capState(self) orelse return;
     if (st.win.surfaces.get(st.pane)) |s| return focus.surface(s.view);
     if (st.win.files.get(st.pane)) |fv| fileview.focus(fv);
+    if (st.win.arts.get(st.pane)) |av| artifactui.focus(av);
 }
 
 // Divider overlays. A divider is 1 pt wide in the layout; the overlay is 7 pt so it can be grabbed.
@@ -758,6 +782,8 @@ pub fn refreshTheme() void {
         w.side.msgSend(void, "setNeedsDisplay:", .{true});
         var fi = w.files.valueIterator();
         while (fi.next()) |fv| fileview.restyle(fv.*);
+        var ai = w.arts.valueIterator();
+        while (ai.next()) |av| artifactui.restyle(av.*);
         boardui.redraw(w);
     }
     themes.refresh();
@@ -855,6 +881,7 @@ pub fn focusActive(w: *Win) void {
     }
     const pid = w.activePane() orelse return;
     if (w.files.get(pid)) |fv| return fileview.focus(fv);
+    if (w.arts.get(pid)) |av| return artifactui.focus(av);
     const s = w.surfaces.get(pid) orelse return;
     focus.surface(s.view);
 }
@@ -1166,6 +1193,9 @@ fn windowWillClose(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     var fi = w.files.valueIterator();
     while (fi.next()) |fv| fileview.destroy(fv.*);
     w.files.deinit(gpa);
+    var ad = w.arts.valueIterator();
+    while (ad.next()) |av| artifactui.destroy(av.*);
+    w.arts.deinit(gpa);
     for (w.recent_files.items) |p| gpa.free(p);
     w.recent_files.deinit(gpa);
     boardui.destroy(w);

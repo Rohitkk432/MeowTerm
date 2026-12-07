@@ -1163,7 +1163,7 @@ fn buildResources(doc: objc.Object, width: f64) f64 {
     _ = label(doc, "What the guard controls", L.detail_pad + 2, y, width, look.font.body, look.weight.semibold, pal.text);
     y += L.card_title_h + 2;
     y = textCard(doc, y, width, &.{
-        .{ "Paused while memory is short", "The message counts in History. A search you type and a Rescan you ask for still run." },
+        .{ "Paused while memory is short", "The Artifacts background scan, thumbnail making, web artifact fetches and the message counts in History. A search you type and a Rescan you ask for still run." },
         .{ "A note, never a refusal", "A new chat started under memory pressure adds a note to the notifications centre and starts anyway. Terminals and agents are never limited." },
         .{ "Never touched", "Running agents, shells and other apps are never killed, suspended or capped. There is no hard RAM cap." },
     });
@@ -1479,6 +1479,7 @@ fn cbAction(ctx: ?*anyopaque, _: f64, _: bool) void {
     if (std.mem.eql(u8, key, "update-check")) updater.checkNow(true);
     if (std.mem.eql(u8, key, "open-notifications")) show(.notifications);
     if (std.mem.eql(u8, key, "open-log-folder")) openLogFolder();
+    if (std.mem.eql(u8, key, "claudeweb-claude")) @import("claudeweb.zig").signIn();
     if (std.mem.startsWith(u8, key, "account-")) {
         const p: agents.Provider = if (std.mem.eql(u8, key, "account-claude")) .claude else if (std.mem.eql(u8, key, "account-codex")) .codex else .kiro;
         const w = wnd.current() orelse return overlay.alert(win.?, "No terminal window", "Open a terminal window first; the account window opens in it.");
