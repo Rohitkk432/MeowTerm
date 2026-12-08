@@ -108,12 +108,15 @@ pub const Action = union(enum) {
     command_palette,
     toggle_pin,
     open_notifications,
+    open_agents_inbox,
     // Phase 3 (launch and context): appended so the older menu tag codes stay the same.
     send_selection,
     // Phase 4 (polish): appended so the older menu tag codes stay the same.
     save_preset,
     // Updates: appended so the older menu tag codes stay the same.
     check_updates,
+    // First-run welcome: appended so the older menu tag codes stay the same.
+    open_agent_welcome,
 };
 
 pub const MOD_SHIFT: u64 = 1 << 17;
@@ -189,6 +192,7 @@ const defaults = blk: {
         .{ .mods = MOD_CMD, .key = "r", .action = .reload_agent },
         .{ .mods = MOD_CMD | MOD_ALT, .key = "a", .action = .stay_awake },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = "u", .action = .jump_waiting },
+        .{ .mods = MOD_CMD | MOD_ALT, .key = "u", .action = .open_agents_inbox },
         .{ .mods = MOD_CMD, .key = "k", .action = .command_palette },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = "\r", .action = .send_selection },
         .{ .mods = MOD_CMD | MOD_ALT, .key = "p", .action = .toggle_pin },
@@ -407,6 +411,8 @@ pub fn actionTitle(a: Action, buf: []u8) []const u8 {
         .command_palette => "Command Palette",
         .toggle_pin => "Pin or Unpin Tab",
         .open_notifications => "Notifications",
+        .open_agents_inbox => "Agents Inbox",
+        .open_agent_welcome => "Welcome to Agents\u{2026}",
         .send_selection => "Send Selection to Agent",
         .save_preset => "Save Workspace as Preset",
         .check_updates => "Check for Updates",
@@ -568,6 +574,8 @@ pub fn parseAction(text: []const u8) ParseError!Action {
         .{ "command_palette", .command_palette },
         .{ "toggle_pin", .toggle_pin },
         .{ "open_notifications", .open_notifications },
+        .{ "open_agents_inbox", .open_agents_inbox },
+        .{ "open_agent_welcome", .open_agent_welcome },
         .{ "send_selection", .send_selection },
         .{ "save_preset", .save_preset },
         .{ "check_updates", .check_updates },
@@ -754,7 +762,7 @@ test "phase 6 keys: go to file, save and the board keys" {
     try std.testing.expectEqual(Action.new_board, lookup(MOD_CMD | MOD_SHIFT, "B").?);
     try std.testing.expectEqual(Action.split_tile_right, lookup(MOD_CMD | MOD_ALT, "\\").?);
     try std.testing.expectEqual(Action.split_tile_down, lookup(MOD_CMD | MOD_ALT | MOD_SHIFT, "|").?);
-    try std.testing.expectEqual(Action.zoom_tile, lookup(MOD_CMD | MOD_SHIFT, "\r").?);
+    try std.testing.expectEqual(Action.send_selection, lookup(MOD_CMD | MOD_SHIFT, "\r").?);
     try std.testing.expectEqual(Action.focus_tile_left, lookup(MOD_CMD | MOD_ALT, "\u{F702}").?);
     // Cmd+\ still hides the sidebar.
     try std.testing.expectEqual(Action.toggle_sidebar, lookup(MOD_CMD, "\\").?);

@@ -424,13 +424,34 @@ pub fn textWrapped(s: []const u8, r: u.Rect, size: f64, c: theme.Color, face: Fa
     u.strn(s).msgSend(void, "drawInRect:withAttributes:", .{ r, wrapAttrs(size, c, face).value });
 }
 
-/// Text wrapped inside `r` and centred in each line.
+/// Text wrapped inside `r` (word wrap) with every line centred. Each line is placed by its measured width instead of the
+/// paragraph style's alignment (whose number differs between SDKs and put the lines at the right edge). Lines that do not fit
+/// the height of `r` are dropped; a single word wider than `r` is cut with an ellipsis by `textMid`.
 pub fn textWrappedCentered(s: []const u8, r: u.Rect, size: f64, c: theme.Color, face: Face) void {
     if (s.len == 0 or r.w <= 0) return;
-    const d = wrapAttrs(size, c, face);
-    const ps = d.msgSend(objc.Object, "objectForKey:", .{u.str("NSParagraphStyle").value});
-    ps.msgSend(void, "setAlignment:", .{@as(i64, 2)});
-    u.strn(s).msgSend(void, "drawInRect:withAttributes:", .{ r, d.value });
+    const lh = textHeight("Ag", r.w, size, face);
+    if (lh <= 0) return;
+    var y = r.y;
+    var start: usize = 0;
+    while (start < s.len) {
+        while (start < s.len and s[start] == ' ') start += 1;
+        if (start >= s.len) break;
+        var end = start;
+        var probe = start;
+        while (probe < s.len) {
+            var we = probe;
+            while (we < s.len and s[we] != ' ') we += 1;
+            if (end > start and textWidth(s[start..we], size, face) > r.w) break;
+            end = we;
+            probe = we;
+            while (probe < s.len and s[probe] == ' ') probe += 1;
+        }
+        const tw = @min(textWidth(s[start..end], size, face), r.w);
+        textMid(s[start..end], r.x + (r.w - tw) / 2, y + lh / 2, tw + 2, size, c, face);
+        y += lh;
+        if (y + lh > r.y + r.h + 1) break;
+        start = end;
+    }
 }
 
 /// Height that `s` takes when wrapped to `w`.

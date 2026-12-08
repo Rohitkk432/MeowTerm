@@ -170,6 +170,9 @@ pub fn cardNote(card: []const u8) []const u8 {
         .{ "Restart", "Fonts already in use change only when MeowTerm starts again." },
         .{ "Memory guard", "Holds MeowTerm's own background work back while the Mac is short of memory." },
         .{ "Log", "What MeowTerm records about itself. No secrets, tokens or message text are written." },
+        .{ "Rows", "What a terminal tab's row shows besides its name." },
+        .{ "Split panes", "How each pane in a split is labelled." },
+        .{ "Notifications centre", "The list behind the bell in the title row." },
         .{ "Updates", "Checked on GitHub. An update installs only when its checksum and signature are right." },
     };
     for (pairs) |pr| if (eql(u8, pr[0], card)) return pr[1];
@@ -233,6 +236,8 @@ pub const items = [_]Item{
     .{ .page = .tabs, .card = "Sidebar", .title = "Width", .key = "sidebar-width", .kind = .{ .slider = .{ .min = 160, .max = 360, .step = 10, .unit = " pt" } }, .default = "220", .needs = "sidebar-visible" },
     .{ .page = .tabs, .card = "Sidebar", .title = "Icons only", .note = "Collapse the sidebar to a narrow bar.", .key = "sidebar-collapsed", .kind = .toggle, .default = "false", .needs = "sidebar-visible" },
     .{ .page = .tabs, .card = "Sidebar", .title = "Colours", .note = "From the terminal theme, or the system look.", .key = "sidebar-theme", .kind = .{ .popup = .{ .values = &.{ "terminal", "system" }, .labels = &.{ "Terminal theme", "System" }, .seg = true } }, .default = "terminal" },
+    .{ .page = .tabs, .card = "Sidebar", .title = "Project headings", .note = "A heading above each run of tabs that share a git repository.", .key = "sidebar-projects", .kind = .toggle, .default = "false", .needs = "vertical-tabs" },
+    .{ .page = .tabs, .card = "Sidebar", .title = "Light sidebar pill", .note = "In light themes: a pale sidebar and a white pill on the selected tab.", .key = "sidebar-light-pill", .kind = .toggle, .default = "false" },
     .{ .page = .tabs, .card = "Rows", .title = "Git branch on terminal tabs", .note = "Branch and a dot for uncommitted changes. Read every 5 seconds at most.", .key = "tab-git", .kind = .toggle, .default = "true" },
     .{ .page = .tabs, .card = "Rows", .title = "Pull request number", .note = "Read with gh once a minute. Needs gh signed in.", .key = "tab-git-pr", .kind = .toggle, .default = "false", .needs = "tab-git" },
     .{ .page = .tabs, .card = "Split panes", .title = "Pane captions", .note = "A line above each pane: folder, agent or command.", .key = "pane-captions", .kind = .{ .popup = .{ .values = &.{ "off", "splits", "always" }, .labels = &.{ "Off", "Splits only", "Always" }, .seg = true } }, .default = "splits" },
@@ -347,6 +352,8 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "welcome-at-launch")) return boolStr(cfg.welcome_at_launch);
     if (eql(u8, key, "panel-visible")) return boolStr(cfg.panel_visible);
     if (eql(u8, key, "panel-height")) return std.fmt.bufPrint(buf, "{d}", .{@as(i64, @intFromFloat(cfg.panel_height))}) catch "0";
+    if (eql(u8, key, "sidebar-projects")) return boolStr(cfg.sidebar_projects);
+    if (eql(u8, key, "sidebar-light-pill")) return boolStr(cfg.sidebar_light_pill);
     if (eql(u8, key, "tab-git")) return boolStr(cfg.tab_git);
     if (eql(u8, key, "pane-captions")) return @tagName(cfg.pane_captions);
     if (eql(u8, key, "tab-git-pr")) return boolStr(cfg.tab_git_pr);
@@ -635,9 +642,9 @@ test "pages that are made from the table list their rows in order" {
     const tabs = itemsOf(.tabs, &out);
     try std.testing.expectEqualStrings("vertical-tabs", tabs[0].key);
     try std.testing.expectEqualStrings("sidebar-visible", tabs[1].key);
-    try std.testing.expectEqual(@as(usize, 9), tabs.len);
+    try std.testing.expectEqual(@as(usize, 14), tabs.len);
     var out2: [16]Item = undefined;
-    try std.testing.expectEqual(@as(usize, 6), itemsOf(.notifications, &out2).len);
+    try std.testing.expectEqual(@as(usize, 7), itemsOf(.notifications, &out2).len);
     var out3: [16]Item = undefined;
     try std.testing.expectEqualStrings("default-folder", itemsOf(.general, &out3)[0].key);
 }

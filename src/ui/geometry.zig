@@ -32,6 +32,21 @@ fn isTall(id: ws.Id) bool {
     return std.mem.indexOfScalar(ws.Id, tall_buf[0..tall_len], id) != null;
 }
 
+// Project headings: a caption above the first tab of a run that shares a git repository. The sidebar names those tabs before it
+// draws or hit-tests (as `setTall` does); a heading adds `heading_h` above its row and belongs to no row.
+var head_buf: [max_tall]ws.Id = undefined;
+var head_len: usize = 0;
+
+pub fn setHeadings(ids: []const ws.Id) void {
+    head_len = @min(ids.len, max_tall);
+    @memcpy(head_buf[0..head_len], ids[0..head_len]);
+}
+
+pub fn headingH(rows: []const ws.Row, i: usize) f64 {
+    if (head_len == 0 or i >= rows.len or rows[i] != .tab) return 0;
+    return if (std.mem.indexOfScalar(ws.Id, head_buf[0..head_len], rows[i].tab) != null) look.z(look.sidebar.heading_h) else 0;
+}
+
 pub fn rowHeight(rows: []const ws.Row, i: usize) f64 {
     if (i >= rows.len) return look.z(look.sidebar.row_h);
     return look.z(switch (rows[i]) {
@@ -42,7 +57,7 @@ pub fn rowHeight(rows: []const ws.Row, i: usize) f64 {
 
 /// Distance from the top of one row to the top of the next.
 pub fn pitch(rows: []const ws.Row, i: usize) f64 {
-    return rowHeight(rows, i) + rowGap();
+    return headingH(rows, i) + rowHeight(rows, i) + rowGap();
 }
 
 pub const Zone = enum { before, onto, after };
@@ -53,7 +68,7 @@ pub const Target = struct { row: usize, zone: Zone };
 pub fn rowTop(rows: []const ws.Row, row: usize, scroll: f64) f64 {
     var y = stripH();
     for (0..@min(row, rows.len)) |k| y += pitch(rows, k);
-    return y - scroll;
+    return y + headingH(rows, row) - scroll;
 }
 
 /// The row under `y` and the part of it. A pointer below the last row gives `row == rows.len`.
@@ -64,7 +79,9 @@ pub fn targetAt(y: f64, scroll: f64, rows: []const ws.Row) Target {
     for (rows, 0..) |_, k| {
         const p = pitch(rows, k);
         if (rel < top + p) {
-            const frac = (rel - top) / p;
+            const hh = headingH(rows, k);
+            if (rel < top + hh) return .{ .row = k, .zone = .before };
+            const frac = (rel - top - hh) / (p - hh);
             return .{ .row = k, .zone = if (frac < 0.25) .before else if (frac > 0.75) .after else .onto };
         }
         top += p;

@@ -279,8 +279,10 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     }
     draw.fillRect(.{ .x = 0, .y = z(N.header_h) - 1, .w = b.w, .h = 1 }, p.text, look.alpha.border);
     if (log.len == 0) {
-        draw.textMid("Nothing yet", pad, z(N.header_h) + z(look.space.xxxxl), b.w - 2 * pad, z(look.font.body), p.secondary, .regular);
-        draw.textMid("A finished agent or one that needs you appears here.", pad, z(N.header_h) + z(look.space.xxxxl) + z(look.space.xxxxl) / 2 + z(look.space.md), b.w - 2 * pad, z(look.font.label), p.tertiary, .regular);
+        // Both lines centred under each other; the second wraps instead of being cut.
+        const top = z(N.header_h) + z(look.space.xxxxl) - z(look.space.md);
+        draw.textWrappedCentered("Nothing yet", .{ .x = pad, .y = top, .w = b.w - 2 * pad, .h = z(22) }, z(look.font.body), p.secondary, .regular);
+        draw.textWrappedCentered("A finished agent or one that needs you appears here.", .{ .x = pad, .y = top + z(24), .w = b.w - 2 * pad, .h = z(40) }, z(look.font.label), p.tertiary, .regular);
         return;
     }
     const now = fsutil.now();

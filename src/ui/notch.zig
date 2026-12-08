@@ -341,7 +341,13 @@ fn layoutCard(p: Provider, body: ?u.Rect) f64 {
 }
 
 fn message(body: ?u.Rect, x: f64, y: f64, w: f64, text: []const u8) f64 {
-    if (body != null) draw.textMid(text, x, y + z(msg_h) / 2, w, z(12), grey, .regular);
+    if (body != null) {
+        // "Reading usage..." gets a small loader. It advances whenever the card redraws; no timer runs for it.
+        const loading = std.mem.startsWith(u8, text, "Reading");
+        if (loading) draw.spinner(x + z(7), y + z(msg_h) / 2, z(12), grey, if (overlay.reduceMotion()) 0 else @import("rowanim.zig").spinnerStep(u.nowMs()));
+        const off: f64 = if (loading) z(20) else 0;
+        draw.textMid(text, x + off, y + z(msg_h) / 2, w - off, z(12), grey, .regular);
+    }
     return y + z(msg_h);
 }
 
@@ -356,8 +362,14 @@ fn bar(r: u.Rect, used: f64, pal: theme.Palette) void {
 /// The account line under the title: the signed-in account when the CLI printed one.
 fn subtitle(p: Provider) []const u8 {
     const a = manager.authOf(p);
-    return if (a.status == .signed_in) a.accountText() else "";
+    const acct = if (a.status == .signed_in) a.accountText() else "";
+    const plan = manager.planOf(p);
+    if (plan.len == 0) return acct;
+    if (acct.len == 0) return plan;
+    return std.fmt.bufPrint(&sub_buf, "{s} \u{b7} {s}", .{ plan, acct }) catch plan;
 }
+
+var sub_buf: [140]u8 = undefined;
 
 fn signedOutText(p: Provider) []const u8 {
     return switch (p) {

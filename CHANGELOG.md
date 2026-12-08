@@ -2,6 +2,31 @@
 
 All notable changes to MeowTerm are recorded here. The version is set in `build.zig.zon`.
 
+## 0.5.2
+
+Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install updates from Settings > Updates.
+
+### Added
+
+- Agents Inbox (Opt+Cmd+U): a view of the agents that need you.
+- Title-row count of agents that are working and agents that need you.
+- Socket commands `meow status` and `meow resume`. `meow resume` asks for confirmation the first time it runs a given command.
+- Sidebar rows show the program icon. Optional project headings group rows by git project.
+- Split pane header.
+- Plan names in the usage cards, shown only when a real source reports them.
+- Notification click jumps to the agent's pane. Agents post a banner when you are not looking at them.
+- First-run welcome card for detected agents.
+
+### Changed
+
+- Light sidebar uses a single selection pill.
+- Row glide between groups and a pulse on the title-row count. Both are off under Reduce Motion.
+
+### Fixed
+
+- Crash in History for Codex sessions.
+- History empty-state and loader display.
+
 ## 0.5.1
 
 Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install updates from Settings > Updates.

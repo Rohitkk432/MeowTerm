@@ -21,6 +21,9 @@ const theme = @import("theme.zig");
 const history_ui = @import("historyui.zig");
 const boardui = @import("boardui.zig");
 const notifications = @import("notifications.zig");
+const agentsinbox = @import("agentsinbox.zig");
+const groups = @import("../model/agentgroups.zig");
+const rowanim = @import("rowanim.zig");
 
 const Win = window.Win;
 
@@ -137,17 +140,54 @@ fn labelledW(text: []const u8) f64 {
     return 2 * z(look.title_row.label_pad) + z(look.title_row.symbol) + z(look.title_row.label_gap) + draw.textWidth(text, z(look.font.label), .regular);
 }
 
-/// "2 waiting · ⌘⇧U" while the row is wide, the bare count when it is not; empty when no agent waits.
-fn chipText(w: *Win, width: f64) []const u8 {
-    const n = agents.waiting(w).count;
-    if (n == 0) return "";
-    return (if (isWide(width)) std.fmt.bufPrint(&chip_buf, "{d} waiting · ⌘⇧U", .{n}) else std.fmt.bufPrint(&chip_buf, "{d}", .{n})) catch "";
+/// "2 working · 1 needs you" across all windows while the row is wide, "2 · 1" when it is not; a zero part is left out
+/// and the chip is empty when no agent runs.
+fn chipText(width: f64) []const u8 {
+    return groups.statusText(&chip_buf, agents.census(), !isWide(width));
+}
+
+/// The chip is amber while an agent needs you, teal while agents only work.
+fn chipColor(pal: theme.Palette) theme.Color {
+    return if (agents.census().needs_you > 0) pal.warning else pal.accent;
+}
+
+// A short pulse on the chip when a new agent starts to need you: three soft beats, then it stops by itself. Frames come
+// from one chain of timers that ends when the pulse ends; a window under Reduce Motion gets no pulse.
+const pulse_ms: i64 = 900;
+var pulse_start: i64 = 0;
+var pulse_ticking = false;
+
+fn nowMs() i64 {
+    return u.nowMs();
+}
+
+/// An agent began to need the person: pulse the chip.
+pub fn pulseChip() void {
+    if (overlay.reduceMotion()) return;
+    pulse_start = nowMs();
+    if (pulse_ticking) return;
+    pulse_ticking = true;
+    u.onMainAfter(83, null, pulseTick);
+}
+
+fn pulseTick(_: ?*anyopaque) callconv(.c) void {
+    for (window.wins.items) |w| if (!w.dead) redraw(w);
+    if (nowMs() - pulse_start < pulse_ms) return u.onMainAfter(83, null, pulseTick);
+    pulse_ticking = false;
+}
+
+/// 1 when idle; dips and returns while the pulse runs.
+fn pulseFactor() f64 {
+    if (!pulse_ticking) return 1;
+    const el = nowMs() - pulse_start;
+    return if (el >= pulse_ms) 1 else rowanim.pulseAlpha(el, 150, 0.3);
 }
 
 /// Tells the geometry how wide the labelled buttons and the waiting chip are at this window width.
 fn setLabels(w: *Win, width: f64) void {
     const wide = isWide(width);
-    const chip = chipText(w, width);
+    _ = w;
+    const chip = chipText(width);
     const cw = if (chip.len > 0) @max(z(look.title_row.chip_h), draw.textWidth(chip, z(look.font.caption), .medium) + 2 * z(look.title_row.chip_pad)) else 0;
     geometry.setTitleLabels(if (wide) labelledW(label_awake) else 0, if (wide) labelledW(label_history) else 0, cw);
     geometry.setBell(runtime.settings.notify_history);
@@ -224,7 +264,9 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const hot = w.title_state.hover != null and w.title_state.hover.? == .waiting;
         const ch = z(look.title_row.chip_h);
         const r = u.Rect{ .x = geometry.titleButtonX(b.w, .waiting), .y = (b.h - ch) / 2, .w = cw, .h = ch };
-        draw.pill(r, chipText(w, b.w), z(look.font.caption), pal.warning, if (hot) look.alpha.needs_pill * 2 else look.alpha.needs_pill, pal.warning);
+        const col = chipColor(pal);
+        const pf = pulseFactor();
+        draw.pill(r, chipText(b.w), z(look.font.caption), col, (if (hot or pf < 1) look.alpha.needs_pill * 2 else look.alpha.needs_pill) * pf, col);
     }
 }
 
@@ -243,7 +285,7 @@ fn mouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
             .settings => settings.show(null),
             .history => agentbar.openHistory(w),
             .awake => awakeMenu(w, u.obj(self), p),
-            .waiting => commands.jumpToWaiting(w),
+            .waiting => agentsinbox.toggle(w),
             .bell => notifications.toggle(w),
             .chip0 => if (agents.chipProvider(0)) |pv| accountui.show(w, pv),
             .chip1 => if (agents.chipProvider(1)) |pv| accountui.show(w, pv),
@@ -380,7 +422,7 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
         .settings => "Settings (⌥⌘,)",
         .history => "History",
         .awake => if (agents.lid_closed) "Awake with the lid closed, until turned off" else agents.awakeLine(&awake_tip),
-        .waiting => "Jump to the agent that has waited longest (⇧⌘U)",
+        .waiting => "Agents inbox (⌥⌘U). ⇧⌘U jumps to the agent that has waited longest.",
         .bell => "Notifications",
         .chip0 => if (agents.chipProvider(0)) |pv| accountui.tipText(&chip_tip, pv) else null,
         .chip1 => if (agents.chipProvider(1)) |pv| accountui.tipText(&chip_tip, pv) else null,

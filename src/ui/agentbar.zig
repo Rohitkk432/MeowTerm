@@ -134,6 +134,7 @@ var last_height: f64 = -1;
 
 fn onChange(w: *Win) void {
     if (w.dead) return;
+    @import("agentsinbox.zig").onAgentChange();
     w.agent_view.msgSend(void, "setNeedsDisplay:", .{true});
     notch.refreshCard(w.ns);
     const h = heightFor(w);

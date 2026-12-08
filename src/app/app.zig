@@ -73,6 +73,7 @@ fn finishedLaunching(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     refreshMenu();
     update_ui.install();
     updater.start();
+    @import("../ui/firstrun.zig").start();
 }
 
 /// A folder dropped on the Dock icon, or `open -a MeowTerm DIR`. Before launch has finished it waits.
@@ -426,6 +427,8 @@ fn buildMenu(nsapp: objc.Object) void {
     // With no closed tab left it brings back the last closed window, as the reference design's item does.
     item(file, "Reopen Closed Tab", .reopen_tab, "T", cmd | shift);
     item(file, "Go to Waiting Agent", .jump_waiting, "U", cmd | shift);
+    item(file, "Agents Inbox", .open_agents_inbox, "u", cmd | alt);
+    item(file, "Welcome to Agents…", .open_agent_welcome, "", 0);
     item(file, "Close Idle Agents…", .close_idle_agents, "", 0);
     item(file, "Save Workspace as Preset…", .save_preset, "", 0);
     item(file, "Close Window", .close_window, "W", cmd | shift);

@@ -17,6 +17,8 @@ const keys = @import("keys.zig");
 const focus = @import("focus.zig");
 const overlay = @import("overlay.zig");
 const agents = @import("../agent/manager.zig");
+const program = @import("../agent/program.zig");
+const reporoot = @import("../agent/reporoot.zig");
 const gitwatch = @import("../agent/gitwatch.zig");
 const gitstatus = @import("../model/gitstatus.zig");
 const agentbar = @import("agentbar.zig");
@@ -120,7 +122,7 @@ fn trackRows(w: *Win) void {
     for (rows[0..n], 0..) |r, i| {
         row_keys[i] = rowKey(r);
         tops[i] = y;
-        y += geometry.pitch(rows, i);
+        y += geometry.rowHeight(rows, i) + geometry.rowGap() + geometry.headingH(rows, i + 1);
     }
     const animate = !overlay.reduceMotion() and !st.dragging;
     const now = nowMs();
@@ -183,6 +185,40 @@ fn winOf(self: u.Id) ?*Win {
 fn syncTall(w: *Win) void {
     var ids: [geometry.max_tall]ws.Id = undefined;
     geometry.setTall(ids[0..agents.tallTabs(w, &ids)]);
+    var heads: [geometry.max_tall]ws.Id = undefined;
+    geometry.setHeadings(heads[0..projectHeadings(w, &heads)]);
+}
+
+/// The repository name of an ungrouped tab, from the cached lookup (the walk up the folder tree runs on a worker).
+fn projectOf(w: *Win, id: ws.Id) ?[]const u8 {
+    if (w.model.groupOf(id) != null) return null;
+    const cwd = w.model.activeCwd(id) orelse return null;
+    return reporoot.nameOf(cwd);
+}
+
+/// The tabs that start a run of the same repository (automatic headings, a Settings option, off by default). A run never
+/// crosses a manual group, and a tab outside any repository has none.
+fn projectHeadings(w: *Win, out: []ws.Id) usize {
+    if (!runtime.settings.sidebar_projects or w.collapsed) return 0;
+    reporoot.on_change = onRepoChange;
+    var n: usize = 0;
+    var prev: ?[]const u8 = null;
+    for (w.rows.items) |r| {
+        const name = switch (r) {
+            .tab => |id| projectOf(w, id),
+            .header => null,
+        };
+        if (name) |nm| {
+            if (prev == null or !std.mem.eql(u8, prev.?, nm)) {
+                if (n < out.len) {
+                    out[n] = r.tab;
+                    n += 1;
+                }
+            }
+        }
+        prev = name;
+    }
+    return n;
 }
 
 pub fn redraw(w: *Win) void {
@@ -503,7 +539,9 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const pal = window.palette;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     const st = &w.side_state;
-    fillRect(b, pal.sidebar, 1);
+    // Light themes with the Settings option: a pale sidebar, and the selected tab is one white pill with a hairline.
+    const light_pill = runtime.settings.sidebar_light_pill and pal.is_light;
+    fillRect(b, if (light_pill) pal.sidebar.mix(0.05, theme.Color.rgb(0, 0, 0)) else pal.sidebar, 1);
     defer {
         // 10 frames a second while an agent row works and the window can be seen (was 30: it cost a full redraw of the
         // sidebar each time). A covered window draws no frame; the redraw when it is exposed again starts the timer.
@@ -522,7 +560,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const now = nowMs();
     for (rows, 0..) |r, i| {
         const h = geometry.rowHeight(rows, i);
-        const next = top + h + geometry.rowGap();
+        const next = top + h + geometry.rowGap() + geometry.headingH(rows, i + 1);
         defer top = next;
         const is_tab = r == .tab;
         if (is_tab) ordinal += 1;
@@ -534,6 +572,9 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         if (mo.alpha < 1) draw.setAlpha(mo.alpha);
         const rect = u.Rect{ .x = pad, .y = ytop, .w = b.w - 2 * pad, .h = h };
         const cy = ytop + h / 2;
+        // An automatic project heading sits in the space above the first tab of its run.
+        const hh = geometry.headingH(rows, i);
+        if (hh > 0) if (projectOf(w, r.tab)) |proj| draw.textMid(proj, pad + z(S.header_pad), ytop - hh / 2 - geometry.rowGap() / 2, rect.w - 2 * z(S.header_pad), z(look.font.label), pal.tertiary, .rounded_semibold);
         const hovered = st.hover != null and st.hover.? == i;
         const dim = look.alpha.dragged_row;
         switch (r) {
@@ -579,7 +620,12 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 const needs = agent != null and agent.?.state == .needs_you;
                 // An agent idle past the Settings limit is faded; the selected tab never is.
                 if (agent) |ag| if (ag.dim and !active) draw.setAlpha(mo.alpha * look.alpha.dimmed);
-                if (active) fillRound(tab_rect, radius, pal.accent, look.alpha.selected_focused) else if (hovered) fillRound(tab_rect, radius, pal.accent, look.alpha.tab_hover * dim);
+                if (light_pill) {
+                    if (active) {
+                        fillRound(tab_rect, radius, theme.Color.rgb(0xff, 0xff, 0xff), 1);
+                        draw.strokeRound(tab_rect, radius, pal.text, look.alpha.border, look.stroke.hairline);
+                    } else if (hovered) fillRound(tab_rect, radius, pal.text, 0.06 * dim);
+                } else if (active) fillRound(tab_rect, radius, pal.accent, look.alpha.selected_focused) else if (hovered) fillRound(tab_rect, radius, pal.accent, look.alpha.tab_hover * dim);
                 // A detail row has a thin border, stronger on the selected tab. A row that waits for you has the amber ring and glow instead.
                 if (needs) draw.glowRing(tab_rect, radius, pal.warning, look.alpha.needs_glow, look.stroke.hairline, z(S.glow_blur)) else if (tall) draw.strokeRound(tab_rect, radius, pal.text, if (active) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
                 // Text was just pasted into this agent's prompt: a teal ring for `flash_ms`; the manager asks for the redraw that removes it.
@@ -602,13 +648,23 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 const kind = agents.entryOfTab(w, id);
                 const agent_prov: ?agents.Provider = if (kind) |e| (if (e.reading()) |rd| rd.provider else null) else null;
                 // An agent row draws the paw dots when it works, so the mark keeps still; the spinner stays on rows without detail.
-                drawTabMark(t, ordinal, mark_cx, mark_cy, active, tab_color orelse pal.secondary, agent_prov, agents.tabWorking(w, id) and agent == null, agents.boardState(w, id));
+                // A plain terminal running a program (nvim, docker, git) shows the program's symbol instead of the terminal one.
+                const prog: ?[]const u8 = if (agent == null and agent_prov == null and t.icon == null and t.kind() == .terminal) agents.programOf(w, id) else null;
+                if (prog) |pn| {
+                    draw.symbolAt(program.symbolFor(pn), mark_cx, mark_cy, z(S.mark_symbol), look.weight.regular, if (active) pal.text else (tab_color orelse pal.secondary), 1);
+                } else drawTabMark(t, ordinal, mark_cx, mark_cy, active, tab_color orelse pal.secondary, agent_prov, agents.tabWorking(w, id) and agent == null, agents.boardState(w, id));
                 // The badge dot: amber while an agent waits, the provider's colour while it works (this is what the collapsed rail shows), else the activity dot.
                 const badge_x = mark_cx + box / 2 + z(S.badge_dx) - z(S.badge) / 2;
                 const badge_y = mark_cy - z(S.mark_box) / 2 + z(S.badge_dy) + z(S.badge) / 2;
                 if (narrow) if (agents.agentState(w, id)) |ag_state| switch (ag_state) {
                     .needs_you => fillDot(badge_x, badge_y, z(S.badge), pal.warning),
                     .working => fillDot(badge_x, badge_y, z(S.badge), agentbar.providerColor(agent_prov orelse .claude)),
+                    else => {},
+                };
+                // A plain tab whose program reported a state (`meow status`): the same dots an agent row shows.
+                if (agent_prov == null) if (agents.reportedTabState(w, id)) |rs| switch (rs) {
+                    .needs_you => fillDot(badge_x, badge_y, z(S.badge), pal.warning),
+                    .working => fillDot(badge_x, badge_y, z(S.badge), pal.accent),
                     else => {},
                 };
                 if (t.badge and !(narrow and agents.agentState(w, id) != null and agents.agentState(w, id).? != .idle)) fillDot(badge_x, badge_y, z(S.badge), pal.accent);
@@ -679,7 +735,20 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 } else {
                     // A terminal row ends in its folder's branch, a dot for uncommitted changes and the pull request number.
                     const shown_right = if (runtime.settings.tab_git and file_path == null) drawGit(w, id, name_x, cy, text_right, pal) else text_right;
-                    draw.textMid(title, name_x, cy, @max(0, shown_right - name_x), z(look.font.body), label_color, face);
+                    const avail = @max(0, shown_right - name_x);
+                    // A row with a program also shows its folder in grey after the title, when 60 points are left for it.
+                    var title_room = avail;
+                    var path_text: []const u8 = "";
+                    var pbuf: [64]u8 = undefined;
+                    if (prog != null) if (w.model.activeCwd(id)) |cwd| {
+                        const tw = draw.textWidth(title, z(look.font.body), .rounded) + 2;
+                        if (avail - tw > z(60)) {
+                            title_room = tw;
+                            path_text = program.shortPath(&pbuf, cwd, fsutil.home());
+                        }
+                    };
+                    draw.textMid(title, name_x, cy, title_room, z(look.font.body), label_color, face);
+                    if (path_text.len > 0) draw.textCut(path_text, .head, name_x + title_room + z(look.space.md), cy, avail - title_room - z(look.space.md), z(look.font.label), pal.tertiary);
                 }
                 // A file with unsaved edits shows a dot where the close mark is, until the pointer is over the close mark.
                 if (t.pinned) draw.symbolAt("pin.fill", close_cx, cy, z(look.font.glyph_close), look.weight.regular, if (hovered or active) pal.accent else pal.tertiary, 1) else if (t.isDirty() and !hovered) fillDot(close_cx, cy, z(S.tab_dirty), if (active) pal.text else pal.secondary) else if (show_close) draw.symbolAt("xmark", close_cx, cy, z(look.font.glyph_close), look.weight.bold, pal.secondary, 1);
@@ -689,6 +758,11 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     drawDropMarks(w, b);
     drawMon(w, b);
     drawStrip(w, b);
+}
+
+/// A repository lookup finished: headings may appear or move rows, so rebuild rows and scroll bounds, not only redraw.
+fn onRepoChange() void {
+    for (window.wins.items) |w| if (!w.dead) reload(w);
 }
 
 fn onGitChange() void {
@@ -1157,7 +1231,7 @@ fn mouseDragged(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
 
 fn lowerHalf(rows: []const ws.Row, y: f64, scroll: f64, row: usize) bool {
     if (row >= rows.len) return true;
-    const f = (y - geometry.rowTop(rows, row, scroll)) / geometry.pitch(rows, row);
+    const f = (y - geometry.rowTop(rows, row, scroll)) / (geometry.rowHeight(rows, row) + geometry.rowGap());
     return f >= 0.5;
 }
 

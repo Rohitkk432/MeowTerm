@@ -37,6 +37,19 @@ pub const Reading = struct {
     n: u8 = 0,
     /// The agent answered that nobody is signed in.
     signed_out: bool = false,
+    /// The plan the answer itself named ("Codex Pro", "Kiro Power"); empty when it named none. Never guessed.
+    plan: [24]u8 = undefined,
+    plan_len: u8 = 0,
+
+    pub fn planText(self: *const Reading) []const u8 {
+        return self.plan[0..self.plan_len];
+    }
+
+    pub fn setPlan(self: *Reading, s: []const u8) void {
+        const n = @min(s.len, self.plan.len);
+        @memcpy(self.plan[0..n], s[0..n]);
+        self.plan_len = @intCast(n);
+    }
 
     pub fn add(self: *Reading, label: []const u8, used: f64, resets_at: i64) void {
         if (self.n >= self.wins.len) return;
@@ -107,6 +120,25 @@ pub fn claudeLabel(buf: []u8, key: []const u8) []const u8 {
 }
 
 // Codex
+
+/// The words for the plan ids the app-server schema lists (`PlanType`), "Codex Pro" and so on. Null for `unknown` and for
+/// an id this build does not know: the card then shows no plan rather than a guess.
+pub fn codexPlanName(id: []const u8) ?[]const u8 {
+    const table = [_]struct { id: []const u8, name: []const u8 }{
+        .{ .id = "free", .name = "Codex Free" },
+        .{ .id = "go", .name = "Codex Go" },
+        .{ .id = "plus", .name = "Codex Plus" },
+        .{ .id = "pro", .name = "Codex Pro" },
+        .{ .id = "prolite", .name = "Codex Pro Lite" },
+        .{ .id = "promax", .name = "Codex Pro Max" },
+        .{ .id = "team", .name = "Codex Team" },
+        .{ .id = "business", .name = "Codex Business" },
+        .{ .id = "enterprise", .name = "Codex Enterprise" },
+        .{ .id = "edu", .name = "Codex Edu" },
+    };
+    for (table) |e| if (std.mem.eql(u8, e.id, id)) return e.name;
+    return null;
+}
 
 /// The three lines sent to `codex app-server`: the handshake and the rate-limit read (`id` 2 is the one we wait for).
 pub const codex_request_file =
@@ -187,6 +219,8 @@ pub fn parseCodex(gpa: std.mem.Allocator, output: []const u8) ?Reading {
         var out = Reading{};
         const rl = result.get("rateLimits") orelse return out;
         if (rl != .object) return out;
+        // The snapshot carries the plan of the signed-in account; no file is read for it.
+        if (rl.object.get("planType")) |pt| if (pt == .string) if (codexPlanName(pt.string)) |nm| out.setPlan(nm);
         addCodexWindow(&out, rl.object.get("primary"));
         addCodexWindow(&out, rl.object.get("secondary"));
         // Extra limits (per-model buckets): every other entry of rateLimitsByLimitId, its windows named after it.
@@ -320,6 +354,80 @@ pub fn parseKiro(text_in: []const u8, now: i64) ?Reading {
     if (p < 0 or p > 1000) return null;
     var out = Reading{};
     out.add("Credits", p, resetOf(text, now));
+    if (kiroPlan(text)) |pl| out.setPlan(pl.slice());
+    return out;
+}
+
+const PlanBuf = struct {
+    b: [24]u8 = undefined,
+    n: usize = 0,
+    fn slice(self: *const PlanBuf) []const u8 {
+        return self.b[0..self.n];
+    }
+};
+
+fn isBar(c: u8) bool {
+    return c == '|';
+}
+
+/// The plan name on the card: the text after `Plan:` up to a bar or the line end, else the part of the "Estimated Usage"
+/// line that is neither the title nor the reset date (`Estimated Usage | resets on 2026-12-01 | KIRO PRO`). Shown as
+/// "Kiro Pro": words in title case, "Kiro" put in front when the card does not say it. Null when the card names no plan.
+pub fn kiroPlan(text: []const u8) ?PlanBuf {
+    var raw: []const u8 = "";
+    if (std.ascii.findIgnoreCase(text, "plan:")) |k| {
+        const rest = text[k + 5 ..];
+        const line = rest[0 .. std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len];
+        raw = line[0 .. std.mem.indexOfAny(u8, line, "|\xe2") orelse line.len];
+    } else if (std.ascii.findIgnoreCase(text, "estimated usage")) |k| {
+        const rest = text[k..];
+        const line = rest[0 .. std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len];
+        var it = std.mem.splitScalar(u8, line, '|');
+        _ = it.next();
+        while (it.next()) |part| {
+            const t = std.mem.trim(u8, part, " \t\r");
+            if (t.len == 0 or std.ascii.findIgnoreCase(t, "resets on") != null) continue;
+            raw = t;
+            break;
+        }
+    }
+    raw = std.mem.trim(u8, raw, " \t\r");
+    if (raw.len == 0 or raw.len > 20) return null;
+    var out = PlanBuf{};
+    var has_kiro = false;
+    var words = std.mem.tokenizeAny(u8, raw, " \t");
+    var tmp: [24]u8 = undefined;
+    var tn: usize = 0;
+    while (words.next()) |wd| {
+        if (std.ascii.eqlIgnoreCase(wd, "kiro")) has_kiro = true;
+        if (tn + wd.len + 1 > tmp.len) return null;
+        if (tn > 0) {
+            tmp[tn] = ' ';
+            tn += 1;
+        }
+        for (wd, 0..) |ch, i| {
+            if (!std.ascii.isPrint(ch) or ch == '[') return null;
+            tmp[tn] = if (i == 0) std.ascii.toUpper(ch) else std.ascii.toLower(ch);
+            tn += 1;
+        }
+    }
+    if (tn == 0) return null;
+    // Closed list: anything else (an overage note, another product's plan) is not shown. Extend once a live card confirms more names.
+    const known = [_][]const u8{ "Free", "Pro", "Pro+", "Power" };
+    var tier: []const u8 = tmp[0..tn];
+    if (has_kiro) {
+        if (std.mem.startsWith(u8, tier, "Kiro ")) tier = tier["Kiro ".len..] else return null;
+    }
+    var ok = false;
+    for (known) |k| {
+        if (std.mem.eql(u8, tier, k)) ok = true;
+    }
+    if (!ok) return null;
+    const prefix = if (has_kiro) "" else "Kiro ";
+    if (prefix.len + tn > out.b.len) return null;
+    @memcpy(out.b[0..prefix.len], prefix);
+    @memcpy(out.b[prefix.len .. prefix.len + tn], tmp[0..tn]);
+    out.n = prefix.len + tn;
     return out;
 }
 
@@ -376,6 +484,29 @@ test "kiro card: percent, or credits against a total; reset date; nothing found 
     try std.testing.expectApproxEqAbs(@as(f64, 25), no_pct.wins[0].used, 0.001);
     try std.testing.expectEqual(daysFromCivil(2027, 1, 1) * 86400, no_pct.wins[0].resets_at);
     try std.testing.expect(parseKiro("Welcome to Kiro\n", now) == null);
+}
+
+test "kiro plan comes from the card, in title case, with Kiro in front" {
+    try std.testing.expectEqualStrings("Kiro Power", kiroPlan("Estimated Usage | resets on 2026-12-01 | KIRO POWER\n").?.slice());
+    try std.testing.expectEqualStrings("Kiro Pro+", kiroPlan("Estimated Usage | resets on 2026-12-01 | KIRO PRO+").?.slice());
+    try std.testing.expectEqualStrings("Kiro Pro", kiroPlan("Plan: Pro\nCredits used: 1 of 2").?.slice());
+    try std.testing.expectEqualStrings("Kiro Free", kiroPlan("Plan: KIRO FREE | 3 usage breakdowns\n").?.slice());
+    try std.testing.expect(kiroPlan("Estimated Usage | resets on 2026-12-01 | Overages: Off\n") == null);
+    try std.testing.expect(kiroPlan("Plan: Q Developer Pro\n") == null);
+    try std.testing.expect(kiroPlan("Credits used: 1 of 2\n") == null);
+    try std.testing.expect(kiroPlan("Estimated Usage | resets on 2026-12-01\n") == null);
+    const r = parseKiro("Estimated Usage | resets on 2026-12-01 | KIRO POWER\n42%\n", 1_796_000_000).?;
+    try std.testing.expectEqualStrings("Kiro Power", r.planText());
+}
+
+test "codex plan comes from planType and an unknown id shows nothing" {
+    const gpa = std.testing.allocator;
+    const ok = "{\"id\":2,\"result\":{\"rateLimits\":{\"planType\":\"free\",\"primary\":{\"usedPercent\":3,\"windowDurationMins\":300,\"resetsAt\":9}}}}\n";
+    try std.testing.expectEqualStrings("Codex Free", parseCodex(gpa, ok).?.planText());
+    const none = "{\"id\":2,\"result\":{\"rateLimits\":{\"planType\":\"unknown\",\"primary\":{\"usedPercent\":3,\"windowDurationMins\":300,\"resetsAt\":9}}}}\n";
+    try std.testing.expectEqual(@as(u8, 0), parseCodex(gpa, none).?.plan_len);
+    const absent = "{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":3}}}}\n";
+    try std.testing.expectEqual(@as(u8, 0), parseCodex(gpa, absent).?.plan_len);
 }
 
 test "ring levels and back-off" {

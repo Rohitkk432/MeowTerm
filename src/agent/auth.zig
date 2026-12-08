@@ -15,6 +15,13 @@ pub const Result = struct {
     status: Status = .unknown,
     account: [96]u8 = undefined,
     account_len: u8 = 0,
+    /// "Claude Max": from Claude's `Login method:` line when it names a Claude plan. Empty otherwise.
+    plan: [24]u8 = undefined,
+    plan_len: u8 = 0,
+
+    pub fn planText(self: *const Result) []const u8 {
+        return self.plan[0..self.plan_len];
+    }
 
     pub fn accountText(self: *const Result) []const u8 {
         return self.account[0..self.account_len];
@@ -68,6 +75,25 @@ fn setAccount(r: *Result, s: []const u8) void {
     r.account_len = @intCast(n);
 }
 
+/// "Claude Max account" gives "Claude Max". Only a method that starts with "Claude " is a plan; an API key or a cloud
+/// provider is not, and leaves the plan empty.
+fn setPlan(r: *Result, v: []const u8) void {
+    var t = std.mem.trim(u8, v, " \t\r");
+    if (std.ascii.endsWithIgnoreCase(t, " account")) t = std.mem.trim(u8, t[0 .. t.len - " account".len], " ");
+    if (!std.ascii.startsWithIgnoreCase(t, "claude ") or t.len > r.plan.len or !printable(t)) return;
+    // Only a known plan word counts: "Claude Console" and "Claude API" are not plans.
+    const word = t["claude ".len..];
+    const first = word[0 .. std.mem.indexOfScalar(u8, word, ' ') orelse word.len];
+    const known = [_][]const u8{ "free", "pro", "max", "team", "enterprise" };
+    var ok = false;
+    for (known) |k| {
+        if (std.ascii.eqlIgnoreCase(first, k)) ok = true;
+    }
+    if (!ok) return;
+    @memcpy(r.plan[0..t.len], t);
+    r.plan_len = @intCast(t.len);
+}
+
 fn valueAfter(line: []const u8, key: []const u8) ?[]const u8 {
     if (line.len <= key.len or !std.ascii.eqlIgnoreCase(line[0..key.len], key)) return null;
     return std.mem.trim(u8, line[key.len..], " \t");
@@ -85,6 +111,7 @@ pub fn parse(output: []const u8) Result {
         if (line.len == 0 or std.mem.startsWith(u8, line, marker)) continue;
         if (first_line == null) first_line = line;
         if (valueAfter(line, "Email:")) |v| setAccount(&r, v);
+        if (valueAfter(line, "Login method:")) |v| setPlan(&r, v);
     }
     if (code == 0) {
         r.status = .signed_in;
@@ -109,6 +136,14 @@ test "claude signed in: exit 0 with an Email line" {
     const r = parse(out);
     try std.testing.expectEqual(Status.signed_in, r.status);
     try std.testing.expectEqualStrings("a@b.co", r.accountText());
+}
+
+test "claude plan comes from the login method line" {
+    const r = parse("Login method: Claude Max account\nEmail: a@b.co\n__MT_EXIT__0\n");
+    try std.testing.expectEqualStrings("Claude Max", r.planText());
+    try std.testing.expectEqual(@as(u8, 0), parse("Login method: Claude Console account\n__MT_EXIT__0\n").plan_len);
+    try std.testing.expectEqual(@as(u8, 0), parse("Login method: Anthropic API key\n__MT_EXIT__0\n").plan_len);
+    try std.testing.expectEqual(@as(u8, 0), parse("Email: a@b.co\n__MT_EXIT__0\n").plan_len);
 }
 
 test "codex signed out: exit 1 with Not logged in" {

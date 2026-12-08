@@ -53,11 +53,13 @@ pub fn start() void {
     u.log("ipc: listening on {s}", .{path});
 }
 
-/// A click on one of our notifications: select the tab it came from, if it still exists.
-fn clickTab(uid: u64, tab: u64) void {
+/// A click on one of our notifications: select the tab and pane it came from, if they still exist.
+/// A closed tab only brings the window forward; a closed window does nothing.
+fn clickTab(uid: u64, tab: u64, pane: u64) void {
     const w = window.byUid(uid) orelse return;
     if (w.model.tab(tab) == null) return window.bringFront(w);
     w.model.select(tab);
+    if (pane != 0) w.model.setActivePane(tab, pane);
     window.changed(w);
     window.bringFront(w);
 }
@@ -217,6 +219,14 @@ const AppHost = struct {
         const w = try win(uid);
         const p: agents.Provider = if (std.mem.eql(u8, a.provider, "claude")) .claude else if (std.mem.eql(u8, a.provider, "codex")) .codex else .kiro;
         return agents.startInNewTab(w, p, a.cwd, a.resume_id);
+    }
+
+    pub fn agentStatus(_: *AppHost, uid: u64, pane: u64, state: ?@import("../agent/reported.zig").State, text: []const u8) !void {
+        try agents.reportStatus(uid, pane, state, text);
+    }
+
+    pub fn programResume(_: *AppHost, uid: u64, pane: u64, cmd: ?[]const u8) !void {
+        try agents.reportResume(uid, pane, cmd);
     }
 
     pub fn history(_: *AppHost, a: std.mem.Allocator) ![]const ops.HistoryRow {

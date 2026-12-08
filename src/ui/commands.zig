@@ -23,6 +23,7 @@ const panel = @import("panel.zig");
 const files = @import("files.zig");
 const palette = @import("palette.zig");
 const notifications = @import("notifications.zig");
+const agentsinbox = @import("agentsinbox.zig");
 const sendsel = @import("sendsel.zig");
 const presets = @import("presets.zig");
 const boardui = @import("boardui.zig");
@@ -134,6 +135,8 @@ pub fn run(a: keys.Action) void {
         .command_palette => palette.show(w),
         .toggle_pin => togglePin(w, w.model.active),
         .open_notifications => notifications.toggle(w),
+        .open_agents_inbox => agentsinbox.toggle(w),
+        .open_agent_welcome => @import("firstrun.zig").reopen(),
         .send_selection => sendsel.showForActive(w),
         .save_preset => presets.saveFlow(w),
         .check_updates => @import("update_ui.zig").checkFromMenu(),

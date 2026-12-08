@@ -148,6 +148,8 @@ pub const Tab = struct {
     idle_since: i64 = 0,
     /// When it began to wait for the person; 0 when it does not.
     needs_since: i64 = 0,
+    /// When the last turn ended (a turn of `min_turn_s` or more); 0 until one ends. The inbox's Done group reads it.
+    finished_at: i64 = 0,
 
     pub fn isWorking(self: *const Tab) bool {
         return if (self.reading) |r| r.working else false;
@@ -166,6 +168,7 @@ pub fn step(tab: *Tab, new_in: ?Reading, now: i64) Events {
         tab.needs_alerted = false;
         tab.idle_since = 0;
         tab.needs_since = 0;
+        tab.finished_at = 0;
         return ev;
     }
     var new = new_in.?;
@@ -178,11 +181,15 @@ pub fn step(tab: *Tab, new_in: ?Reading, now: i64) Events {
         tab.last_working = now;
         if (!prev_working) {
             tab.turn_since = now;
+            tab.finished_at = 0;
             ev.started = true;
         }
         tab.needs_alerted = false;
     } else {
-        if (prev_working and tab.turn_since > 0 and now - tab.turn_since >= min_turn_s) ev.finished = true;
+        if (prev_working and tab.turn_since > 0 and now - tab.turn_since >= min_turn_s) {
+            ev.finished = true;
+            tab.finished_at = now;
+        }
         if (prev_working) tab.turn_since = 0;
         if (prev_working or tab.idle_since == 0) tab.idle_since = now;
         if (!new.needs_you) tab.needs_since = 0 else if (tab.needs_since == 0) tab.needs_since = now;
@@ -644,6 +651,18 @@ test "needs-you clock and the oldest wait" {
     try std.testing.expectEqual(@as(i64, 0), t.needs_since);
     try std.testing.expectEqual(@as(?usize, 1), oldestWaiting(&.{ 0, 40, 70 }));
     try std.testing.expectEqual(@as(?usize, null), oldestWaiting(&.{ 0, 0 }));
+}
+
+test "a finished turn is stamped and a new turn clears it" {
+    var t = Tab{};
+    _ = step(&t, reading(.claude, true), 100);
+    _ = step(&t, reading(.claude, false), 110);
+    try std.testing.expectEqual(@as(i64, 110), t.finished_at);
+    _ = step(&t, reading(.claude, true), 120);
+    try std.testing.expectEqual(@as(i64, 0), t.finished_at);
+    // A blip shorter than min_turn_s is no finish.
+    _ = step(&t, reading(.claude, false), 121);
+    try std.testing.expectEqual(@as(i64, 0), t.finished_at);
 }
 
 test "the close question names what is lost" {

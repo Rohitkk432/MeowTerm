@@ -34,6 +34,8 @@ const listed = [_]keys.Action{
     .new_window,
     .history_toggle,
     .jump_waiting,
+    .open_agents_inbox,
+    .open_agent_welcome,
     .open_notifications,
     .toggle_pin,
     .rename_tab,

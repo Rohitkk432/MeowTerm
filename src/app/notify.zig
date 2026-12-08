@@ -9,8 +9,8 @@ const policy = @import("alert_policy.zig");
 const nid = @import("notify_id.zig");
 pub const Target = nid.Target;
 
-/// Called on the main thread when a notification of ours is clicked: select that tab.
-pub var on_click: ?*const fn (win: u64, tab: u64) void = null;
+/// Called on the main thread when a notification of ours is clicked: select that tab and pane.
+pub var on_click: ?*const fn (win: u64, tab: u64, pane: u64) void = null;
 pub const Kind = policy.Kind;
 
 /// Plays a system sound by name, for the settings preview and for alerts. False when there is none of that name.
@@ -108,11 +108,17 @@ fn willPresent(_: u.Id, _: u.Sel, _: u.Id, _: u.Id, handler: *PresentBlock) call
 const DoneFn = fn (*anyopaque) callconv(.c) void;
 const DoneBlock = extern struct { isa: *const anyopaque, flags: c_int, reserved: c_int, invoke: *const DoneFn };
 
+/// What a click carries to the main thread: the target and the request identifier (to clear it).
+const Click = struct { t: Target, ident: [160:0]u8 };
+
 fn clickCb(ctx: ?*anyopaque) callconv(.c) void {
-    const t: *Target = @ptrCast(@alignCast(ctx.?));
-    defer std.heap.c_allocator.destroy(t);
+    const c: *Click = @ptrCast(@alignCast(ctx.?));
+    defer std.heap.c_allocator.destroy(c);
     u.activate();
-    if (on_click) |f| f(t.win, t.tab);
+    if (on_click) |f| f(c.t.win, c.t.tab, c.t.pane);
+    // Clear the clicked notification from the Notification Center.
+    const arr = u.cls("NSArray").msgSend(objc.Object, "arrayWithObject:", .{u.str(&c.ident).value});
+    center().msgSend(void, "removeDeliveredNotificationsWithIdentifiers:", .{arr.value});
 }
 
 // userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:
@@ -120,8 +126,11 @@ fn didReceive(_: u.Id, _: u.Sel, _: u.Id, response: u.Id, handler: *DoneBlock) c
     defer handler.invoke(handler);
     const ident = u.obj(response).msgSend(objc.Object, "notification", .{}).msgSend(objc.Object, "request", .{}).msgSend(objc.Object, "identifier", .{});
     const t = nid.parse(u.utf8(ident)) orelse return;
-    const box = std.heap.c_allocator.create(Target) catch return;
-    box.* = t;
+    const id = u.utf8(ident);
+    const box = std.heap.c_allocator.create(Click) catch return;
+    box.* = .{ .t = t, .ident = @splat(0) };
+    if (id.len >= box.ident.len) return std.heap.c_allocator.destroy(box);
+    @memcpy(box.ident[0..id.len], id);
     u.onMain(box, clickCb);
 }
 

@@ -20,9 +20,12 @@
 //!   notify(win, tab, title, body) !void    win and tab are 0 when no tab was named
 //!   agentStart(win, AgentStart) !ws.Created
 //!   history(a) ![]const HistoryRow
+//!   agentStatus(win, pane, ?State, text) !void      null state clears
+//!   programResume(win, pane, ?[]const u8) !void     null command clears
 const std = @import("std");
 const ws = @import("../model/workspace.zig");
 const proto = @import("protocol.zig");
+const reported = @import("../agent/reported.zig");
 const Out = proto.Out;
 
 pub const WinView = struct { uid: u64, key: bool, win: *const ws.Window };
@@ -58,6 +61,9 @@ pub const Error = error{
     BadColor,
     BadValue,
     BadProvider,
+    BadState,
+    BadText,
+    BadCommand,
     NoTitle,
     NoGroup,
     NoTarget,
@@ -84,6 +90,10 @@ fn errText(e: anyerror) []const u8 {
         error.BadColor => "the colour is a number from 0 to 7",
         error.BadValue => "the value has a line break, is too long, or is reserved",
         error.BadProvider => "the provider is claude, kiro or codex",
+        error.BadState => "the state is working, needs-you, done or idle (or clear)",
+        error.BadText => "the note is over 48 bytes or has a control character",
+        error.BadCommand => "the command must be one line of 1 to 300 characters without control characters",
+        error.TableFull => "too many panes already report a state or a resume command",
         error.NoTitle => "no title given",
         error.NoGroup => "no group given",
         error.NoSuchTheme => "no such theme",
@@ -217,6 +227,26 @@ fn run(comptime H: type, host: *H, arena: std.mem.Allocator, req: proto.Request,
         try out.int(made.pane);
         try out.key("window");
         try out.int(win);
+        return proto.end(out);
+    }
+    if (is(cmd, "agent.status")) {
+        const f = try findPane(try host.windows(arena), req);
+        const text = req.text orelse "";
+        if (!reported.validText(text)) return error.BadText;
+        const state: ?reported.State = if (req.clear) null else (reported.parseState(req.value orelse "") orelse return error.BadState);
+        try host.agentStatus(f.view.uid, f.pane, state, text);
+        try proto.okStart(out, req.id);
+        return proto.end(out);
+    }
+    if (is(cmd, "agent.resume")) {
+        const f = try findPane(try host.windows(arena), req);
+        var c: ?[]const u8 = null;
+        if (!req.clear) {
+            c = req.value orelse return error.BadCommand;
+            if (!reported.validCommand(c.?)) return error.BadCommand;
+        }
+        try host.programResume(f.view.uid, f.pane, c);
+        try proto.okStart(out, req.id);
         return proto.end(out);
     }
     if (is(cmd, "history")) {
@@ -797,6 +827,11 @@ pub const FakeHost = struct {
     notified: ?[]const u8 = null,
     notified_tab: u64 = 0,
     agent: ?[]const u8 = null,
+    status: ?reported.State = null,
+    status_pane: u64 = 0,
+    status_text: [48]u8 = undefined,
+    status_text_len: usize = 0,
+    resume_cmd: ?[]const u8 = null,
 
     const theme_names = [_][]const u8{ "Dracula", "Nord" };
 
@@ -812,6 +847,19 @@ pub const FakeHost = struct {
         if (self.theme) |t| self.gpa.free(t);
         if (self.notified) |t| self.gpa.free(t);
         if (self.agent) |t| self.gpa.free(t);
+        if (self.resume_cmd) |t| self.gpa.free(t);
+    }
+
+    fn agentStatus(self: *FakeHost, _: u64, pane: u64, state: ?reported.State, text: []const u8) !void {
+        self.status = state;
+        self.status_pane = pane;
+        self.status_text_len = text.len;
+        @memcpy(self.status_text[0..text.len], text);
+    }
+
+    fn programResume(self: *FakeHost, _: u64, _: u64, cmd: ?[]const u8) !void {
+        if (self.resume_cmd) |old| self.gpa.free(old);
+        self.resume_cmd = if (cmd) |c| try self.gpa.dupe(u8, c) else null;
     }
 
     fn windows(self: *FakeHost, _: std.mem.Allocator) ![]const WinView {
@@ -1210,3 +1258,27 @@ test "board commands: new, section, attach, file, undo, detach" {
 }
 
 const panes_kind_file = @import("../model/panes.zig").Kind.file;
+
+test "agent.status and agent.resume validate and reach the host" {
+    var h = FakeHost.init(std.testing.allocator);
+    defer h.deinit();
+    const t = try h.a.newTab(.{ .focus = true, .where = .end });
+    var out = Out.init(std.testing.allocator);
+    defer out.deinit();
+    var buf: [256]u8 = undefined;
+    const pane = h.a.tab(t.tab).?.active_pane;
+    _ = call(&h, try std.fmt.bufPrint(&buf, "{{\"id\":1,\"cmd\":\"agent.status\",\"from\":{d},\"pane\":{d},\"value\":\"needs-you\",\"text\":\"approve?\"}}", .{ t.tab, pane }), &out);
+    try std.testing.expectEqual(reported.State.needs_you, h.status.?);
+    try std.testing.expectEqual(pane, h.status_pane);
+    try std.testing.expectEqualStrings("approve?", h.status_text[0..h.status_text_len]);
+    _ = call(&h, try std.fmt.bufPrint(&buf, "{{\"id\":2,\"cmd\":\"agent.status\",\"from\":{d},\"clear\":true}}", .{t.tab}), &out);
+    try std.testing.expect(h.status == null);
+    var bb: [160]u8 = undefined;
+    try expectReply(&h, try std.fmt.bufPrint(&bb, "{{\"id\":3,\"cmd\":\"agent.status\",\"pane\":{d},\"value\":\"busy\"}}", .{pane}), "{\"id\":3,\"ok\":false,\"error\":\"the state is working, needs-you, done or idle (or clear)\"}");
+    _ = call(&h, try std.fmt.bufPrint(&buf, "{{\"id\":4,\"cmd\":\"agent.resume\",\"from\":{d},\"value\":\"nvim -S s.vim\"}}", .{t.tab}), &out);
+    try std.testing.expectEqualStrings("nvim -S s.vim", h.resume_cmd.?);
+    _ = call(&h, try std.fmt.bufPrint(&buf, "{{\"id\":5,\"cmd\":\"agent.resume\",\"from\":{d},\"clear\":true}}", .{t.tab}), &out);
+    try std.testing.expect(h.resume_cmd == null);
+    _ = call(&h, try std.fmt.bufPrint(&buf, "{{\"id\":6,\"cmd\":\"agent.resume\",\"from\":{d},\"value\":\"a\\nb\"}}", .{t.tab}), &out);
+    try std.testing.expect(h.resume_cmd == null);
+}

@@ -240,6 +240,8 @@ pub const sidebar = struct {
     /// Space left and right of a row: the panel inset.
     pub const list_pad: f64 = 8;
     pub const header_h: f64 = 24;
+    /// The automatic project heading above a run of tabs.
+    pub const heading_h: f64 = 22;
     /// Top bar: 4 above a 28 button.
     pub const strip_h: f64 = 32;
     pub const strip_top: f64 = 1;

@@ -49,6 +49,13 @@ pub fn foldsFile(buf: []u8) ?[:0]const u8 {
     return std.fmt.bufPrintSentinel(buf, "{s}/.config/meowterm/settings-folds.txt", .{home()}, 0) catch null;
 }
 
+/// `~/.config/meowterm/first-run-done`: exists once the first-run welcome was dismissed. Never in the Ghostty config.
+pub fn firstRunFile(buf: []u8) ?[:0]const u8 {
+    if (override) |d| return std.fmt.bufPrintSentinel(buf, "{s}/first-run-done", .{d}, 0) catch null;
+    if (std.c.getenv("XDG_CONFIG_HOME")) |x| return std.fmt.bufPrintSentinel(buf, "{s}/meowterm/first-run-done", .{std.mem.span(x)}, 0) catch null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/.config/meowterm/first-run-done", .{home()}, 0) catch null;
+}
+
 /// `~/.config/meowterm/presets.json`, or `$XDG_CONFIG_HOME/meowterm/presets.json`: the saved workspace presets, plain text.
 pub fn presetsFile(buf: []u8) ?[:0]const u8 {
     if (override) |d| return std.fmt.bufPrintSentinel(buf, "{s}/presets.json", .{d}, 0) catch null;

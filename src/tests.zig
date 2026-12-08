@@ -31,6 +31,11 @@ test {
     _ = @import("model/panecap.zig");
     _ = @import("model/palette.zig");
     _ = @import("model/inbox.zig");
+    _ = @import("model/historychips.zig");
+    _ = @import("model/agentgroups.zig");
+    _ = @import("model/gitroot.zig");
+    _ = @import("agent/program.zig");
+    _ = @import("agent/reported.zig");
     _ = @import("ui/look.zig");
     _ = @import("ipc/protocol.zig");
     _ = @import("ipc/ops.zig");
@@ -97,6 +102,7 @@ test {
     _ = @import("model/mdmetrics.zig");
     _ = @import("model/mdlayout.zig");
     _ = @import("model/viewerframe.zig");
+    _ = @import("agent/firstrun.zig");
 }
 
 // The history panel's view class once had no `mt_ptr` instance variable: every read of its state returned

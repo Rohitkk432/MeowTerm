@@ -11,9 +11,11 @@ const look = @import("look.zig");
 const draw = @import("draw.zig");
 const window = @import("window.zig");
 const overlay = @import("overlay.zig");
+const rowanim = @import("rowanim.zig");
 const ov = @import("overlay_layout.zig");
 const hl = @import("history_layout.zig");
 const history = @import("../model/history.zig");
+const chipset = @import("../model/historychips.zig");
 const manager = @import("../agent/manager.zig");
 const control = @import("../agent/control.zig");
 const chatsearch = @import("../agent/chatsearch.zig");
@@ -481,6 +483,8 @@ fn selectedSummary(s: *Ui) ?history.Summary {
 const ChipKind = enum { agent, starred, archived, deleted, scope, date, sort, expand, scope_this, scope_all, prov_claude, prov_kiro, prov_codex, empty_claude, empty_kiro, empty_codex, empty_settings, empty_clear };
 const Chip = struct { kind: ChipKind, r: u.Rect, label: [48]u8, len: usize, on: bool };
 const max_chips = 10;
+const extra_kinds = [_]ChipKind{ .deleted, .scope, .date, .sort };
+const max_extra_chips = extra_kinds.len;
 
 fn chipLabel(c: *Chip, txt: []const u8) void {
     c.len = @min(txt.len, c.label.len);
@@ -586,8 +590,7 @@ fn extraChips(s: *Ui, out: []Chip) usize {
     var n: usize = 0;
     var x: f64 = hl.pad();
     const y: f64 = hl.modalHeaderH() + hl.gap() + hl.searchH() + hl.gap();
-    const kinds = [_]ChipKind{ .deleted, .scope, .date, .sort };
-    for (kinds) |k| {
+    for (extra_kinds) |k| {
         var c = Chip{ .kind = k, .r = undefined, .label = undefined, .len = 0, .on = k == .deleted and s.view == .deleted };
         chipLabel(&c, switch (k) {
             .deleted => "Deleted",
@@ -625,18 +628,24 @@ fn chips(s: *Ui, out: *[max_chips]Chip) usize {
 /// choice of one; Claude and Kiro each switch on and off.
 fn panelChips(s: *Ui, out: []Chip) usize {
     const w = window.byUid(s.uid);
-    const all_kinds = [_]ChipKind{ .scope_this, .scope_all, .prov_claude, .prov_kiro, .prov_codex };
-    const all_labels = [_][]const u8{ "This folder", "All", "Claude", "Kiro", "Codex" };
     // Codex has a chip only once it is switched on in Settings > Agents.
-    const count: usize = if (manager.enabled(.codex)) 5 else 4;
-    const kinds = all_kinds[0..count];
-    const labels = all_labels[0..count];
+    var kinds: [chipset.max_panel]chipset.Kind = undefined;
+    const count = chipset.panelKinds(manager.enabled(.codex), &kinds);
     const y = hl.pad() + hl.searchH() + hl.gap();
     var x: f64 = hl.pad();
-    for (kinds, labels, 0..) |k, label, i| {
+    for (kinds[0..count], 0..) |pk, i| {
+        const label = chipset.label(pk);
+        const k: ChipKind = switch (pk) {
+            .scope_this => .scope_this,
+            .scope_all => .scope_all,
+            .prov_claude => .prov_claude,
+            .prov_kiro => .prov_kiro,
+            .prov_codex => .prov_codex,
+        };
         var c = Chip{ .kind = k, .r = undefined, .label = undefined, .len = 0, .on = switch (k) {
-            .scope_this => !s.scope_all,
-            .scope_all => s.scope_all,
+            // One choice in the row: a provider chip replaces the scope chips' highlight.
+            .scope_this => s.provider == null and !s.scope_all,
+            .scope_all => s.provider == null and s.scope_all,
             .prov_claude => s.provider == .claude,
             .prov_codex => s.provider == .codex,
             else => s.provider == .kiro,
@@ -644,13 +653,14 @@ fn panelChips(s: *Ui, out: []Chip) usize {
         chipLabel(&c, label);
         // "This folder" has nothing to show in a window without a folder.
         if (k == .scope_this and w != null and w.?.model.folder == null) c.on = false;
-        const wd = textChipW(label, null);
+        // Measured in the face the chip is drawn in, so the highlighted (medium) chip is not cut or off-centre.
+        const wd = textChipW(label, null) + (if (c.on) @as(f64, 4) else @as(f64, 0));
         if (i == 2) x += look.history.meta_gap;
         c.r = .{ .x = x, .y = y, .w = wd, .h = hl.filterH() };
         x += wd + look.space.sm;
         out[i] = c;
     }
-    return kinds.len;
+    return count;
 }
 
 /// A filter chip of the panel: teal wash and teal text while on, quiet secondary text off.
@@ -766,7 +776,10 @@ fn emptyChips(s: *const Ui, out: *[3]Chip) usize {
 fn drawEmpty(s: *const Ui, g: hl.ListGeom, p: theme.Palette) void {
     const cause = emptyCause(s);
     const lw = listW(s);
-    draw.pawMark(lw / 2, g.top + z(18), z(24), p.tertiary, 0.7);
+    // A real loader while the listing runs; the paw only when the list is truly empty. Drawn when the panel redraws (no timer).
+    if (cause == .loading) {
+        draw.spinner(lw / 2, g.top + z(18), z(22), p.tertiary, if (overlay.reduceMotion()) 0 else rowanim.spinnerStep(u.nowMs()));
+    } else draw.pawMark(lw / 2, g.top + z(18), z(24), p.tertiary, 0.7);
     draw.textWrappedCentered(history.emptyTitle(cause), .{ .x = hl.pad(), .y = g.top + z(40), .w = lw - 2 * hl.pad(), .h = z(20) }, z(look.font.body), p.text, .medium);
     draw.textWrappedCentered(history.emptyBody(cause), .{ .x = hl.pad() + z(8), .y = g.top + z(60), .w = lw - 2 * hl.pad() - z(16), .h = z(36) }, z(look.font.label), p.secondary, .regular);
     var cs: [3]Chip = undefined;
@@ -795,11 +808,11 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const nw = wellChips(s, &cs);
     for (cs[0..nw]) |c| drawIconChip(s, c, p);
     if (s.modal) {
-        var ex: [4]Chip = undefined;
+        var ex: [max_extra_chips]Chip = undefined;
         const ne = extraChips(s, &ex);
         for (ex[0..ne]) |c| drawTextChip(c.r, c.label[0..c.len], null, c.on, false, false, p);
     } else {
-        var pc: [4]Chip = undefined;
+        var pc: [chipset.max_panel]Chip = undefined;
         const np = panelChips(s, &pc);
         for (pc[0..np]) |c| drawFilterChip(c, p);
     }
@@ -1207,10 +1220,12 @@ fn chipClick(s: *Ui, w: *Win, c: Chip) void {
         .scope_this => {
             if (w.model.folder == null) return;
             s.scope_all = false;
+            s.provider = null;
             refresh(s);
         },
         .scope_all => {
             s.scope_all = true;
+            s.provider = null;
             refresh(s);
         },
         .empty_claude, .empty_kiro, .empty_codex => {
@@ -1240,6 +1255,8 @@ fn chipClick(s: *Ui, w: *Win, c: Chip) void {
                 else => .kiro,
             };
             s.provider = if (s.provider == p) null else p;
+            // The row is one choice: a provider chip means "this agent, in every folder"; switching it off returns to All.
+            if (s.provider != null) s.scope_all = true;
             refresh(s);
         },
         .agent => {

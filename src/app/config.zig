@@ -67,6 +67,10 @@ pub const Config = struct {
     sidebar_visible: bool = true,
     sidebar_width: f64 = 220,
     sidebar_theme: SidebarTheme = .terminal,
+    /// Automatic project headings in the sidebar, from each folder's git repository (default off).
+    sidebar_projects: bool = false,
+    /// Light themes: a pale sidebar and one white pill for the selected row (default off).
+    sidebar_light_pill: bool = false,
     tab_title: TabTitle = .terminal,
     /// the reference design marks a tab with the `terminal` symbol; numbers are an option.
     tab_numbering: bool = false,
@@ -244,6 +248,10 @@ fn applyKey(cfg: *Config, a: std.mem.Allocator, binds: *std.ArrayList(keys.Bind)
         cfg.sidebar_width = w;
     } else if (eql(u8, key, "sidebar-position")) {
         if (!eql(u8, value, "left")) return "only left is supported";
+    } else if (eql(u8, key, "sidebar-projects")) {
+        cfg.sidebar_projects = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "sidebar-light-pill")) {
+        cfg.sidebar_light_pill = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "sidebar-theme")) {
         cfg.sidebar_theme = std.meta.stringToEnum(SidebarTheme, value) orelse return "expected terminal or system";
     } else if (eql(u8, key, "tab-title")) {

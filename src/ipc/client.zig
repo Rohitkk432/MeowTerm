@@ -10,6 +10,7 @@
 //!   meow group new|add|remove|rename|color|icon|fold|unfold|ungroup ...
 //!   meow notify TITLE [BODY] [--tab ID]
 //!   meow agent claude|kiro|codex [--resume ID] [--cwd D]     meow history [--json]
+//!   meow status working|needs-you|done|idle [TEXT] | clear     meow resume set COMMAND... | clear
 //!   meow theme ls|current|set NAME   meow reload   meow open DIR   meow events [--type T]
 //!
 //! A command without an ID acts on the tab it runs in (MEOWTERM_TAB). `--json` prints the raw reply.
@@ -60,6 +61,8 @@ pub const usage =
     \\  notify TITLE [BODY] [--tab ID]        post a notification that selects the tab when clicked
     \\  agent claude|kiro|codex [--resume ID] [--cwd D]   open a tab and start the agent
     \\  history [--json]                      list agent sessions
+    \\  status working|needs-you|done|idle [TEXT]   report this pane's state (clear: back to detection)
+    \\  resume set COMMAND... | clear                the line to run again here after a restart (asks once)
     \\  send [ID] TEXT [--enter] [--pane P]         type text into a tab's pane
     \\  theme ls | current | set NAME
     \\  reload                                      reload both config files
@@ -173,6 +176,8 @@ fn planInner(arena: std.mem.Allocator, args_in: []const []const u8, env: Env, er
     if (std.mem.eql(u8, c0, "file")) return planFile(arena, rest, env, json, err);
     if (std.mem.eql(u8, c0, "notify")) return planNotify(arena, rest, env, json, err);
     if (std.mem.eql(u8, c0, "agent")) return planAgent(arena, rest, env, json, err);
+    if (std.mem.eql(u8, c0, "status")) return planStatus(arena, rest, env, json, err);
+    if (std.mem.eql(u8, c0, "resume")) return planResume(arena, rest, env, json, err);
     if (std.mem.eql(u8, c0, "history")) {
         if (rest.len != 0) return fail(err, "history takes no arguments");
         var b = try Builder.begin(arena, "history", env);
@@ -540,6 +545,34 @@ fn planNotify(arena: std.mem.Allocator, rest: []const []const u8, env: Env, json
     if (pos.items.len < 1 or pos.items.len > 2) return fail(err, "notify takes TITLE [BODY]");
     try b.string("title", pos.items[0]);
     if (pos.items.len == 2) try b.string("text", pos.items[1]);
+    return .{ .kind = .silent, .request = try b.done(), .json = json };
+}
+
+/// `meow status working|needs-you|done|idle [TEXT]` or `meow status clear`: what the program in this pane is doing.
+fn planStatus(arena: std.mem.Allocator, rest: []const []const u8, env: Env, json: bool, err: *[]const u8) !Plan {
+    if (rest.len == 0 or rest.len > 2) return fail(err, "status needs working, needs-you, done, idle or clear, then an optional note");
+    var b = try Builder.begin(arena, "agent.status", env);
+    if (env.pane) |p| try b.num("pane", p);
+    if (std.mem.eql(u8, rest[0], "clear")) {
+        if (rest.len != 1) return fail(err, "status clear takes no note");
+        try b.flag("clear");
+    } else {
+        try b.string("value", rest[0]);
+        if (rest.len == 2) try b.string("text", rest[1]);
+    }
+    return .{ .kind = .silent, .request = try b.done(), .json = json };
+}
+
+/// `meow resume set COMMAND...` or `meow resume clear`: the line to run again in this pane after a restart.
+fn planResume(arena: std.mem.Allocator, rest: []const []const u8, env: Env, json: bool, err: *[]const u8) !Plan {
+    if (rest.len == 0) return fail(err, "resume needs set COMMAND or clear");
+    var b = try Builder.begin(arena, "agent.resume", env);
+    if (env.pane) |p| try b.num("pane", p);
+    if (std.mem.eql(u8, rest[0], "clear") and rest.len == 1) {
+        try b.flag("clear");
+    } else if (std.mem.eql(u8, rest[0], "set") and rest.len >= 2) {
+        try b.string("value", try std.mem.join(arena, " ", rest[1..]));
+    } else return fail(err, "resume needs set COMMAND or clear");
     return .{ .kind = .silent, .request = try b.done(), .json = json };
 }
 
@@ -1017,4 +1050,15 @@ test "board and file commands plan their requests" {
     try std.testing.expectEqualStrings("{\"id\":1,\"cmd\":\"file.open\",\"from\":7,\"path\":\"/work/a.txt\"}", t.run(a, &.{ "file", "a.txt" }, env).?.request);
     try std.testing.expectEqualStrings("{\"id\":1,\"cmd\":\"file.open\",\"from\":7,\"board\":9,\"path\":\"/x/a.txt\"}", t.run(a, &.{ "file", "/x/a.txt", "--board", "9" }, env).?.request);
     try std.testing.expect(t.run(a, &.{ "board", "ls" }, env).?.json);
+}
+
+test "status and resume plans carry the pane they run in" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const env = Env{ .tab = 7, .pane = 8, .cwd = "/work" };
+    try std.testing.expectEqualStrings("{\"id\":1,\"cmd\":\"agent.status\",\"from\":7,\"pane\":8,\"value\":\"needs-you\",\"text\":\"ok?\"}", tplan(a, &.{ "status", "needs-you", "ok?" }, env).?.request);
+    try std.testing.expectEqualStrings("{\"id\":1,\"cmd\":\"agent.status\",\"from\":7,\"pane\":8,\"clear\":true}", tplan(a, &.{ "status", "clear" }, env).?.request);
+    try std.testing.expectEqualStrings("{\"id\":1,\"cmd\":\"agent.resume\",\"from\":7,\"pane\":8,\"value\":\"nvim -S s.vim\"}", tplan(a, &.{ "resume", "set", "nvim", "-S", "s.vim" }, env).?.request);
+    try std.testing.expectEqualStrings("resume needs set COMMAND or clear", tfail(a, &.{ "resume", "set" }, env));
 }

@@ -603,7 +603,13 @@ fn foldDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             var out: [160]u8 = undefined;
             const r = std.fmt.bufPrint(&out, "Signed in as {s}", .{t[at + sep.len ..]}) catch t;
             @memcpy(sb[0..r.len], r);
-            break :blk sb[0..r.len];
+            const plan = agents.planOf(p);
+            if (plan.len == 0) break :blk sb[0..r.len];
+            var pb: [200]u8 = undefined;
+            const withp = std.fmt.bufPrint(&pb, "{s} \u{b7} {s}", .{ plan, r }) catch r;
+            const wn = @min(withp.len, sb.len);
+            @memcpy(sb[0..wn], withp[0..wn]);
+            break :blk sb[0..wn];
         }
         break :blk t;
     } else fold_note[@intFromEnum(f)][0..fold_note_len[@intFromEnum(f)]];

@@ -10,6 +10,7 @@ const u = @import("../app/objc_util.zig");
 const applog = @import("../app/log.zig");
 const objc = u.objc;
 const ws = @import("../model/workspace.zig");
+const groups = @import("../model/agentgroups.zig");
 const window = @import("../ui/window.zig");
 const overlay = @import("../ui/overlay.zig");
 const resources = @import("../app/resources.zig");
@@ -26,10 +27,12 @@ const control = @import("control.zig");
 const st = @import("state.zig");
 const fsutil = @import("fsutil.zig");
 const procinfo = @import("procinfo.zig");
+const program = @import("program.zig");
 const listing = @import("listing.zig");
 const trustfile = @import("trustfile.zig");
 const usage = @import("usage.zig");
 const restore_match = @import("restore_match.zig");
+const reported = @import("reported.zig");
 const subagents = @import("subagents.zig");
 const rules = @import("tailrules.zig");
 const proto = @import("../ipc/protocol.zig");
@@ -250,6 +253,13 @@ pub fn entryOfTab(w: *Win, tab: ws.Id) ?*Entry {
     return null;
 }
 
+/// What the agent in pane `pane` is doing, or null for a plain pane.
+pub fn paneState(w: *Win, pane: ws.Id) ?st.RowState {
+    const e = find(w.uid, pane) orelse return null;
+    if (e.reading() == null) return null;
+    return st.rowState(e.state);
+}
+
 /// The agent running in pane `pane` of `w`, if there is one.
 pub fn providerOfPane(w: *Win, pane: ws.Id) ?Provider {
     const e = find(w.uid, pane) orelse return null;
@@ -367,6 +377,135 @@ pub fn waiting(w: *Win) Waiting {
         }
     }
     return out;
+}
+
+/// Running agents in every window: how many work and how many wait for the person. The title-row chip reads it.
+pub fn census() groups.Counts {
+    const Sink = struct {
+        c: groups.Counts = .{},
+        fn add(self: *@This(), it: InboxItem) void {
+            if (it.group == .needs_you) self.c.needs_you += 1 else if (it.group == .working) self.c.working += 1;
+        }
+    };
+    var sink = Sink{};
+    eachItem(&sink);
+    return sink.c;
+}
+
+fn liveTab(e: *const Entry) bool {
+    const w = window.byUid(e.uid) orelse return false;
+    return !w.dead and w.model.tab(e.tab) != null;
+}
+
+/// One agent for the inbox: where it is and what it is doing. `ref` locates the tab to jump to. A pane that only reports
+/// a state over the socket (`meow status`) has no provider.
+pub const InboxItem = struct {
+    uid: u64,
+    tab: ws.Id,
+    pane: ws.Id,
+    provider: ?Provider,
+    group: groups.Group,
+    /// When the state began; 0 when unknown.
+    since: i64,
+    /// The note from `meow status`, empty when none.
+    note: [reported.max_text]u8 = undefined,
+    note_len: u8 = 0,
+
+    pub fn noteText(self: *const InboxItem) []const u8 {
+        return self.note[0..self.note_len];
+    }
+};
+
+fn itemBefore(_: void, a: InboxItem, b: InboxItem) bool {
+    return groups.rowBefore({}, .{ .group = a.group, .since = a.since, .ref = 0 }, .{ .group = b.group, .since = b.since, .ref = 0 });
+}
+
+fn withNote(it: InboxItem, rp: ?*const reported.Report) InboxItem {
+    var out = it;
+    if (rp) |r| {
+        out.note_len = r.len;
+        @memcpy(out.note[0..r.len], r.note());
+    }
+    return out;
+}
+
+fn itemOf(e: *const Entry, r: anytype, now: i64) InboxItem {
+    const g = groups.classify(.{ .needs_you = r.needs_you, .working = r.working, .finished_at = e.state.finished_at }, now);
+    const since = switch (g) {
+        .needs_you => e.state.needs_since,
+        .working => e.state.turn_since,
+        .done => e.state.finished_at,
+        .idle => e.state.idle_since,
+    };
+    return withNote(.{ .uid = e.uid, .tab = e.tab, .pane = e.pane, .provider = r.provider, .group = g, .since = since }, reports.get(e.uid, e.pane));
+}
+
+fn reportItem(rp: *const reported.Report, tab: ws.Id) InboxItem {
+    const g: groups.Group = switch (rp.state) {
+        .needs_you => .needs_you,
+        .working => .working,
+        .done => .done,
+        .idle => .idle,
+    };
+    return withNote(.{ .uid = rp.uid, .tab = tab, .pane = rp.pane, .provider = null, .group = g, .since = rp.since }, rp);
+}
+
+/// Every agent and every pane that reports a state, once each: an agent with a reading stands for its pane (a report
+/// already changed its reading in `pollPane`), and a report on a pane with no agent stands for itself.
+fn eachItem(sink: anytype) void {
+    const now = fsutil.now();
+    for (entries.items) |e| {
+        const r = e.reading() orelse continue;
+        if (!e.state.polled or !liveTab(e)) continue;
+        sink.add(itemOf(e, r, now));
+    }
+    for (reports.rows[0..reports.n]) |*rp| {
+        if (find(rp.uid, rp.pane)) |e| if (e.reading() != null and e.state.polled) continue;
+        const w = window.byUid(rp.uid) orelse continue;
+        if (w.dead) continue;
+        const tab = w.model.tabOfPane(rp.pane) orelse continue;
+        sink.add(reportItem(rp, tab));
+    }
+}
+
+/// Every running agent of every window, sorted by group (see `groups.rowBefore`). When there are more than
+/// `out.len`, the ones that sort last are dropped, so a needs-you agent is never cut for a quieter one.
+pub fn inboxItems(out: []InboxItem) usize {
+    const Sink = struct {
+        out: []InboxItem,
+        n: usize = 0,
+        fn add(self: *@This(), it: InboxItem) void {
+            if (self.n < self.out.len) {
+                self.out[self.n] = it;
+                self.n += 1;
+                return;
+            }
+            var worst: usize = 0;
+            for (self.out[1..self.n], 1..) |o, k| if (itemBefore({}, self.out[worst], o)) {
+                worst = k;
+            };
+            if (itemBefore({}, it, self.out[worst])) self.out[worst] = it;
+        }
+    };
+    var sink = Sink{ .out = out };
+    eachItem(&sink);
+    std.mem.sort(InboxItem, out[0..sink.n], {}, itemBefore);
+    return sink.n;
+}
+
+/// A hash of what the inbox and the count show (who, which group, since when, which note). Equal hashes mean nothing to redraw.
+pub fn inboxSignature() u64 {
+    const Sink = struct {
+        h: std.hash.Wyhash,
+        fn add(self: *@This(), it: InboxItem) void {
+            const prov: u64 = if (it.provider) |p| @intFromEnum(p) + 1 else 0;
+            self.h.update(std.mem.asBytes(&.{ it.uid, it.pane, @as(u64, @intFromEnum(it.group)), @as(u64, @bitCast(it.since)), prov }));
+            self.h.update(it.noteText());
+        }
+    };
+    var sink = Sink{ .h = std.hash.Wyhash.init(0x6d656f77) };
+    eachItem(&sink);
+    return sink.h.final();
 }
 
 /// An agent tab that has been idle long enough to offer closing.
@@ -495,6 +634,16 @@ pub fn sidebarInfo(w: *Win, tab: ws.Id, buf: []u8) ?SidebarInfo {
 }
 
 /// An agent turn finished, or an agent asks for you: one line for the notifications centre ("Claude · api").
+/// A banner for a finished or waiting agent, only when the user is not looking at it. A click selects its tab and pane.
+fn postBanner(w: *Win, e: *const Entry, bg: bool, what: []const u8) void {
+    if (!bg or u.test_mode) return;
+    const r = e.reading() orelse return;
+    var buf: [96]u8 = undefined;
+    const title = std.fmt.bufPrint(&buf, "{s} {s}", .{ st.nameOf(r.provider), what }) catch return;
+    const folder = if (w.model.paneRef(e.pane)) |p| (if (p.cwd) |c| std.fs.path.basename(c) else "") else "";
+    notify.post(title, folder, .{ .win = w.uid, .tab = e.tab, .pane = e.pane });
+}
+
 fn recordEvent(w: *Win, e: *const Entry, kind: inbox.Kind) void {
     const r = e.reading() orelse return;
     const folder = if (w.model.paneRef(e.pane)) |p| (if (p.cwd) |c| std.fs.path.basename(c) else "") else "";
@@ -511,7 +660,9 @@ pub fn start() void {
     started = true;
     loadStore();
     loadRestore();
+    loadResumes();
     u.onMainAfter(2500, null, restoreCb);
+    u.onMainAfter(2700, null, resumeRestoreCb);
     u.onMainAfter(1000, null, tickCb);
 }
 
@@ -560,6 +711,7 @@ pub fn tick() void {
     }
     // Entries of panes that no longer exist.
     var i: usize = 0;
+    var gone = false;
     while (i < entries.items.len) {
         const e = entries.items[i];
         const alive = if (window.byUid(e.uid)) |w| w.surfaces.contains(e.pane) else false;
@@ -568,13 +720,71 @@ pub fn tick() void {
             freeTouches(e);
             gpa.destroy(e);
             _ = entries.swapRemove(i);
+            gone = true;
         } else i += 1;
     }
+    // The count, the inbox and the pulse baseline follow the entry list; tell one window (the callback dedupes by signature).
+    if (pruneReports()) gone = true;
+    if (gone) for (window.wins.items) |w| if (!w.dead) {
+        if (on_change) |f| f(w);
+        break;
+    };
+    pruneProgs();
+    saveResumes();
     runQueues();
     saveAgentTabs();
     updateAwake(now);
     refreshUsageIfDue(now);
     authTick(now);
+}
+
+// The program in a plain terminal pane (nvim, docker, git), for the sidebar row. Kept only while one runs; the system is asked
+// for the executable path only when the foreground pid changes, on the poll that already reads that pid.
+
+const Prog = struct { uid: u64, pane: ws.Id, pid: i64, name: [24]u8 = undefined, len: u8 = 0 };
+var progs: std.ArrayList(Prog) = .empty;
+
+fn progIndex(uid: u64, pane: ws.Id) ?usize {
+    for (progs.items, 0..) |p, i| if (p.uid == uid and p.pane == pane) return i;
+    return null;
+}
+
+fn trackProgram(w: *Win, pane: ws.Id, fg: i64) void {
+    const at = progIndex(w.uid, pane);
+    if (at) |i| if (progs.items[i].pid == fg) return;
+    if (at == null and fg <= 0) return;
+    var name: ?[]const u8 = null;
+    var pb: [1024]u8 = undefined;
+    if (fg > 0) if (procinfo.exePath(fg, &pb)) |exe| {
+        name = program.nameOf(exe);
+    };
+    // A shell (or unreadable) pid keeps a record with len 0, so the next poll with the same pid returns above without a syscall.
+    var rec = Prog{ .uid = w.uid, .pane = pane, .pid = fg };
+    if (name) |nm| {
+        const n = @min(nm.len, rec.name.len);
+        @memcpy(rec.name[0..n], nm[0..n]);
+        rec.len = @intCast(n);
+    }
+    const had_name = if (at) |i| progs.items[i].len > 0 else false;
+    if (at) |i| progs.items[i] = rec else progs.append(gpa, rec) catch return;
+    if (rec.len > 0 or had_name) @import("../ui/sidebar.zig").redraw(w);
+}
+
+/// The program running in a tab's active pane when it is not a shell and not an agent.
+pub fn programOf(w: *Win, tab: ws.Id) ?[]const u8 {
+    const t = w.model.tab(tab) orelse return null;
+    const i = progIndex(w.uid, t.active_pane) orelse return null;
+    if (progs.items[i].len == 0) return null;
+    return progs.items[i].name[0..progs.items[i].len];
+}
+
+fn pruneProgs() void {
+    var i: usize = 0;
+    while (i < progs.items.len) {
+        const p = progs.items[i];
+        const alive = if (window.byUid(p.uid)) |w| w.surfaces.contains(p.pane) else false;
+        if (alive) i += 1 else _ = progs.swapRemove(i);
+    }
 }
 
 fn pollPane(w: *Win, pane: ws.Id, s: *Surface, now: i64) void {
@@ -584,6 +794,7 @@ fn pollPane(w: *Win, pane: ws.Id, s: *Surface, now: i64) void {
     const cur_alive = if (cur) |c| fsutil.alive(c.pid) else false;
     const fg_provider: ?Provider = if (cur != null and cur_alive) null else if (fg > 0) foregroundProvider(fg) else null;
     const att = st.nextAttach(cur, fg, fg_provider, cur_alive);
+    trackProgram(w, pane, if (att == null) fg else 0);
     if (att == null) {
         if (existing) |e| {
             _ = st.step(&e.state, null, now);
@@ -636,18 +847,25 @@ fn pollPane(w: *Win, pane: ws.Id, s: *Surface, now: i64) void {
     e.tick_no +%= 1;
     const visible = w.model.active == s.tab;
     var r = read(e, w, s, att.?, visible);
+    // A state the program reported for this pane wins over the file and screen reading while it is set.
+    const rep = reports.get(w.uid, pane);
+    if (rep) |rp| if (r) |*rr| applyReport(rr, rp);
     const before_working = e.state.isWorking();
     const ev = st.step(&e.state, r, now);
-    _ = &r;
+    if (rep) |rp| if (rp.state == .done) {
+        e.state.finished_at = rp.since;
+    };
     const bg = !visible or !(u.app().getProperty(bool, "isActive"));
     if (ev.finished) {
         recordEvent(w, e, .finished);
         notify.alert(.finished, bg);
+        postBanner(w, e, bg, "finished");
         if (cfg().agent_kiro_checkpoint) checkpointIfDue(e, s);
     }
     if (ev.needs_you) {
         recordEvent(w, e, .needs_approval);
         notify.alert(.approval, bg);
+        postBanner(w, e, bg, "needs you");
     }
     if (e.reading()) |rd| {
         const high = if (rd.context) |c| c >= st.ctx_danger else false;
@@ -2769,6 +2987,8 @@ pub const AuthState = struct {
     status: auth.Status = .unknown,
     account: [96]u8 = undefined,
     account_len: u8 = 0,
+    plan: [24]u8 = undefined,
+    plan_len: u8 = 0,
     checked_at: i64 = 0,
     busy: bool = false,
     /// A check ended without a usable answer (CLI missing, timeout): the chip says unknown.
@@ -2780,6 +3000,17 @@ pub const AuthState = struct {
 };
 
 var auth_states = [3]AuthState{ .{}, .{}, .{} };
+
+/// The plan an agent's own answers named, or empty: Claude from `claude auth status`, Codex and Kiro from the usage reading
+/// they already give. Nothing is read for it and nothing is guessed. The text is valid until the next read finishes.
+pub fn planOf(p: Provider) []const u8 {
+    if (p == .claude) {
+        const a = &auth_states[@intFromEnum(p)];
+        return if (a.status == .signed_in) a.plan[0..a.plan_len] else "";
+    }
+    const rd = if (meters[@intFromEnum(p)].reading) |*r| r else return "";
+    return if (rd.signed_out) "" else rd.planText();
+}
 
 /// The agent whose account chip is the `i`-th in the title row: the ones that are switched on, Claude, Codex, Kiro.
 pub fn chipProvider(i: usize) ?Provider {
@@ -2874,10 +3105,13 @@ fn authDone(ctx: ?*anyopaque) callconv(.c) void {
         s.failed = r.status == .unknown;
         s.account_len = r.account_len;
         @memcpy(s.account[0..r.account_len], r.account[0..r.account_len]);
+        s.plan_len = r.plan_len;
+        @memcpy(s.plan[0..r.plan_len], r.plan[0..r.plan_len]);
     } else {
         s.status = .unknown;
         s.failed = true;
         s.account_len = 0;
+        s.plan_len = 0;
     }
     for (window.wins.items) |w| if (!w.dead) {
         if (on_change) |f| f(w);
@@ -3008,7 +3242,7 @@ fn readLoginPath() void {
 }
 
 /// Whether `name` sits in the shell's PATH, the app's own PATH, or a folder installers use.
-fn cliExists(name: []const u8) bool {
+pub fn cliExists(name: []const u8) bool {
     if (loginPath()) |p| if (control.pathHas(p, name, isExecutable)) return true;
     if (fsutil.env("PATH")) |p| if (control.pathHas(p, name, isExecutable)) return true;
     const home = fsutil.home();
@@ -3425,4 +3659,268 @@ fn saveAgentTabs() void {
         saved_hash = hash;
         saved_hash_valid = true;
     }
+}
+
+// Reports from programs (`meow status`, `meow resume`). The tables live in reported.zig; this is the wiring.
+//
+// A state reported for a pane wins over the file and screen detection for that pane only, while it is set (until
+// `meow status clear` or the pane closes). For an agent pane it replaces working and needs-you in the reading before
+// `st.step`, so the sidebar, the inbox, the count and the alerts all follow it. A pane with no agent is listed on its own.
+// Nothing here owns a timer: a changed report asks the UI to redraw once, and `onAgentChange` compares signatures.
+
+var reports = reported.Reports{};
+var resumes = reported.Resumes{};
+
+pub const ReportError = error{ NoSuchWindow, TableFull };
+
+/// Sets (`state` given) or clears (null) the state a pane reports. A repeated identical report does nothing.
+pub fn reportStatus(uid: u64, pane: ws.Id, state: ?reported.State, text: []const u8) ReportError!void {
+    const w = window.byUid(uid) orelse return error.NoSuchWindow;
+    const changed = if (state) |s| try reports.set(uid, pane, s, text, fsutil.now()) else reports.clear(uid, pane);
+    if (!changed) return;
+    @import("../ui/sidebar.zig").redraw(w);
+    if (on_change) |f| f(w);
+}
+
+/// What the pane in the active position of `tab` reported, when no agent runs there (the sidebar dot for plain tabs).
+pub fn reportedTabState(w: *Win, tab: ws.Id) ?reported.State {
+    const t = w.model.tab(tab) orelse return null;
+    if (find(w.uid, t.active_pane)) |e| if (e.reading() != null) return null;
+    const r = reports.get(w.uid, t.active_pane) orelse return null;
+    return r.state;
+}
+
+/// Puts a reported state into a reading: working and needs-you follow it; done and idle mean neither.
+fn applyReport(r: *st.Reading, rp: *const reported.Report) void {
+    r.working = rp.state == .working;
+    r.needs_you = rp.state == .needs_you;
+}
+
+/// Drops reports and resume commands of panes that are gone. True when a report went (the count may change).
+fn pruneReports() bool {
+    var gone = false;
+    var i: usize = 0;
+    while (i < reports.n) {
+        const r = reports.rows[i];
+        const alive = if (window.byUid(r.uid)) |w| w.surfaces.contains(r.pane) else false;
+        if (alive) i += 1 else {
+            _ = reports.clear(r.uid, r.pane);
+            gone = true;
+        }
+    }
+    i = 0;
+    while (i < resumes.n) {
+        const r = resumes.rows[i];
+        const alive = if (window.byUid(r.uid)) |w| w.surfaces.contains(r.pane) else false;
+        if (alive) i += 1 else _ = resumes.clear(r.uid, r.pane);
+    }
+    return gone;
+}
+
+// Program resume. `meow resume set CMD` records the command a pane's program wants after a restart; the records are kept in
+// `program-resume.json` (window and tab place, folder, command). After the next launch each record is matched to its tab the
+// way agent tabs are (`restore_match`). A command runs only after the person confirmed it once; the confirmed commands are
+// kept in `resume-approved.txt`, and a command not in it asks first. Nothing is typed without that answer.
+
+const ResumeRec = struct { win: usize, tab: usize, cwd: [300]u8 = undefined, cwd_len: u16 = 0, wfolder: [300]u8 = undefined, wfolder_len: u16 = 0, cmd: [reported.max_command]u8 = undefined, cmd_len: u16 = 0 };
+var resume_recs: std.ArrayList(ResumeRec) = .empty;
+var resume_restore_done = false;
+var resume_saved_hash: u64 = 0;
+
+pub fn reportResume(uid: u64, pane: ws.Id, cmd: ?[]const u8) ReportError!void {
+    _ = window.byUid(uid) orelse return error.NoSuchWindow;
+    if (cmd) |c| {
+        _ = try resumes.set(uid, pane, c);
+    } else _ = resumes.clear(uid, pane);
+}
+
+fn resumeFile(buf: []u8) ?[:0]const u8 {
+    return supportPath(buf, "program-resume.json");
+}
+
+fn saveResumes() void {
+    if (!resume_restore_done) return;
+    var h = std.hash.Wyhash.init(1);
+    for (resumes.rows[0..resumes.n]) |r| {
+        const w = window.byUid(r.uid) orelse continue;
+        const t = w.model.tabOfPane(r.pane) orelse continue;
+        const ti = flatIndex(w, t) orelse continue;
+        const wi = std.mem.indexOfScalar(*Win, window.wins.items, w) orelse continue;
+        h.update(std.mem.asBytes(&wi));
+        h.update(std.mem.asBytes(&ti));
+        h.update(r.command());
+        h.update("\x00");
+        if (w.model.paneRef(r.pane)) |p| if (p.cwd) |c| h.update(c);
+        h.update("\x01");
+    }
+    const hash = h.final();
+    if (hash == resume_saved_hash) return;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    out.append(gpa, '[') catch return;
+    var first = true;
+    for (resumes.rows[0..resumes.n]) |r| {
+        const w = window.byUid(r.uid) orelse continue;
+        const t = w.model.tabOfPane(r.pane) orelse continue;
+        const ti = flatIndex(w, t) orelse continue;
+        const wi = std.mem.indexOfScalar(*Win, window.wins.items, w) orelse continue;
+        if (!first) out.append(gpa, ',') catch return;
+        first = false;
+        out.print(gpa, "{{\"window\":{d},\"tab\":{d}", .{ wi, ti }) catch return;
+        appendField(&out, "command", r.command());
+        appendField(&out, "cwd", if (w.model.paneRef(r.pane)) |p| p.cwd else null);
+        appendField(&out, "wfolder", w.model.folder);
+        out.append(gpa, '}') catch return;
+    }
+    out.append(gpa, ']') catch return;
+    var pb: [600]u8 = undefined;
+    const p = resumeFile(&pb) orelse return;
+    paths.makeParents(p);
+    if (fsutil.writeAtomic(p, out.items)) resume_saved_hash = hash;
+}
+
+fn loadResumes() void {
+    var pb: [600]u8 = undefined;
+    const p = resumeFile(&pb) orelse return;
+    const bytes = fsutil.readFile(gpa, p, 256 * 1024) orelse return;
+    defer gpa.free(bytes);
+    const parsed = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{}) catch return;
+    defer parsed.deinit();
+    const arr = switch (parsed.value) {
+        .array => |a| a,
+        else => return,
+    };
+    for (arr.items) |item| {
+        if (item != .object) continue;
+        const o = item.object;
+        const win = switch (o.get("window") orelse continue) {
+            .integer => |i| i,
+            else => continue,
+        };
+        const tab = switch (o.get("tab") orelse continue) {
+            .integer => |i| i,
+            else => continue,
+        };
+        const cmd = switch (o.get("command") orelse continue) {
+            .string => |s| s,
+            else => continue,
+        };
+        // The file is the person's, but a hand edit must not put a line break into the shell.
+        if (win < 0 or tab < 0 or !reported.validCommand(cmd)) continue;
+        var r = ResumeRec{ .win = @intCast(win), .tab = @intCast(tab) };
+        @memcpy(r.cmd[0..cmd.len], cmd);
+        r.cmd_len = @intCast(cmd.len);
+        if (o.get("cwd")) |v| if (v == .string and v.string.len <= r.cwd.len) {
+            @memcpy(r.cwd[0..v.string.len], v.string);
+            r.cwd_len = @intCast(v.string.len);
+        };
+        if (o.get("wfolder")) |v| if (v == .string and v.string.len <= r.wfolder.len) {
+            @memcpy(r.wfolder[0..v.string.len], v.string);
+            r.wfolder_len = @intCast(v.string.len);
+        };
+        resume_recs.append(gpa, r) catch {};
+    }
+}
+
+fn approvedPath(buf: []u8) ?[:0]const u8 {
+    return supportPath(buf, "resume-approved.txt");
+}
+
+fn commandApproved(cmd: []const u8) bool {
+    var pb: [600]u8 = undefined;
+    const p = approvedPath(&pb) orelse return false;
+    const bytes = fsutil.readFile(gpa, p, 64 * 1024) orelse return false;
+    defer gpa.free(bytes);
+    return reported.isApproved(bytes, cmd);
+}
+
+fn approveCommand(cmd: []const u8) void {
+    var pb: [600]u8 = undefined;
+    const p = approvedPath(&pb) orelse return;
+    const old = fsutil.readFile(gpa, p, 64 * 1024) orelse gpa.alloc(u8, 0) catch return;
+    defer gpa.free(old);
+    if (reported.isApproved(old, cmd)) return;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    out.appendSlice(gpa, old) catch return;
+    if (old.len > 0 and old[old.len - 1] != '\n') out.append(gpa, '\n') catch return;
+    out.appendSlice(gpa, cmd) catch return;
+    out.append(gpa, '\n') catch return;
+    paths.makeParents(p);
+    _ = fsutil.writeAtomic(p, out.items);
+}
+
+/// One command waiting for the person's answer. Freed by `resumeYes`, `resumeNo` or `askNextResume` on every path.
+const ResumeJob = struct { uid: u64, pane: ws.Id, cmd: [reported.max_command]u8, len: u16 };
+var resume_queue: std.ArrayList(*ResumeJob) = .empty;
+var resume_dialog_open = false;
+
+fn resumeRestoreCb(_: ?*anyopaque) callconv(.c) void {
+    defer {
+        resume_restore_done = true;
+        resume_recs.clearAndFree(gpa);
+    }
+    var claimed: std.ArrayList(ws.Id) = .empty;
+    defer claimed.deinit(gpa);
+    for (resume_recs.items) |rr| {
+        // The same record shape as an agent tab, so the tab is matched by the same rules.
+        var r = Rec{ .win = rr.win, .tab = rr.tab, .provider = .claude, .id = undefined, .id_len = 0, .cwd = rr.cwd, .cwd_len = rr.cwd_len, .wfolder = rr.wfolder, .wfolder_len = rr.wfolder_len };
+        _ = &r;
+        const w = restoreWindow(r) orelse continue;
+        const t = restoreTab(w, r, claimed.items) orelse {
+            u.log("program resume: no safe tab for a recorded command, nothing typed", .{});
+            continue;
+        };
+        claimed.append(gpa, t.active_pane) catch {};
+        const cmd = rr.cmd[0..rr.cmd_len];
+        // Kept for the next restart, whatever the answer; a "no" removes it.
+        _ = resumes.set(w.uid, t.active_pane, cmd) catch continue;
+        if (commandApproved(cmd)) {
+            typeWhenReady(w.uid, t.active_pane, cmd);
+            continue;
+        }
+        const j = gpa.create(ResumeJob) catch continue;
+        j.* = .{ .uid = w.uid, .pane = t.active_pane, .cmd = undefined, .len = rr.cmd_len };
+        @memcpy(j.cmd[0..rr.cmd_len], cmd);
+        resume_queue.append(gpa, j) catch gpa.destroy(j);
+    }
+    askNextResume(null);
+}
+
+/// Shows the next question, one at a time (a new dialog replaces an open one). Jobs whose window is gone are dropped.
+fn askNextResume(_: ?*anyopaque) callconv(.c) void {
+    if (resume_dialog_open) return;
+    while (resume_queue.items.len > 0) {
+        const j = resume_queue.orderedRemove(0);
+        const w = window.byUid(j.uid) orelse {
+            gpa.destroy(j);
+            continue;
+        };
+        var body: [reported.max_command + 260]u8 = undefined;
+        const text = std.fmt.bufPrint(&body, "A program in the tab \"{s}\" asked to be started again with this line:\n\n{s}\n\nMeowTerm types it into that tab's shell and presses Return. Run only commands you recognise. The answer is remembered for this exact command.", .{ w.model.displayTitle(w.model.tabOfPane(j.pane) orelse 0), j.cmd[0..j.len] }) catch "A program asked to be started again.";
+        resume_dialog_open = true;
+        overlay.confirm(w.ns, "Run this command again?", text, "Run", false, j, resumeYes, resumeNo);
+        return;
+    }
+}
+
+fn resumeNext() void {
+    resume_dialog_open = false;
+    // Deferred: this runs inside the dialog's own close, and a dialog opened now would be replaced.
+    u.onMainAfter(250, null, askNextResume);
+}
+
+fn resumeYes(ctx: ?*anyopaque) void {
+    const j: *ResumeJob = @ptrCast(@alignCast(ctx.?));
+    defer gpa.destroy(j);
+    approveCommand(j.cmd[0..j.len]);
+    typeWhenReady(j.uid, j.pane, j.cmd[0..j.len]);
+    resumeNext();
+}
+
+fn resumeNo(ctx: ?*anyopaque) void {
+    const j: *ResumeJob = @ptrCast(@alignCast(ctx.?));
+    defer gpa.destroy(j);
+    _ = resumes.clear(j.uid, j.pane);
+    resumeNext();
 }

@@ -19,6 +19,8 @@ const theme = @import("theme.zig");
 const overlay = @import("overlay.zig");
 const agentbar = @import("agentbar.zig");
 const agents = @import("../agent/manager.zig");
+const program = @import("../agent/program.zig");
+const fsutil = @import("../agent/fsutil.zig");
 const geometry = @import("geometry.zig");
 const look = @import("look.zig");
 const themes = @import("themes.zig");
@@ -135,6 +137,11 @@ pub const CapState = struct {
     active: bool = false,
     /// The agent in the pane: its logo is drawn before the text.
     agent: ?agents.Provider = null,
+    /// What the agent in the pane is doing, for the dot; null for a plain pane.
+    state: ?@import("../agent/state.zig").RowState = null,
+    /// The pane's folder, short, drawn grey at the right when there is room.
+    path: [64]u8 = undefined,
+    path_len: usize = 0,
 };
 
 pub var wins: std.ArrayList(*Win) = .empty;
@@ -404,11 +411,17 @@ fn fillCaption(w: *Win, t: *ws.Tab, pane_id: ws.Id, cs: *CapState) bool {
     var tb: [200]u8 = undefined;
     const text = if (pane.kind == .file) name else panecap.text(&tb, name, title, if (agent) |a| @import("../agent/state.zig").nameOf(a) else null);
     const active = pane_id == t.active_pane;
-    const same = cs.pane == pane_id and cs.active == active and cs.agent == agent and std.mem.eql(u8, cs.text[0..cs.len], text);
+    const pstate = agents.paneState(w, pane_id);
+    var pbuf: [64]u8 = undefined;
+    const short = if (pane.kind == .file) "" else program.shortPath(&pbuf, pane.cwd orelse "", fsutil.home());
+    const same = cs.pane == pane_id and cs.active == active and cs.agent == agent and cs.state == pstate and std.mem.eql(u8, cs.text[0..cs.len], text) and std.mem.eql(u8, cs.path[0..cs.path_len], short);
     if (same) return false;
     cs.pane = pane_id;
     cs.active = active;
     cs.agent = agent;
+    cs.state = pstate;
+    cs.path_len = short.len;
+    @memcpy(cs.path[0..short.len], short);
     cs.len = @min(text.len, cs.text.len);
     @memcpy(cs.text[0..cs.len], text[0..cs.len]);
     return true;
@@ -450,10 +463,23 @@ fn capDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const cy = b.h / 2;
     if (st.agent) |a| {
         const d = look.z(look.font.caption);
-        draw.providerMark(a, x + d / 2, cy, d, palette.tertiary, palette.tertiary);
+        draw.providerMark(a, x + d / 2, cy, d, if (st.active) palette.text else palette.tertiary, palette.tertiary);
         x += d + look.z(look.space.sm);
     }
-    draw.textMid(st.text[0..st.len], x, cy, @max(0, b.w - x - look.z(look.space.lg)), look.z(look.font.caption), palette.tertiary, .regular);
+    // A dot for the agent's state: amber when it waits for you, the provider's colour while it works. No timer: it redraws
+    // only when the state changes.
+    var right = b.w - look.z(look.space.lg);
+    if (st.state) |s| if (s == .needs_you or s == .working) {
+        const col = if (s == .needs_you) palette.warning else agentbar.providerColor(st.agent orelse .claude);
+        right -= look.z(8);
+        draw.fillDot(right + look.z(4), cy, look.z(8), col);
+        right -= look.z(look.space.md);
+    };
+    const tw = draw.textWidth(st.text[0..st.len], look.z(look.font.caption), .regular);
+    draw.textMid(st.text[0..st.len], x, cy, @max(0, right - x), look.z(look.font.caption), palette.tertiary, .regular);
+    // The folder in grey after the text, when 60 points are left for it.
+    const px = x + tw + look.z(look.space.lg);
+    if (st.path_len > 0 and right - px > look.z(60)) draw.textCut(st.path[0..st.path_len], .head, px, cy, right - px, look.z(look.font.caption), palette.tertiary.mix(0.35, palette.background));
     if (st.active) {
         const uh = look.split.caption_underline;
         draw.fillRect(.{ .x = 0, .y = b.h - uh, .w = b.w, .h = uh }, palette.accent, 1);

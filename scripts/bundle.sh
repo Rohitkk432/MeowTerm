@@ -59,7 +59,7 @@ $ICONKEY
 <key>CFBundleExecutable</key><string>meowterm</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>${MEOWTERM_BUILD:-1}</string>
-<key>CFBundleShortVersionString</key><string>${MEOWTERM_VERSION:-0.5.1}</string>
+<key>CFBundleShortVersionString</key><string>${MEOWTERM_VERSION:-0.5.2}</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
