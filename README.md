@@ -3,12 +3,15 @@
 <h1 align="center">MeowTerm</h1>
 <p align="center">Run Claude, Kiro and Codex side by side in a native macOS terminal built on Ghostty.</p>
 
+<p align="center"><a href="https://meowterm.vercel.app"><b>Website</b></a> &middot; <a href="https://github.com/Rohitkk432/MeowTerm/releases/latest"><b>Download</b></a></p>
+
 <p align="center">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
 <img src="https://img.shields.io/badge/platform-macOS%2015%2B-lightgrey" alt="Platform: macOS 15 or later">
 <img src="https://img.shields.io/badge/architecture-Apple%20silicon-lightgrey" alt="Architecture: Apple silicon">
 <img src="https://img.shields.io/badge/language-Zig-orange" alt="Language: Zig">
 <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.1-green" alt="Version 0.5.1"></a>
+<a href="https://meowterm.vercel.app"><img src="https://img.shields.io/badge/website-meowterm.vercel.app-6dbfb1" alt="MeowTerm website"></a>
 <a href="https://github.com/Rohitkk432/MeowTerm/releases/latest"><img src="https://img.shields.io/badge/download-latest%20release-6dbfb1" alt="Download the latest release"></a>
 </p>
 
@@ -81,7 +84,7 @@ MeowTerm is a terminal workspace for macOS, written in Zig on AppKit. It embeds 
 
 ## Install
 
-Download `MeowTerm-<version>.dmg` from the [latest release](https://github.com/Rohitkk432/MeowTerm/releases/latest) and drag the app to Applications. The app is ad-hoc signed and not notarised. Choose Open Anyway in System Settings, then Privacy & Security, or run:
+Visit the [MeowTerm website](https://meowterm.vercel.app) for screenshots. Download `MeowTerm-<version>.dmg` from the [latest release](https://github.com/Rohitkk432/MeowTerm/releases/latest) and drag the app to Applications. The app is ad-hoc signed and not notarised. Choose Open Anyway in System Settings, then Privacy & Security, or run:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/MeowTerm.app
