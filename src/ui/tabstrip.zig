@@ -251,9 +251,9 @@ pub fn drawStrip(w: *Win, b: u.Rect) void {
     const p = pal();
     const h = b.h;
     spin_wanted = false;
-    defer if (spin_wanted and !st.spin_ticking) {
+    defer if (spin_wanted and !st.spin_ticking and u.windowShown(w.ns)) {
         st.spin_ticking = true;
-        u.onMainAfter(33, @ptrFromInt(w.uid), spinTick);
+        u.onMainAfter(sidebar.anim_ms, @ptrFromInt(w.uid), spinTick);
     };
     // The active tab's name stands before the strip while the tabs show letters.
     if (d.strip.name > 0) if (d.active) |ai| if (w.model.tab(d.ids[ai])) |t| {

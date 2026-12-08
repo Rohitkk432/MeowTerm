@@ -94,12 +94,18 @@ fn changedCb(_: ?*anyopaque) callconv(.c) void {
 fn gotSettings(_: *anyopaque, settings: u.Id) callconv(.c) void {
     // UNAuthorizationStatus: 0 not determined, 1 denied, 2 authorized, 3 provisional, 4 ephemeral.
     const st = u.obj(settings).msgSend(i64, "authorizationStatus", .{});
-    notif_state.store(switch (st) {
+    // Post only a real change: an unchanged answer would rebuild the page for nothing.
+    if (setNotif(st)) u.onMain(null, changedCb);
+}
+
+/// Stores the status; true when it differs from the one held.
+fn setNotif(st: i64) bool {
+    const new: i32 = switch (st) {
         0 => -1,
         1 => 0,
         else => 1,
-    }, .release);
-    u.onMain(null, changedCb);
+    };
+    return notif_state.swap(new, .acq_rel) != new;
 }
 
 pub fn refreshNotifications() void {
@@ -233,6 +239,15 @@ pub fn act(k: Kind, s: Status) void {
         },
         .granted, .not_granted => openUrl(pane(k)),
     }
+}
+
+test "setNotif reports only a real change" {
+    notif_state.store(-2, .release);
+    try std.testing.expect(setNotif(2));
+    try std.testing.expect(!setNotif(3));
+    try std.testing.expect(setNotif(1));
+    try std.testing.expect(!setNotif(1));
+    try std.testing.expect(setNotif(0));
 }
 
 test "folders and statuses have text" {

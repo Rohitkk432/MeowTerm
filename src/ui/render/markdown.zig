@@ -18,6 +18,7 @@ const fv_mod = @import("../fileview.zig");
 const files = @import("../files.zig");
 const c = @import("common.zig");
 const draw = @import("../draw.zig");
+const tableintern = @import("../../model/tableintern.zig");
 const codewell = @import("../../model/codewell.zig");
 const mdmetrics = @import("../../model/mdmetrics.zig");
 const mdlayout = @import("../../model/mdlayout.zig");
@@ -156,9 +157,10 @@ fn quoteAfter(runs: []const mdrender.Run, i: usize) f64 {
 /// A table drawn by the view: where its text starts from the container's left edge and its column widths (points
 /// before zoom). The id is the index plus one.
 ///
-/// shortcut: one entry per table per render, never freed (a few doubles each); free them with the page if a file with
-/// many tables is re-rendered often.
-const Table = struct { left: f64, widths: []f64 };
+/// An attributed string keeps its table id until it is drawn, so entries are never freed (views that are still open
+/// would lose theirs). A table already in the list (same left edge and widths) is reused instead: drawing the same page
+/// again adds nothing, so the list only grows with different table shapes.
+const Table = tableintern.Table;
 var tables: std.ArrayList(Table) = .empty;
 
 fn textWidth(font: objc.Object, text: []const u8) f64 {
@@ -215,7 +217,10 @@ pub fn appendDoc(page: *Page, ms: objc.Object, doc: mdrender.Doc) void {
                     table_id = 0;
                     if (tableWidths(doc.runs, i, to)) |w| {
                         const t = Table{ .left = page.indent + c.z(mdlayout.quoteContentLeft(r.quote)), .widths = w };
-                        if (tables.append(gpa, t)) |_| table_id = @intCast(tables.items.len) else |_| gpa.free(w);
+                        table_id = tableintern.intern(&tables, gpa, t) catch blk: {
+                            gpa.free(w);
+                            break :blk 0;
+                        };
                     }
                 }
                 if (table_id == 0) { // no room to measure: the row shows as plain text
@@ -901,7 +906,7 @@ pub fn finish(page: *Page, ms: objc.Object) objc.Object {
     trackHover(tv);
     // Its own Copy for a selection with pictures in it, and the picture's alt text as a tooltip.
     _ = objc.c.object_setClass(tv.value, textview_class.?.value);
-    overlay.registerTooltip(tv, pictureTip);
+    overlay.registerUndoableTooltip(tv, pictureTip);
     page.tv = tv;
     page.scroll = scroll;
     page.links = links_class.?.msgSend(objc.Object, "new", .{});
@@ -928,6 +933,7 @@ pub fn free(ctx: ?*anyopaque) void {
         p.observer.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
     }
     p.links.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
+    overlay.unregisterTooltip(p.tv); // before the page's view goes: the registration holds its pointer
     p.tv.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
     for (p.diagrams.items) |d| {
         if (d.view) |v| {

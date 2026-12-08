@@ -167,8 +167,16 @@ fn closePanel() void {
     if (host_ns) |ns| overlay.closePopover(ns);
 }
 
-fn closed(_: ?*anyopaque) void {
-    if (mode == .edit) endPreview();
+fn closed(ctx: ?*anyopaque) void {
+    // Only the popover that still owns the globals ends the preview and clears them (see accountui.closed).
+    const owner = if (view) |v| v.value == objc.Object.fromId(ctx).value else false;
+    if (owner and mode == .edit) endPreview();
+    // Ends the +1 of `alloc`. The context is the view this panel was opened with: showPopover can close an older
+    // panel (and call this for it) after the global already points at the new view. The panel still holds the view
+    // while this runs (it is released after the callback), so this cannot free it inside its own handler. When
+    // showPopover failed the view was never added and this frees it.
+    if (ctx != null) objc.Object.fromId(ctx).msgSend(void, "release", .{});
+    if (!owner) return;
     view = null;
     host_ns = null;
     fields_made = false;
@@ -193,11 +201,12 @@ fn mount(ns: objc.Object) void {
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), v.value, @as(?*anyopaque, null) });
     v.msgSend(void, "addTrackingArea:", .{area.value});
+    area.msgSend(void, "release", .{}); // the view keeps its own reference
     view = v;
     fields_made = false;
     const hb = overlay.hostFor(ns) orelse return;
     const r = lay.centered(W, H, overlay.hostBounds(hb));
-    if (!overlay.showPopover(ns, v, r, true, null, closed)) closed(null);
+    if (!overlay.showPopover(ns, v, r, true, v.value, closed)) closed(v.value);
 }
 
 fn yes(_: u.Id, _: u.Sel) callconv(.c) bool {

@@ -62,15 +62,24 @@ pub fn show(w: *Win, p: manager.Provider) void {
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), v.value, @as(?*anyopaque, null) });
     v.msgSend(void, "addTrackingArea:", .{area.value});
+    area.msgSend(void, "release", .{}); // the view keeps its own reference
     view = v;
     const hb = overlay.hostFor(w.ns) orelse return;
     const r = lay.centered(W, H, overlay.hostBounds(hb));
-    if (!overlay.showPopover(w.ns, v, r, true, null, closed)) closed(null);
+    if (!overlay.showPopover(w.ns, v, r, true, v.value, closed)) closed(v.value);
 }
 
-fn closed(_: ?*anyopaque) void {
-    view = null;
-    win = null;
+fn closed(ctx: ?*anyopaque) void {
+    // Ends the +1 of `alloc`. The context is the view this panel was opened with: showPopover can close an older
+    // panel (and call this for it) after the global already points at the new view. The panel still holds the view
+    // while this runs (it is released after the callback), so this cannot free it inside its own handler. When
+    // showPopover failed the view was never added and this frees it.
+    if (ctx != null) objc.Object.fromId(ctx).msgSend(void, "release", .{});
+    // Only the popover that still owns the globals clears them: an older one closed by showPopover must not null the new one.
+    if (view) |v| if (v.value == objc.Object.fromId(ctx).value) {
+        view = null;
+        win = null;
+    };
 }
 
 /// The state changed (a check ended): the open window shows it.

@@ -241,6 +241,7 @@ fn showBanner(w: *Win, kind: BannerKind, comptime tfmt: []const u8, targs: anyty
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x02 | 0x80 | 0x200), view.value, @as(?*anyopaque, null) });
     view.msgSend(void, "addTrackingArea:", .{area.value});
+    area.msgSend(void, "release", .{}); // the view keeps its own reference
     w.root.msgSend(void, "addSubview:", .{view.value});
     banner = b;
 }
@@ -482,10 +483,18 @@ fn modalKey(_: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     if (u.obj(ev).getProperty(u16, "keyCode") == 53) if (modal_win) |w| overlay.closePopover(w.ns);
 }
 
-fn modalClosed(_: ?*anyopaque) void {
-    modal_view = null;
-    modal_win = null;
-    modal_hot = null;
+fn modalClosed(ctx: ?*anyopaque) void {
+    // Ends the +1 of `alloc`. The context is the view this panel was opened with: showPopover can close an older
+    // panel (and call this for it) after the global already points at the new view. The panel still holds the view
+    // while this runs (it is released after the callback), so this cannot free it inside its own handler. When
+    // showPopover failed the view was never added and this frees it.
+    if (ctx != null) objc.Object.fromId(ctx).msgSend(void, "release", .{});
+    // Only the popover that still owns the globals clears them (an older one closed by showPopover must not null the new).
+    if (modal_view) |v| if (v.value == objc.Object.fromId(ctx).value) {
+        modal_view = null;
+        modal_win = null;
+        modal_hot = null;
+    };
 }
 
 /// The update window: what is new, where the update stands, and the buttons that fit.
@@ -513,10 +522,11 @@ pub fn showModal(w: *Win) void {
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), view.value, @as(?*anyopaque, null) });
     view.msgSend(void, "addTrackingArea:", .{area.value});
+    area.msgSend(void, "release", .{}); // the view keeps its own reference
     const hb = overlay.hostFor(w.ns) orelse return;
     const r = lay.centered(modal_w, modal_h, overlay.hostBounds(hb));
     modal_view = view;
-    if (!overlay.showPopover(w.ns, view, r, true, null, modalClosed)) modalClosed(null);
+    if (!overlay.showPopover(w.ns, view, r, true, view.value, modalClosed)) modalClosed(view.value);
 }
 
 /// Help, MeowTerm menu and palette: "Check for Updates".

@@ -3,6 +3,7 @@
 zig-cache/
 zig-out/
 zig-out-e2e/
+zig-out*/
 zig-pkg/
 *.app/
 *.dmg

@@ -127,13 +127,15 @@ fn open(w: *Win) void {
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), s.content.value, @as(?*anyopaque, null) });
     s.content.msgSend(void, "addTrackingArea:", .{area.value});
+    area.msgSend(void, "release", .{}); // the view keeps its own reference
     ui = s;
     // Right edges line up with the bell, under the row.
     const bell = u.Rect{ .x = geometry.titleButtonX(hb.w, .bell), .y = 0, .w = geometry.titleButtonW(.bell), .h = geometry.titleRowH() };
     const r = ov.popoverRect(.{ .x = bell.x, .y = bell.y, .w = bell.w, .h = bell.h }, pw, height(), hb, true);
-    if (!overlay.showPopover(w.ns, s.content, r, false, null, closedCb)) {
+    if (!overlay.showPopover(w.ns, s.content, r, false, s, closedCb)) {
         ui = null;
         s.content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
+        s.content.msgSend(void, "release", .{}); // never added to a panel: ours was the only reference
         gpa.destroy(s);
         return;
     }
@@ -143,10 +145,13 @@ fn open(w: *Win) void {
     _ = w.ns.msgSend(bool, "makeFirstResponder:", .{s.content.value});
 }
 
-fn closedCb(_: ?*anyopaque) void {
-    const s = ui orelse return;
-    ui = null;
+fn closedCb(ctx: ?*anyopaque) void {
+    // The state this popover was opened with, not the global: it frees exactly that state, once.
+    const s: *Ui = @ptrCast(@alignCast(ctx orelse return));
+    if (ui == s) ui = null;
     s.content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
+    // Ends the +1 of `alloc` in open(); the panel still holds the view during this callback.
+    s.content.msgSend(void, "release", .{});
     gpa.destroy(s);
 }
 

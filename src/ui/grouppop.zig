@@ -213,6 +213,14 @@ fn yesArg(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) bool {
     return true;
 }
 
+fn closed(ctx: ?*anyopaque) void {
+    const content = objc.Object.fromId(ctx);
+    overlay.unregisterTooltip(content);
+    // Ends the +1 of `show`. Autoreleased, not released: this runs inside a click handler of the view itself, and the
+    // panel still holds the content while it fades. The fields went with it (`show` released its +1 of each).
+    _ = content.msgSend(objc.Object, "autorelease", .{});
+}
+
 fn close() void {
     if (pop_win) |w| overlay.closePopover(w.ns);
 }
@@ -388,13 +396,23 @@ pub fn show(w: *Win, gid: ws.Id, rect: u.Rect) void {
     content.msgSend(void, "addSubview:", .{name_field.value});
     content.msgSend(void, "addSubview:", .{icon_field.value});
     content.msgSend(void, "addSubview:", .{link_field.value});
+    // The content owns the three fields now; the globals stay valid while the content lives.
+    name_field.msgSend(void, "release", .{});
+    icon_field.msgSend(void, "release", .{});
+    link_field.msgSend(void, "release", .{});
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), content.value, @as(?*anyopaque, null) });
     content.msgSend(void, "addTrackingArea:", .{area.value});
-    overlay.registerTooltip(content, viewTip);
+    area.msgSend(void, "release", .{}); // the view keeps its own reference
+    // The host is looked up first: a failure here has nothing registered to undo.
+    const hh = overlay.hostFor(w.ns) orelse {
+        _ = content.msgSend(objc.Object, "autorelease", .{});
+        return;
+    };
+    overlay.registerUndoableTooltip(content, viewTip);
     // The kit draws the panel.
-    const hh = overlay.hostFor(w.ns) orelse return;
     const anchor = overlay.rectToHost(hh, w.side, rect);
     const r = lay.popoverRect(.{ .x = anchor.x, .y = anchor.y, .w = anchor.w, .h = anchor.h }, G.w, l.h, overlay.hostBounds(hh), false);
-    _ = overlay.showPopover(w.ns, content, r, false, null, null);
+    // The content is the context: a popover replaced by the next `show` closes this one first, and its callback runs while `view` still is the old content (`show` calls `close` first), so it works on `ctx`, not on `view`.
+    if (!overlay.showPopover(w.ns, content, r, false, content.value, closed)) closed(content.value);
 }

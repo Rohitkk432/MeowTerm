@@ -172,6 +172,9 @@ fn open(w: *Win, modal: bool) void {
     overlay.keep_closed = keepClosed;
     const h = overlay.hostFor(w.ns) orelse return;
     // An open panel closes first: its close callback frees the state it owned.
+    // The state is one static: a panel still open in another window closes through its own host, or its close callback
+    // would later free the new state.
+    if (ui) |old| if (window.byUid(old.uid)) |ow| overlay.closePopover(ow.ns);
     overlay.closePopover(w.ns);
     if (ui) |old| freeUi(old);
     const s = gpa.create(Ui) catch return;
@@ -195,10 +198,11 @@ fn open(w: *Win, modal: bool) void {
     }
     s.content = view_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = r.w, .h = r.h }});
     s.content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(s))));
-    overlay.registerTooltip(s.content, groupTip);
+    overlay.registerUndoableTooltip(s.content, groupTip);
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), s.content.value, @as(?*anyopaque, null) });
     s.content.msgSend(void, "addTrackingArea:", .{area.value});
+    area.msgSend(void, "release", .{});
     s.search = makeField(.{ .x = 0, .y = 0, .w = 100, .h = 20 }, "Search chats…", "");
     s.content.msgSend(void, "addSubview:", .{s.search.value});
     s.size = .{ .w = r.w, .h = r.h };
@@ -211,7 +215,7 @@ fn open(w: *Win, modal: bool) void {
     r = placeRect(w, s, hb);
     s.size = .{ .w = r.w, .h = r.h };
     placeSearch(s);
-    if (!overlay.showPopover(w.ns, s.content, r, modal, null, closed)) return freeUi(s);
+    if (!overlay.showPopover(w.ns, s.content, r, modal, s, closed)) return freeUi(s);
     if (!modal) _ = w.ns.msgSend(bool, "makeFirstResponder:", .{s.search.value});
 }
 
@@ -225,11 +229,10 @@ fn placeRect(w: *Win, s: *Ui, hb: ov.Rect) ov.Rect {
     return .{ .x = hb.w - pw - 10, .y = top, .w = pw, .h = h };
 }
 
-fn closed(_: ?*anyopaque) void {
-    if (ui) |s| {
-        ui = null;
-        freeUi(s);
-    }
+/// The context is the state this panel was opened with; `open` closes a panel of another window first, so it is `ui`.
+fn closed(ctx: ?*anyopaque) void {
+    const s: *Ui = @ptrCast(@alignCast(ctx orelse return));
+    if (ui == s) freeUi(s);
 }
 
 fn freeUi(s: *Ui) void {
@@ -237,8 +240,16 @@ fn freeUi(s: *Ui) void {
     chatsearch.on_done = null;
     chatsearch.clear();
     s.search.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
-    if (s.rename) |r| r.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
+    if (s.rename) |r| {
+        r.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
+        releaseLater(r);
+    }
     s.content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
+    overlay.unregisterTooltip(s.content);
+    // Ours is the +1 from alloc in open(). Once the popover took the view its panel holds the view, so this only ends
+    // our own reference (if the popover never opened, it frees the view here).
+    s.search.msgSend(void, "release", .{});
+    s.content.msgSend(void, "release", .{});
     s.grouped.deinit(gpa);
     s.sel.deinit();
     gpa.destroy(s);
@@ -1317,11 +1328,26 @@ fn rowMenuPicked(s: *Ui, w: *Win, k: i64) void {
 
 // Rename in place
 
+/// Ends the +1 of `makeField` for a rename field. Deferred to the next main-loop turn: `endRename` runs inside the field's
+/// own `controlTextDidEndEditing:`, and the superview's reference is gone by then, so a release on the spot could free the
+/// field under its own callback. A field a popover still holds in its view tree stays alive through that reference.
+fn releaseLater(f: objc.Object) void {
+    u.onMainAfter(0, f.value, releaseField);
+}
+
+fn releaseField(ctx: ?*anyopaque) callconv(.c) void {
+    objc.Object.fromId(ctx).msgSend(void, "release", .{});
+}
+
 fn beginRename(s: *Ui, row: usize) void {
     const w = window.byUid(s.uid) orelse return;
     if (row >= s.visible.len) return;
     const sm = manager.sessions()[s.visible[row]];
-    if (s.rename) |old| old.msgSend(void, "removeFromSuperview", .{});
+    if (s.rename) |old| {
+        old.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
+        old.msgSend(void, "removeFromSuperview", .{});
+        releaseLater(old);
+    }
     const g = listGeom(s);
     const y = hl.rowTop(lineOf(s, row), g, s.scroll, hl.rowH(s.modal));
     const x: f64 = hl.titleX(s.modal) - 3;
@@ -1349,6 +1375,7 @@ fn endRename(s: *Ui, commit: bool) void {
     @memcpy(buf[0..n], text[0..n]);
     f.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
     f.msgSend(void, "removeFromSuperview", .{});
+    releaseLater(f);
     if (commit and row < s.visible.len) manager.rename(manager.sessions()[s.visible[row]], buf[0..n]);
     if (window.byUid(s.uid)) |w| _ = w.ns.msgSend(bool, "makeFirstResponder:", .{(if (s.modal) s.content else s.search).value});
     refresh(s);

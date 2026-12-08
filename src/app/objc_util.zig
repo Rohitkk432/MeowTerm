@@ -105,6 +105,12 @@ pub fn app() objc.Object {
 extern fn dispatch_time(when: u64, delta: i64) u64;
 extern fn dispatch_after_f(when: u64, queue: *anyopaque, ctx: ?*anyopaque, work: *const fn (?*anyopaque) callconv(.c) void) void;
 
+/// False while the window is fully covered, minimised or on another Space: nothing it draws can be seen.
+/// (NSWindowOcclusionStateVisible is 2.)
+pub fn windowShown(ns: objc.Object) bool {
+    return ns.getProperty(u64, "occlusionState") & 2 != 0;
+}
+
 pub fn onMainAfter(ms: u64, ctx: ?*anyopaque, work: *const fn (?*anyopaque) callconv(.c) void) void {
     dispatch_after_f(dispatch_time(0, @intCast(ms * std.time.ns_per_ms)), &_dispatch_main_q, ctx, work);
 }

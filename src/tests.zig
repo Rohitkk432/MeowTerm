@@ -1,5 +1,7 @@
 test {
     _ = @import("model/semver.zig");
+    _ = @import("model/tableintern.zig");
+    _ = @import("app/perms.zig");
     _ = @import("model/updsig.zig");
     _ = @import("model/update.zig");
     _ = @import("model/download.zig");
@@ -59,6 +61,7 @@ test {
     _ = @import("agent/fsutil.zig");
     _ = @import("agent/restore_match.zig");
     _ = @import("agent/subagents.zig");
+    _ = @import("agent/tailrules.zig");
     _ = @import("ui/overlay_layout.zig");
     _ = @import("ui/rowanim.zig");
     _ = @import("ui/a11y_text.zig");

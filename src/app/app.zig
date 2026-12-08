@@ -107,7 +107,7 @@ fn didBecomeActive(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     // The system appearance may have changed while MeowTerm was in the background (A7).
     runtime.syncColorScheme();
     // The Permissions page reads the system again when the app comes to the front.
-    @import("../ui/settings.zig").permissionsChanged();
+    @import("../ui/settings.zig").permissionsActivated();
 }
 
 fn isMeowItem(it: objc.Object) bool {
@@ -178,7 +178,7 @@ fn shouldTerminate(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) i64 {
     // 1. MeowTerm's own question, first; 2. the Save prompts for unsaved files (R5); 3. the quit.
     if (quitconfirm.needed(.{ .setting_on = runtime.settings.quit_confirm, .confirmed_by_update = by_update, .after_prompts = after })) {
         const w = window.current() orelse {
-            window.quitting = true;
+            window.beginQuit();
             return 1;
         };
         if (!confirm_open) {
@@ -196,11 +196,11 @@ fn shouldTerminate(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) i64 {
         .never => false,
     });
     if (!busy) {
-        window.quitting = true;
+        window.beginQuit();
         return 1;
     }
     const w = window.current() orelse {
-        window.quitting = true;
+        window.beginQuit();
         return 1;
     };
     const body: []const u8 = if (agent_work > 0) "An agent is working in a tab. Quitting ends it." else "A process is still running in a terminal. Quitting ends it.";
@@ -251,7 +251,7 @@ fn quitAfterFiles(_: ?*anyopaque) void {
 }
 
 fn quitConfirmed(_: ?*anyopaque) void {
-    window.quitting = true;
+    window.beginQuit();
     u.app().msgSend(void, "terminate:", .{@as(?*anyopaque, null)});
 }
 

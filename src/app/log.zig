@@ -156,6 +156,23 @@ fn emit(level: Level, comptime area: []const u8, comptime fmt: []const u8, args:
     write(level, area, msg);
 }
 
+/// Debug counters for the performance paths, read and reset once a minute by `agent/manager.zig` (`tick`) and written
+/// with `debug`, so they cost one line a minute and only with Verbose logging on.
+pub const counters = struct {
+    pub var screen_reads = std.atomic.Value(u32).init(0);
+    pub var session_scans = std.atomic.Value(u32).init(0);
+    pub var git_spawns = std.atomic.Value(u32).init(0);
+    pub var wakeups = std.atomic.Value(u32).init(0);
+    pub var wakeups_posted = std.atomic.Value(u32).init(0);
+    pub var chromes = std.atomic.Value(u32).init(0);
+    pub var session_saves = std.atomic.Value(u32).init(0);
+    pub var usage_reads = std.atomic.Value(u32).init(0);
+};
+
+pub fn bump(c: *std.atomic.Value(u32)) void {
+    _ = c.fetchAdd(1, .monotonic);
+}
+
 pub fn debug(comptime area: []const u8, comptime fmt: []const u8, args: anytype) void {
     emit(.debug, area, fmt, args);
 }

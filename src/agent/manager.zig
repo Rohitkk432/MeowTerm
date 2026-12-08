@@ -31,6 +31,7 @@ const trustfile = @import("trustfile.zig");
 const usage = @import("usage.zig");
 const restore_match = @import("restore_match.zig");
 const subagents = @import("subagents.zig");
+const rules = @import("tailrules.zig");
 const proto = @import("../ipc/protocol.zig");
 const history = @import("../model/history.zig");
 const gpa = std.heap.c_allocator;
@@ -46,28 +47,25 @@ fn freeTouches(e: *Entry) void {
     e.touches = &.{};
 }
 
-/// The turn changes in `tail` (the end of a Claude transcript, or a Kiro `messages.jsonl` with `kiro`) replace the entry's, when the text changed.
-fn refreshTouches(e: *Entry, tail: []const u8, kiro: bool) void {
-    const sig = std.hash.Wyhash.hash(0, tail);
-    if (sig == e.touch_sig) return;
-    e.touch_sig = sig;
+/// The turn changes in `tail` (the end of a Claude transcript, or a Kiro `messages.jsonl` with `kiro`), as a list the
+/// caller owns (paths and slice from `gpa`). Empty when there are none or the text cannot be read.
+fn parseTouches(tail: []const u8, kiro: bool) []Touch {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     var list: std.ArrayList(files.FileTouch) = .empty;
-    (if (kiro) files.kiroTurnTouches(arena.allocator(), tail, &list) else files.claudeTurnTouches(arena.allocator(), tail, &list)) catch return;
-    const fresh = gpa.alloc(Touch, list.items.len) catch return;
+    (if (kiro) files.kiroTurnTouches(arena.allocator(), tail, &list) else files.claudeTurnTouches(arena.allocator(), tail, &list)) catch return &.{};
+    const fresh = gpa.alloc(Touch, list.items.len) catch return &.{};
     var n: usize = 0;
     for (list.items) |t| {
         const p = gpa.dupe(u8, t.path) catch continue;
         fresh[n] = .{ .path = p, .added = t.added, .removed = t.removed, .writing = t.writing };
         n += 1;
     }
-    freeTouches(e);
-    e.touches = if (n == 0) blk: {
+    if (n == 0) {
         gpa.free(fresh);
-        break :blk &.{};
-    } else gpa.realloc(fresh, n) catch fresh[0..n];
-    e.touch_changed = true;
+        return &.{};
+    }
+    return gpa.realloc(fresh, n) catch fresh[0..n];
 }
 
 /// What the agents of a window did to one file in their latest turn: counts add up across agents.
@@ -143,12 +141,59 @@ pub const Entry = struct {
     copied_until: i64 = 0,
     checkpointed: bool = false,
     tick_no: u32 = 0,
+    /// Wall clock second before which the next look for a missing session file (Claude transcript, Kiro folder, Codex rollout) is not started (`rules.find_poll_secs`).
+    next_find: i64 = 0,
     /// A mode, relaunch or reload in progress: the bar shows "· pending".
     busy_job: bool = false,
     /// The files the latest Claude turn changed, read from the transcript (explorer marks, path row, notice bar).
     touches: []Touch = &.{},
     touch_sig: u64 = 0,
     touch_changed: bool = false,
+    /// The last transcript tail the worker read (see `tailWorker`): the model, context and last action it found. `tail_gen`
+    /// counts the sessions this entry had, so a result for an older one is dropped; `tail_busy` is set while a job runs.
+    tail_busy: bool = false,
+    tail_gen: u32 = 0,
+    /// The generation the running job was started with (see `rules.verdict`).
+    tail_job_gen: u32 = 0,
+    /// Kiro and Codex: what the worker last read from the session files (session, working, model, mode, context,
+    /// last action), applied on every poll. `kiro_json_*` is the stat of the `session.json` it parsed.
+    snap: st.Reading = .{ .provider = .kiro },
+    kiro_json_mtime: i64 = 0,
+    kiro_json_size: u64 = 0,
+    kiro_json_read_at: i64 = 0,
+    /// Claude transcript or Kiro `messages.jsonl`: the stat taken before the last read (skipped while unchanged and idle).
+    tl_mtime: i64 = 0,
+    tl_size: u64 = 0,
+    tl_read_at: i64 = 0,
+    /// A tail job ran and could not read the file (missing). While the file stays unstatable no new job starts.
+    tail_failed: bool = false,
+    /// Seconds (`fsutil.now`) when the last failed read ended; `rules.failedRetryDue` retries it after a minute.
+    tail_failed_at: i64 = 0,
+    /// Sub-agent count and the modification second of the folder it was counted at (-1: never).
+    sub_count: u32 = 0,
+    sub_mtime: i64 = -1,
+    /// Claude: what `sessions/<pid>.json` said when it was last parsed (`pj_*` is its stat), so an unchanged file is not read every poll.
+    pj_mtime: i64 = -1,
+    pj_size: u64 = 0,
+    pj_read_at: i64 = 0,
+    pj_live: bool = false,
+    pj_busy: bool = false,
+    pj_remote: bool = false,
+    pj_id: [64]u8 = undefined,
+    pj_id_len: u8 = 0,
+    /// A session search (Kiro folder, Codex rollout, Claude transcript) is running on a worker; `find_gen` is the `tail_gen` it started with.
+    find_busy: bool = false,
+    find_gen: u32 = 0,
+    /// Wall clock second before which the folders are not searched in full again, and the signature of the folders at the last look (`rules.findDue`).
+    next_full: i64 = 0,
+    /// When the last full session search finished (`rules.searchWanted` allows a folder-change search about every 6 s: 5 s gap plus tick alignment).
+    last_search: i64 = 0,
+    find_sig: u64 = 0,
+    tail_model: [64]u8 = undefined,
+    tail_model_len: u8 = 0,
+    tail_ctx: ?files.ContextUse = null,
+    tail_action: [48]u8 = undefined,
+    tail_action_len: u8 = 0,
     /// The context was at or past the danger line at the last poll; the meter pulses once when it crosses.
     ctx_high: bool = false,
     /// Wall clock milliseconds of that crossing; 0 when none.
@@ -495,6 +540,14 @@ fn foregroundProvider(pid: i64) ?Provider {
 
 pub fn tick() void {
     tick_count += 1;
+    if (tick_count % 60 == 0 and applog.verbose) {
+        const c = applog.counters;
+        applog.debug("perf", "per minute: screen_reads={d} session_scans={d} git_spawns={d} wakeups={d} wakeups_posted={d} chromes={d} session_saves={d} usage_reads={d}", .{
+            c.screen_reads.swap(0, .monotonic),   c.session_scans.swap(0, .monotonic),   c.git_spawns.swap(0, .monotonic),
+            c.wakeups.swap(0, .monotonic),        c.wakeups_posted.swap(0, .monotonic), c.chromes.swap(0, .monotonic),
+            c.session_saves.swap(0, .monotonic), c.usage_reads.swap(0, .monotonic),
+        });
+    }
     const now = fsutil.now();
     for (window.wins.items) |w| {
         if (w.dead) continue;
@@ -542,7 +595,7 @@ fn pollPane(w: *Win, pane: ws.Id, s: *Surface, now: i64) void {
     }
     const e = existing orelse blk: {
         const ne = gpa.create(Entry) catch return;
-        ne.* = .{ .uid = w.uid, .pane = pane, .tab = s.tab, .attached_at = now };
+        ne.* = .{ .uid = w.uid, .pane = pane, .tab = s.tab, .attached_at = now, .tail_gen = rules.nextTailGen() };
         takeLaunch(ne, att.?.provider);
         applog.info("agent", "attached: {s} running in tab {d} (pid {d})", .{ @tagName(att.?.provider), s.tab, att.?.pid });
         entries.append(gpa, ne) catch {
@@ -556,10 +609,27 @@ fn pollPane(w: *Win, pane: ws.Id, s: *Surface, now: i64) void {
         // A different CLI took over: start clean.
         e.state = .{};
         e.attached_at = now;
+        e.next_find = 0;
         e.kiro_dir_len = 0;
         e.transcript_len = 0;
         freeTouches(e);
         e.touch_sig = 0;
+        e.tail_gen = rules.nextTailGen();
+        e.snap = .{ .provider = .kiro };
+        e.kiro_json_mtime = 0;
+        e.kiro_json_size = 0;
+        e.tl_read_at = 0;
+        e.tail_failed = false;
+        e.sub_count = 0;
+        e.sub_mtime = -1;
+        e.pj_mtime = -1;
+        e.pj_live = false;
+        e.next_full = 0;
+        e.last_search = 0;
+        e.find_sig = 0;
+        e.tail_model_len = 0;
+        e.tail_ctx = null;
+        e.tail_action_len = 0;
         e.checkpointed = false;
     }
     e.state.attach = att;
@@ -624,7 +694,12 @@ fn read(e: *Entry, w: *Win, s: *Surface, att: st.Attach, visible: bool) ?st.Read
     var r = st.Reading{ .provider = att.provider, .pid = att.pid };
     // A hidden tab keeps polling `working` so its alert fires, but skips the heavy reads.
     const heavy = visible and e.tick_no % 2 == 0;
-    const screen = Screen{ .text = if (visible) s.readScreen(gpa) else null };
+    // The screen holds the mode line and the approval prompt. An approval can only follow work, so an agent that is idle
+    // (and was not waiting on the user at the last poll) is read on heavy ticks only: half the copies under the terminal lock.
+    const watching = e.state.isWorking() or (if (e.reading()) |lr| lr.needs_you else false) or e.tick_no < 3;
+    const want_screen = visible and (heavy or watching);
+    if (want_screen) applog.bump(&applog.counters.screen_reads);
+    const screen = Screen{ .text = if (want_screen) s.readScreen(gpa) else null };
     defer screen.deinit();
     const folder = if (w.model.paneRef(e.pane)) |p| (p.cwd orelse "") else "";
     switch (att.provider) {
@@ -641,51 +716,618 @@ fn readClaude(e: *Entry, r: *st.Reading, pid: i64, folder: []const u8, screen: ?
     const cdir = fsutil.claudeDir(&cb) orelse return;
     var pb: [700]u8 = undefined;
     if (fsutil.pathZ(&pb, "{s}/sessions/{d}.json", .{ cdir, pid })) |p| {
-        if (fsutil.readFile(gpa, p, 64 * 1024)) |json| {
-            defer gpa.free(json);
-            var idb: [64]u8 = undefined;
-            if (files.claudeLiveBySessionPid(gpa, json, pid, &idb)) |live| {
-                r.working = live.busy;
-                r.remote = live.remote;
-                r.setSession(live.id);
+        if (fsutil.stat(p)) |ps| {
+            // Read and parsed again only when the file's size or modification second changed (`rules.fileUnchanged`).
+            if (!rules.fileUnchanged(e.pj_mtime, e.pj_size, ps.mtime, ps.size, e.pj_read_at)) {
+                e.pj_mtime = ps.mtime;
+                e.pj_size = ps.size;
+                e.pj_read_at = fsutil.now();
+                e.pj_live = false;
+                if (fsutil.readFile(gpa, p, 64 * 1024)) |json| {
+                    defer gpa.free(json);
+                    var idb: [64]u8 = undefined;
+                    if (files.claudeLiveBySessionPid(gpa, json, pid, &idb)) |live| {
+                        e.pj_live = true;
+                        e.pj_busy = live.busy;
+                        e.pj_remote = live.remote;
+                        @memcpy(e.pj_id[0..live.id.len], live.id);
+                        e.pj_id_len = @intCast(live.id.len);
+                    }
+                }
             }
+            if (e.pj_live) {
+                r.working = e.pj_busy;
+                r.remote = e.pj_remote;
+                r.setSession(e.pj_id[0..e.pj_id_len]);
+            }
+        } else {
+            e.pj_live = false;
+            e.pj_mtime = -1; // a file that comes back with the same size and second is read again
         }
     }
     if (r.sessionId() == null) if (e.launchedId()) |id| r.setSession(id);
     if (screen) |sc| if (files.claudeScreenMode(sc)) |m| r.setMode(m.id());
     if (!heavy) return;
     const id = r.sessionId() orelse return;
-    if (e.transcript_len == 0) findTranscript(e, cdir, folder, id);
+    if (e.transcript_len > 0 and e.pj_live and rules.transcriptStale(e.transcript[0..e.transcript_len], id)) {
+        // `/clear` or `/resume` in the same process: the transcript is the old session's. Look it up again.
+        e.transcript_len = 0;
+        freeTouches(e);
+        e.touch_sig = 0;
+        e.tail_gen = rules.nextTailGen();
+        e.tail_model_len = 0;
+        e.tail_ctx = null;
+        e.tail_action_len = 0;
+        e.tl_read_at = 0;
+        e.tail_failed = false;
+        e.next_find = 0;
+        e.next_full = 0; // no folder mtime moves for an old session's file: force the full search now
+        e.sub_count = 0;
+        e.sub_mtime = -1;
+    }
+    if (e.transcript_len == 0) startFind(e, .claude, folder, id);
     if (e.transcript_len > 0) {
-        var tb: [700]u8 = undefined;
+        var tb: [701]u8 = undefined;
         const tp = fsutil.pathZ(&tb, "{s}", .{e.transcript[0..e.transcript_len]}) orelse return;
-        if (fsutil.tailOf(gpa, tp, 128 * 1024)) |tail| {
-            defer gpa.free(tail);
-            refreshTouches(e, tail, false);
-            if (files.claudeModel(tail)) |m| r.setModel(m);
-            if (files.claudeContext(tail)) |c| {
-                r.context = c.fraction;
-                r.ctx_used = c.used orelse 0;
-                r.ctx_window = c.window orelse 0;
-            }
-            var ab: [48]u8 = undefined;
-            if (files.claudeLastAction(tail, &ab)) |act| r.setLastAction(act);
+        // The tail is read and parsed on a worker (`tailWorker`); this tick uses what the last job found.
+        if (!tailSkippable(e, tp, r.working)) startTail(e, .claude, tp, true);
+        if (e.tail_model_len > 0) r.setModel(e.tail_model[0..e.tail_model_len]);
+        if (e.tail_ctx) |c| {
+            r.context = c.fraction;
+            r.ctx_used = c.used orelse 0;
+            r.ctx_window = c.window orelse 0;
         }
-        r.sub_agents = countSubAgents(cdir, e.transcript[0..e.transcript_len]);
+        if (e.tail_action_len > 0) r.setLastAction(e.tail_action[0..e.tail_action_len]);
+        r.sub_agents = countSubAgents(e);
     }
     var sb: [700]u8 = undefined;
-    if (fsutil.pathZ(&sb, "{s}/settings.json", .{cdir})) |sp| if (fsutil.readFile(gpa, sp, 256 * 1024)) |json| {
-        defer gpa.free(json);
-        var mb: [64]u8 = undefined;
-        var eb: [16]u8 = undefined;
-        const cs = files.claudeSettings(gpa, json, &mb, &eb);
-        if (r.modelName() == null) if (cs.model) |m| r.setModel(m);
-        if (cs.effort) |ef| r.setEffort(ef);
+    if (fsutil.pathZ(&sb, "{s}/settings.json", .{cdir})) |sp| if (claudeSettingsCached(sp)) |cs| {
+        if (r.modelName() == null) if (cs.model_len > 0) r.setModel(cs.model[0..cs.model_len]);
+        if (cs.effort_len > 0) r.setEffort(cs.effort[0..cs.effort_len]);
     };
 }
 
+/// What `~/.claude/settings.json` says (model, effort), read again only when the file's size or modification second
+/// changed. shortcut: a change inside the same second and of the same size is seen at the next change.
+const SettingsCache = struct {
+    valid: bool = false,
+    mtime: i64 = 0,
+    size: u64 = 0,
+    model: [64]u8 = undefined,
+    model_len: u8 = 0,
+    effort: [16]u8 = undefined,
+    effort_len: u8 = 0,
+};
+var settings_cache: SettingsCache = .{};
+
+fn claudeSettingsCached(sp: [:0]const u8) ?*const SettingsCache {
+    const sst = fsutil.stat(sp) orelse {
+        settings_cache.valid = false;
+        return null;
+    };
+    const c = &settings_cache;
+    if (c.valid and c.mtime == sst.mtime and c.size == sst.size) return c;
+    const json = fsutil.readFile(gpa, sp, 256 * 1024) orelse return null;
+    defer gpa.free(json);
+    var mb: [64]u8 = undefined;
+    var eb: [16]u8 = undefined;
+    const cs = files.claudeSettings(gpa, json, &mb, &eb);
+    c.* = .{ .valid = true, .mtime = sst.mtime, .size = sst.size };
+    if (cs.model) |m| {
+        @memcpy(c.model[0..m.len], m);
+        c.model_len = @intCast(m.len);
+    }
+    if (cs.effort) |ef| {
+        @memcpy(c.effort[0..ef.len], ef);
+        c.effort_len = @intCast(ef.len);
+    }
+    return c;
+}
+
+// Reading the session files off the main thread. The job holds copies only (never the entry): the entry may be gone
+// when it ends, so the result is matched by window, pane and generation on the main thread (`rules.verdict`).
+
+const JobKind = enum { claude, kiro, codex };
+
+const TailJob = struct {
+    kind: JobKind,
+    uid: u64,
+    pane: ws.Id,
+    gen: u32,
+    prev_sig: u64,
+    /// Kiro: read `messages.jsonl` too (every second poll).
+    heavy: bool,
+    prev_json_mtime: i64,
+    prev_json_size: u64,
+    prev_json_read_at: i64,
+    /// Claude: the transcript. Kiro: the session folder. Codex: the rollout file.
+    path: [701:0]u8,
+    res: *TailResult,
+};
+
+const TailResult = struct {
+    uid: u64,
+    pane: ws.Id,
+    gen: u32,
+    kind: JobKind,
+    /// The tail is the one the entry already holds: nothing to apply.
+    same: bool = false,
+    /// A transcript tail (Claude) or `messages.jsonl` tail (Kiro) was read.
+    ok: bool = false,
+    /// Stat of that tail file, taken before the read.
+    tl_mtime: i64 = 0,
+    tl_size: u64 = 0,
+    tl_read_at: i64 = 0,
+    /// The job could not read the tail file at all.
+    failed: bool = false,
+    /// `snap` holds a fresh reading of the Kiro `session.json` or the Codex rollout.
+    have_snap: bool = false,
+    sig: u64 = 0,
+    model: [64]u8 = undefined,
+    model_len: u8 = 0,
+    ctx: ?files.ContextUse = null,
+    action: [48]u8 = undefined,
+    action_len: u8 = 0,
+    snap: st.Reading = .{ .provider = .kiro },
+    json_mtime: i64 = 0,
+    json_size: u64 = 0,
+    json_read_at: i64 = 0,
+    touches: []Touch = &.{},
+    ms: u64 = 0,
+};
+
+/// Starts a read of the session files unless one is running.
+fn startTail(e: *Entry, kind: JobKind, path: []const u8, heavy: bool) void {
+    if (e.tail_busy or path.len > 700) return;
+    const j = gpa.create(TailJob) catch return;
+    const res = gpa.create(TailResult) catch {
+        gpa.destroy(j);
+        return;
+    };
+    res.* = .{ .uid = e.uid, .pane = e.pane, .gen = e.tail_gen, .kind = kind };
+    j.* = .{
+        .kind = kind,
+        .uid = e.uid,
+        .pane = e.pane,
+        .gen = e.tail_gen,
+        .prev_sig = e.touch_sig,
+        .heavy = heavy,
+        .prev_json_mtime = e.kiro_json_mtime,
+        .prev_json_size = e.kiro_json_size,
+        .prev_json_read_at = e.kiro_json_read_at,
+        .path = undefined,
+        .res = res,
+    };
+    @memcpy(j.path[0..path.len], path);
+    j.path[path.len] = 0;
+    const t = std.Thread.spawn(.{}, tailWorker, .{j}) catch {
+        gpa.destroy(res);
+        gpa.destroy(j);
+        return;
+    };
+    e.tail_busy = true;
+    e.tail_job_gen = e.tail_gen;
+    t.detach();
+}
+
+fn tailWorker(j: *TailJob) void {
+    defer gpa.destroy(j);
+    const t0 = applog.nowMs();
+    const res = j.res;
+    switch (j.kind) {
+        .claude => workClaude(j, res),
+        .kiro => workKiro(j, res),
+        .codex => workCodex(j, res),
+    }
+    res.ms = applog.nowMs() - t0;
+    u.onMain(res, tailDone);
+}
+
+fn workClaude(j: *TailJob, res: *TailResult) void {
+    const stt = fsutil.stat(&j.path);
+    const read_at = fsutil.now(); // before the read: a write during it is seen by the next stat
+    const tail = fsutil.tailOf(gpa, &j.path, 128 * 1024) orelse {
+        res.failed = true;
+        // shortcut: a file that exists but cannot be opened is retried only when its size or second changes, so a
+        // permission fix alone is noticed on the next write; upgrade if that shows up in the log.
+        if (stt) |s| setTailStat(res, s, read_at);
+        return;
+    };
+    defer gpa.free(tail);
+    res.ok = true;
+    if (stt) |s| setTailStat(res, s, read_at);
+    res.sig = std.hash.Wyhash.hash(0, tail);
+    if (res.sig == j.prev_sig) {
+        res.same = true;
+        return;
+    }
+    res.touches = parseTouches(tail, false);
+    if (files.claudeModel(tail)) |m| {
+        const n = @min(m.len, res.model.len);
+        @memcpy(res.model[0..n], m[0..n]);
+        res.model_len = @intCast(n);
+    }
+    res.ctx = files.claudeContext(tail);
+    if (files.claudeLastAction(tail, &res.action)) |a| res.action_len = @intCast(a.len);
+}
+
+fn setTailStat(res: *TailResult, s: anytype, read_at: i64) void {
+    res.tl_mtime = s.mtime;
+    res.tl_size = s.size;
+    res.tl_read_at = read_at;
+}
+
+/// True when the tail file is as it was at the last read and the agent is not working (`rules.skipTail`).
+fn tailSkippable(e: *const Entry, path: [:0]const u8, working: bool) bool {
+    // A file that could not be read and still cannot be statted has nothing to read; one that appears is statted and read.
+    const s = fsutil.stat(path) orelse return e.tail_failed and !working;
+    if (rules.failedRetryDue(e.tail_failed, e.tail_failed_at, fsutil.now())) return false;
+    return rules.skipTail(rules.fileUnchanged(e.tl_mtime, e.tl_size, s.mtime, s.size, e.tl_read_at), working);
+}
+
+/// Kiro: `session.json` (skipped while its size and modification second are those of the last parse) and, on heavy
+/// polls, the `messages.jsonl` tail.
+fn workKiro(j: *TailJob, res: *TailResult) void {
+    const dir = std.mem.sliceTo(&j.path, 0);
+    var jb: [800]u8 = undefined;
+    if (fsutil.pathZ(&jb, "{s}/session.json", .{dir})) |jp| if (fsutil.stat(jp)) |js| {
+        if (!rules.fileUnchanged(j.prev_json_mtime, j.prev_json_size, js.mtime, js.size, j.prev_json_read_at)) {
+            res.json_mtime = js.mtime;
+            res.json_size = js.size;
+            res.json_read_at = fsutil.now();
+            // Unreadable, too large or unparsable: no turn can be shown as running from it, as for a missing file.
+            res.have_snap = true;
+            res.snap.working = false;
+            if (fsutil.readFile(gpa, jp, 1024 * 1024)) |json| {
+                defer gpa.free(json);
+                if (files.kiroSession(gpa, json, "", 0, "*")) |ks| {
+                    res.snap.setSession(ks.id());
+                    res.snap.working = ks.working;
+                    if (ks.model()) |m| res.snap.setModel(m);
+                    if (ks.mode) |m| res.snap.setMode(m);
+                }
+            }
+        }
+    } else {
+        // The session file is gone (moved, deleted): the turn cannot still be running.
+        res.have_snap = true;
+        res.snap.working = false;
+    };
+    if (!j.heavy) return;
+    var mb: [800]u8 = undefined;
+    const mp = fsutil.pathZ(&mb, "{s}/messages.jsonl", .{dir}) orelse return;
+    const stt = fsutil.stat(mp);
+    const read_at = fsutil.now(); // before the read, as in `workClaude`
+    const tail = fsutil.tailOf(gpa, mp, 128 * 1024) orelse {
+        res.failed = true;
+        if (stt) |s| setTailStat(res, s, read_at); // as in `workClaude`
+        return;
+    };
+    defer gpa.free(tail);
+    res.ok = true;
+    if (stt) |s| setTailStat(res, s, read_at);
+    res.sig = std.hash.Wyhash.hash(0, tail);
+    if (res.sig == j.prev_sig) {
+        res.same = true;
+        return;
+    }
+    res.touches = parseTouches(tail, true);
+    if (files.kiroContext(tail)) |c| res.snap.context = c.fraction;
+    var ab: [48]u8 = undefined;
+    if (files.kiroLastAction(tail, &ab)) |act| res.snap.setLastAction(act);
+}
+
+/// Codex: the rollout tail. The stat taken before the read goes into `json_*` (shared with Kiro's `session.json`), so
+/// `readCodex` can skip the next job while size and modification second are the same (`rules.fileUnchanged`).
+fn workCodex(j: *TailJob, res: *TailResult) void {
+    const stt = fsutil.stat(&j.path);
+    const read_at = fsutil.now(); // before the read, as in `workClaude`
+    const tail = fsutil.tailOf(gpa, &j.path, 128 * 1024) orelse {
+        // Unreadable (deleted, moved): the turn cannot still be running.
+        res.have_snap = true;
+        res.snap.working = false;
+        res.failed = true;
+        // A rollout that exists but cannot be read is tried again only when its size or second changes.
+        if (stt) |s| {
+            res.json_mtime = s.mtime;
+            res.json_size = s.size;
+            res.json_read_at = read_at;
+        }
+        return;
+    };
+    defer gpa.free(tail);
+    const ct = files.codexTail(tail);
+    var working = ct.working orelse false;
+    if (stt) |s| {
+        res.json_mtime = s.mtime;
+        res.json_size = s.size;
+        res.json_read_at = read_at;
+        if (working and fsutil.now() - s.mtime > 600) working = false;
+    }
+    res.have_snap = true;
+    res.snap.working = working;
+    if (ct.model) |mo| res.snap.setModel(mo);
+}
+
+fn freeResTouches(res: *TailResult) void {
+    for (res.touches) |t| gpa.free(t.path);
+    if (res.touches.len > 0) gpa.free(res.touches);
+}
+
+fn tailDone(ctx: ?*anyopaque) callconv(.c) void {
+    const res: *TailResult = @ptrCast(@alignCast(ctx.?));
+    defer gpa.destroy(res);
+    const e = for (entries.items) |x| {
+        if (x.uid == res.uid and x.pane == res.pane) break x;
+    } else {
+        freeResTouches(res);
+        return;
+    };
+    const v = rules.verdict(e.tail_job_gen, e.tail_gen, res.gen);
+    if (v.clear_busy) e.tail_busy = false;
+    applog.debug("agent", "tail read ms={d} same={} touches={d}", .{ res.ms, res.same, res.touches.len });
+    if (!v.apply) {
+        freeResTouches(res);
+        return;
+    }
+    if (res.have_snap) {
+        const s = &e.snap;
+        s.working = res.snap.working;
+        if (res.snap.sessionId()) |id| s.setSession(id);
+        if (res.snap.modelName()) |m| s.setModel(m);
+        if (res.snap.mode_len > 0) s.setMode(res.snap.mode[0..res.snap.mode_len]);
+    }
+    // The `session.json` stat is stored after every read attempt, also a failed one: an unreadable or unparsable file is
+    // tried again only when its size or modification second changes, not on every poll. The old snap stays.
+    if (res.json_read_at != 0) {
+        e.kiro_json_mtime = res.json_mtime;
+        e.kiro_json_size = res.json_size;
+        e.kiro_json_read_at = res.json_read_at;
+    }
+    // Codex sets no `ok` (it has no touches to apply): a Codex job that did not fail read the rollout.
+    if (res.failed) {
+        e.tail_failed = true;
+        e.tail_failed_at = fsutil.now();
+    } else if (res.ok or res.kind == .codex) e.tail_failed = false;
+    if (res.tl_read_at != 0) {
+        e.tl_mtime = res.tl_mtime;
+        e.tl_size = res.tl_size;
+        e.tl_read_at = res.tl_read_at;
+    }
+    if (!res.ok or res.same) {
+        freeResTouches(res);
+        return;
+    }
+    e.touch_sig = res.sig;
+    freeTouches(e);
+    e.touches = res.touches;
+    e.touch_changed = true;
+    if (res.kind == .kiro) {
+        if (res.snap.context) |c| e.snap.context = c;
+        if (res.snap.lastAction()) |a| e.snap.setLastAction(a);
+        return;
+    }
+    @memcpy(e.tail_model[0..res.model_len], res.model[0..res.model_len]);
+    e.tail_model_len = res.model_len;
+    e.tail_ctx = res.ctx;
+    @memcpy(e.tail_action[0..res.action_len], res.action[0..res.action_len]);
+    e.tail_action_len = res.action_len;
+}
+
+// Looking for a session file that is not there yet, also off the main thread. Every `find_poll_secs` a worker checks the
+// modification seconds of the folders the file can appear in (cheap); the full search (list folders, read candidate
+// files) runs when one changed, and in any case every `rules.findRetryDelay` seconds.
+
+/// What a search found, and the facts it needs from the entry (copied: the worker never touches the entry).
+const Found = struct {
+    launched: ?[]const u8,
+    attached_at: i64,
+    buf: [700]u8 = undefined,
+    len: u16 = 0,
+
+    fn set(self: *Found, p: []const u8) void {
+        if (p.len > self.buf.len) return;
+        @memcpy(self.buf[0..p.len], p);
+        self.len = @intCast(p.len);
+    }
+};
+
+const FindResult = struct {
+    uid: u64,
+    pane: ws.Id,
+    gen: u32,
+    kind: JobKind,
+    /// The full search ran (not only the folder check).
+    searched: bool = false,
+    sig: u64 = 0,
+    path: [700]u8 = undefined,
+    path_len: u16 = 0,
+};
+
+const FindJob = struct {
+    kind: JobKind,
+    force: bool,
+    searched_recently: bool,
+    prev_sig: u64,
+    attached_at: i64,
+    launched: [64]u8,
+    launched_len: u8,
+    folder: [700]u8,
+    folder_len: u16,
+    id: [64]u8,
+    id_len: u8,
+    res: *FindResult,
+};
+
+fn startFind(e: *Entry, kind: JobKind, folder: []const u8, id: []const u8) void {
+    const now = fsutil.now();
+    if (e.find_busy or now < e.next_find) return;
+    if (folder.len > 700 or id.len > 64) return;
+    const j = gpa.create(FindJob) catch return;
+    const res = gpa.create(FindResult) catch {
+        gpa.destroy(j);
+        return;
+    };
+    res.* = .{ .uid = e.uid, .pane = e.pane, .gen = e.tail_gen, .kind = kind };
+    j.* = .{
+        .kind = kind,
+        .force = now >= e.next_full,
+        .searched_recently = now - e.last_search < rules.change_search_gap,
+        .prev_sig = e.find_sig,
+        .attached_at = e.attached_at,
+        .launched = e.launched_id,
+        .launched_len = e.launched_len,
+        .folder = undefined,
+        .folder_len = @intCast(folder.len),
+        .id = undefined,
+        .id_len = @intCast(id.len),
+        .res = res,
+    };
+    @memcpy(j.folder[0..folder.len], folder);
+    @memcpy(j.id[0..id.len], id);
+    const t = std.Thread.spawn(.{}, findWorker, .{j}) catch {
+        gpa.destroy(res);
+        gpa.destroy(j);
+        return;
+    };
+    t.detach();
+    e.find_busy = true;
+    e.find_gen = e.tail_gen;
+    e.next_find = now + rules.find_poll_secs;
+}
+
+fn findWorker(j: *FindJob) void {
+    defer gpa.destroy(j);
+    const res = j.res;
+    const folder = j.folder[0..j.folder_len];
+    res.sig = searchSig(j.kind, folder, j.attached_at);
+    if (rules.searchWanted(j.force, res.sig, j.prev_sig, j.searched_recently)) {
+        res.searched = true;
+        applog.bump(&applog.counters.session_scans);
+        var f = Found{ .launched = if (j.launched_len == 0) null else j.launched[0..j.launched_len], .attached_at = j.attached_at };
+        switch (j.kind) {
+            .kiro => findKiroSession(&f, folder),
+            .codex => findCodexRollout(&f, folder),
+            .claude => {
+                var cb: [512]u8 = undefined;
+                if (fsutil.claudeDir(&cb)) |cdir| findTranscript(&f, cdir, folder, j.id[0..j.id_len]);
+            },
+        }
+        @memcpy(res.path[0..f.len], f.buf[0..f.len]);
+        res.path_len = f.len;
+    }
+    u.onMain(res, findDone);
+}
+
+fn findDone(ctx: ?*anyopaque) callconv(.c) void {
+    const res: *FindResult = @ptrCast(@alignCast(ctx.?));
+    defer gpa.destroy(res);
+    const e = for (entries.items) |x| {
+        if (x.uid == res.uid and x.pane == res.pane) break x;
+    } else return;
+    const v = rules.verdict(e.find_gen, e.tail_gen, res.gen);
+    if (v.clear_busy) e.find_busy = false;
+    if (!v.apply) return;
+    const pending = !res.searched and res.sig != e.find_sig;
+    e.next_find = fsutil.now() + if (pending) rules.pendingDelay(fsutil.now() - e.last_search) else rules.pollDelay(fsutil.now() - e.attached_at, res.sig == e.find_sig);
+    e.find_sig = rules.storedSig(res.searched, res.sig, e.find_sig);
+    if (res.searched) {
+        e.next_full = fsutil.now() + rules.findRetryDelay(fsutil.now() - e.attached_at);
+        e.last_search = fsutil.now();
+    }
+    if (res.path_len == 0) return;
+    const p = res.path[0..res.path_len];
+    switch (res.kind) {
+        .kiro => if (e.kiro_dir_len == 0) {
+            @memcpy(e.kiro_dir[0..p.len], p);
+            e.kiro_dir_len = @intCast(p.len);
+        },
+        else => if (e.transcript_len == 0) {
+            @memcpy(e.transcript[0..p.len], p);
+            e.transcript_len = @intCast(p.len);
+        },
+    }
+}
+
+/// A signature of the modification seconds of the folders a session file can appear in. Stats and one or two listings only.
+fn searchSig(kind: JobKind, folder: []const u8, attached_at: i64) u64 {
+    var h = std.hash.Wyhash.init(0);
+    var b: [900]u8 = undefined;
+    switch (kind) {
+        .kiro => {
+            const root = fsutil.pathZ(&b, "{s}/.kiro/sessions", .{fsutil.home()}) orelse return 0;
+            hashMtime(&h, root);
+            var names = fsutil.listDir(gpa, root);
+            defer fsutil.freeNames(gpa, &names);
+            for (names.items) |n| {
+                var cb: [900]u8 = undefined;
+                const hp = fsutil.pathZ(&cb, "{s}/{s}", .{ root, n }) orelse continue;
+                hashMtime(&h, hp);
+                // Each session folder newer than the attach: the first write of its files (a rename of `session.json`) changes it.
+                var subs = fsutil.listDir(gpa, hp);
+                defer fsutil.freeNames(gpa, &subs);
+                for (subs.items) |sn| {
+                    if (!std.mem.startsWith(u8, sn, "sess_")) continue;
+                    var sb: [1000]u8 = undefined;
+                    const sp = fsutil.pathZ(&sb, "{s}/{s}", .{ hp, sn }) orelse continue;
+                    const m: i64 = rules.kiroSessionSig(if (fsutil.stat(sp)) |s| s.mtime else -1, attached_at);
+                    h.update(std.mem.asBytes(&m));
+                }
+            }
+        },
+        .codex => {
+            var cb: [512]u8 = undefined;
+            const cdir = fsutil.codexDir(&cb) orelse return 0;
+            // The newest year, month and day folder: a new rollout file changes the day folder.
+            var path_buf: [900]u8 = undefined;
+            var cur = fsutil.pathZ(&b, "{s}/sessions", .{cdir}) orelse return 0;
+            hashMtime(&h, cur);
+            var level: usize = 0;
+            while (level < 3) : (level += 1) {
+                var names = fsutil.listDir(gpa, cur);
+                defer fsutil.freeNames(gpa, &names);
+                if (names.items.len == 0) break;
+                std.mem.sort([]u8, names.items, {}, descending);
+                const next = fsutil.pathZ(&path_buf, "{s}/{s}", .{ cur, names.items[0] }) orelse break;
+                if (next.len >= b.len) break; // a path longer than the buffer: stop descending
+                hashMtime(&h, next);
+                @memcpy(b[0..next.len], next);
+                b[next.len] = 0;
+                cur = b[0..next.len :0];
+            }
+        },
+        .claude => {
+            var cb: [512]u8 = undefined;
+            const cdir = fsutil.claudeDir(&cb) orelse return 0;
+            if (fsutil.pathZ(&b, "{s}/projects", .{cdir})) |p| hashMtime(&h, p);
+            var kb: [700]u8 = undefined;
+            var pb: [1100]u8 = undefined;
+            if (folder.len > 0) if (files.claudeProjectKey(folder, &kb)) |key| {
+                if (fsutil.pathZ(&pb, "{s}/projects/{s}", .{ cdir, key })) |p| hashMtime(&h, p);
+            };
+        },
+    }
+    return h.final();
+}
+
+fn hashMtime(h: *std.hash.Wyhash, p: [:0]const u8) void {
+    const m: i64 = if (fsutil.stat(p)) |s| s.mtime else -1;
+    h.update(std.mem.asBytes(&m));
+}
+
+/// What the worker last read from a Kiro or Codex session, put into this poll's reading.
+fn applySnap(e: *const Entry, r: *st.Reading) void {
+    const s = &e.snap;
+    if (s.sessionId()) |id| r.setSession(id);
+    r.working = s.working;
+    if (s.modelName()) |m| r.setModel(m);
+    if (s.mode_len > 0) r.setMode(s.mode[0..s.mode_len]);
+    if (s.context) |c| r.context = c;
+    if (s.lastAction()) |a| r.setLastAction(a);
+}
+
 /// `<claude>/projects/<key>/<id>.jsonl`, by the folder's key first, else by looking in every project folder.
-fn findTranscript(e: *Entry, cdir: []const u8, folder: []const u8, id: []const u8) void {
+fn findTranscript(e: *Found, cdir: []const u8, folder: []const u8, id: []const u8) void {
     var kb: [700]u8 = undefined;
     var pb: [1100]u8 = undefined;
     if (folder.len > 0) if (files.claudeProjectKey(folder, &kb)) |key| {
@@ -700,18 +1342,18 @@ fn findTranscript(e: *Entry, cdir: []const u8, folder: []const u8, id: []const u
     }
 }
 
-fn setTranscript(e: *Entry, p: []const u8) void {
-    if (p.len > e.transcript.len) return;
-    @memcpy(e.transcript[0..p.len], p);
-    e.transcript_len = @intCast(p.len);
+fn setTranscript(e: *Found, p: []const u8) void {
+    e.set(p);
 }
 
-/// Sub-agent transcripts touched in the last 15 s: `<session>/subagents/agent-*.jsonl` beside the transcript.
-fn countSubAgents(cdir: []const u8, transcript: []const u8) u32 {
-    _ = cdir;
-    const base = std.mem.trimEnd(u8, transcript, ".jsonl");
+/// Sub-agent transcripts touched in the last 15 s: `<session>/subagents/agent-*.jsonl` beside the transcript. The folder
+/// is listed only when its modification second changed or sub-agents were counted at the last look (`rules.subAgentsStale`).
+fn countSubAgents(e: *Entry) u32 {
+    const base = std.mem.trimEnd(u8, e.transcript[0..e.transcript_len], ".jsonl");
     var db: [800]u8 = undefined;
     const dir = fsutil.pathZ(&db, "{s}/subagents", .{base}) orelse return 0;
+    const dir_mtime: i64 = if (fsutil.stat(dir)) |ds| ds.mtime else 0;
+    if (!rules.subAgentsStale(e.sub_count, e.sub_mtime, dir_mtime)) return 0;
     var names = fsutil.listDir(gpa, dir);
     defer fsutil.freeNames(gpa, &names);
     var n: u32 = 0;
@@ -720,10 +1362,12 @@ fn countSubAgents(cdir: []const u8, transcript: []const u8) u32 {
         if (!std.mem.startsWith(u8, name, "agent-")) continue;
         var fb: [900]u8 = undefined;
         const p = fsutil.pathZ(&fb, "{s}/{s}", .{ dir, name }) orelse continue;
-        if (fsutil.stat(p)) |s| if (now - s.mtime <= 15) {
+        if (fsutil.stat(p)) |fs| if (now - fs.mtime <= 15) {
             n += 1;
         };
     }
+    e.sub_count = n;
+    e.sub_mtime = dir_mtime;
     return n;
 }
 
@@ -775,27 +1419,26 @@ pub fn openSubAgent(w: *Win, tab: ws.Id, index: usize) void {
 /// `session_meta` cwd is the pane's folder and that changed since the agent attached. Working comes from the newest
 /// turn event; a turn left open by a crash counts as idle once the file is 10 minutes old. "Needs you" is not derived.
 fn readCodex(e: *Entry, r: *st.Reading, folder: []const u8, heavy: bool) void {
-    if (e.transcript_len == 0 and (heavy or e.tick_no < 3)) findCodexRollout(e, folder);
+    if (e.transcript_len == 0 and (heavy or e.tick_no < 3)) startFind(e, .codex, folder, "");
     if (e.transcript_len == 0) {
         if (e.launchedId()) |id| r.setSession(id);
         return;
     }
     const path = e.transcript[0..e.transcript_len];
     if (files.codexRolloutId(std.fs.path.basename(path))) |id| r.setSession(id);
-    var tb: [700]u8 = undefined;
-    const tp = fsutil.pathZ(&tb, "{s}", .{path}) orelse return;
-    const tail = fsutil.tailOf(gpa, tp, 128 * 1024) orelse return;
-    defer gpa.free(tail);
-    const ct = files.codexTail(tail);
-    var working = ct.working orelse false;
-    if (working) if (fsutil.stat(tp)) |s| if (fsutil.now() - s.mtime > 600) {
-        working = false;
-    };
-    r.working = working;
-    if (ct.model) |mo| r.setModel(mo);
+    // The rollout tail is read on a worker; this poll uses what the last job found.
+    // No job while the rollout is as it was at the last read and no turn is open (an open turn is re-read, it ages out).
+    var pz: [701]u8 = undefined;
+    // A rollout that is gone (stat fails) with no turn open has nothing to read: the first job already cleared `working`.
+    const unchanged = !e.snap.working and !rules.failedRetryDue(e.tail_failed, e.tail_failed_at, fsutil.now()) and if (fsutil.pathZ(&pz, "{s}", .{path})) |pp| (if (fsutil.stat(pp)) |s|
+        rules.fileUnchanged(e.kiro_json_mtime, e.kiro_json_size, s.mtime, s.size, e.kiro_json_read_at)
+    else
+        e.kiro_json_read_at != 0 or e.tail_failed) else false;
+    if (!unchanged) startTail(e, .codex, path, true);
+    applySnap(e, r);
 }
 
-fn findCodexRollout(e: *Entry, folder: []const u8) void {
+fn findCodexRollout(e: *Found, folder: []const u8) void {
     var cb: [512]u8 = undefined;
     const cdir = fsutil.codexDir(&cb) orelse return;
     var rb: [600]u8 = undefined;
@@ -826,7 +1469,7 @@ fn findCodexRollout(e: *Entry, folder: []const u8) void {
                     const id = files.codexRolloutId(n) orelse continue;
                     var fb: [1100]u8 = undefined;
                     const fp = fsutil.pathZ(&fb, "{s}/{s}", .{ dp, n }) orelse continue;
-                    if (e.launchedId()) |want| {
+                    if (e.launched) |want| {
                         if (std.mem.eql(u8, want, id)) return setTranscript(e, fp);
                         continue;
                     }
@@ -853,40 +1496,31 @@ fn descending(_: void, a: []u8, b: []u8) bool {
 }
 
 fn readKiro(e: *Entry, r: *st.Reading, folder: []const u8, screen: ?[]const u8, heavy: bool) void {
-    if (e.kiro_dir_len == 0 and (heavy or e.tick_no < 3)) findKiroSession(e, folder);
+    if (e.kiro_dir_len == 0 and (heavy or e.tick_no < 3)) startFind(e, .kiro, folder, "");
     if (e.kiro_dir_len > 0) {
+        // `session.json` and `messages.jsonl` are read on a worker; this poll uses what the last job found.
+        // A light poll with an unchanged `session.json` has nothing to read: no job.
+        // A heavy poll also needs `messages.jsonl` unchanged, and the agent idle (`rules.skipTail`).
         var jb: [800]u8 = undefined;
-        if (fsutil.pathZ(&jb, "{s}/session.json", .{e.kiro_dir[0..e.kiro_dir_len]})) |jp| {
-            if (fsutil.readFile(gpa, jp, 1024 * 1024)) |json| {
-                defer gpa.free(json);
-                if (files.kiroSession(gpa, json, folder, 0, "*")) |ks| {
-                    r.setSession(ks.id());
-                    r.working = ks.working;
-                    if (ks.model()) |m| r.setModel(m);
-                    if (ks.mode) |m| r.setMode(m);
-                }
-            }
-        }
+        const json_same = if (fsutil.pathZ(&jb, "{s}/session.json", .{e.kiro_dir[0..e.kiro_dir_len]})) |jp| (if (fsutil.stat(jp)) |s|
+            rules.fileUnchanged(e.kiro_json_mtime, e.kiro_json_size, s.mtime, s.size, e.kiro_json_read_at)
+        else
+            !e.snap.working) else false; // missing file: one job clears `working`, then nothing to read
+        var mb: [800]u8 = undefined;
+        const msgs_same = !heavy or if (fsutil.pathZ(&mb, "{s}/messages.jsonl", .{e.kiro_dir[0..e.kiro_dir_len]})) |mp| tailSkippable(e, mp, e.snap.working) else false;
+        if (!(json_same and msgs_same)) startTail(e, .kiro, e.kiro_dir[0..e.kiro_dir_len], heavy);
+        applySnap(e, r);
     }
     if (screen) |sc| if (files.kiroFooter(sc)) |f| {
         if (f.mode) |m| r.setMode(m);
         if (f.model) |m| r.setModel(m);
         if (f.effort) |ef| r.setEffort(ef);
     };
-    if (!heavy or e.kiro_dir_len == 0) return;
-    var mb: [800]u8 = undefined;
-    if (fsutil.pathZ(&mb, "{s}/messages.jsonl", .{e.kiro_dir[0..e.kiro_dir_len]})) |mp| if (fsutil.tailOf(gpa, mp, 128 * 1024)) |tail| {
-        defer gpa.free(tail);
-        refreshTouches(e, tail, true);
-        if (files.kiroContext(tail)) |c| r.context = c.fraction;
-        var ab: [48]u8 = undefined;
-        if (files.kiroLastAction(tail, &ab)) |act| r.setLastAction(act);
-    };
 }
 
 /// The session folder `~/.kiro/sessions/<hash>/sess_<id>`: by id when we resumed one, else the newest
 /// one created since this agent started in the folder.
-fn findKiroSession(e: *Entry, folder: []const u8) void {
+fn findKiroSession(e: *Found, folder: []const u8) void {
     var rb: [600]u8 = undefined;
     const root = fsutil.pathZ(&rb, "{s}/.kiro/sessions", .{fsutil.home()}) orelse return;
     var hashes = fsutil.listDir(gpa, root);
@@ -895,7 +1529,7 @@ fn findKiroSession(e: *Entry, folder: []const u8) void {
     for (hashes.items) |h| {
         var hb: [800]u8 = undefined;
         const hp = fsutil.pathZ(&hb, "{s}/{s}", .{ root, h }) orelse continue;
-        if (e.launchedId()) |id| {
+        if (e.launched) |id| {
             var db: [900]u8 = undefined;
             if (fsutil.pathZ(&db, "{s}/{s}", .{ hp, id })) |dp| if (fsutil.exists(dp)) return setKiroDir(e, dp);
             continue;
@@ -906,6 +1540,8 @@ fn findKiroSession(e: *Entry, folder: []const u8) void {
             if (!std.mem.startsWith(u8, n, "sess_")) continue;
             var jb: [1000]u8 = undefined;
             const jp = fsutil.pathZ(&jb, "{s}/{s}/session.json", .{ hp, n }) orelse continue;
+            // A session file untouched since before this agent started cannot be its session.
+            if (fsutil.stat(jp)) |js| if (js.mtime < e.attached_at - 5) continue;
             const json = fsutil.readFile(gpa, jp, 1024 * 1024) orelse continue;
             defer gpa.free(json);
             const ks = files.kiroSession(gpa, json, folder, e.attached_at, null) orelse continue;
@@ -918,10 +1554,8 @@ fn findKiroSession(e: *Entry, folder: []const u8) void {
     }
 }
 
-fn setKiroDir(e: *Entry, p: []const u8) void {
-    if (p.len > e.kiro_dir.len) return;
-    @memcpy(e.kiro_dir[0..p.len], p);
-    e.kiro_dir_len = @intCast(p.len);
+fn setKiroDir(e: *Found, p: []const u8) void {
+    e.set(p);
 }
 
 // What we typed at launch: the id we chose, until the live file shows it
@@ -2002,6 +2636,7 @@ fn startRead(p: Provider, now: i64) void {
     const m = &meters[@intFromEnum(p)];
     m.busy = true;
     m.started = now;
+    applog.bump(&applog.counters.usage_reads);
     if (std.Thread.spawn(.{}, usageWorker, .{p})) |t| t.detach() else |_| m.busy = false;
 }
 
@@ -2030,7 +2665,8 @@ fn refreshUsageIfDue(now: i64) void {
 
 fn usageFloor(p: Provider) i64 {
     return switch (p) {
-        .claude => 180,
+        // 300 like Codex: each read starts a shell and a `claude -p` process (it was 180).
+        .claude => 300,
         .codex => 300,
         .kiro => kiro_min_gap,
     };
@@ -2554,6 +3190,9 @@ var restore_recs: std.ArrayList(Rec) = .empty;
 var restore_done = false;
 var last_saved: [16384]u8 = undefined;
 var last_saved_len: usize = 0;
+/// Hash of the tab list the file on disk holds (`saved_hash_valid`), so an unchanged list builds no string.
+var saved_hash: u64 = 0;
+var saved_hash_valid = false;
 
 fn flatIndex(w: *Win, tab: ws.Id) ?usize {
     var n: usize = 0;
@@ -2733,6 +3372,26 @@ fn appendField(out: *std.ArrayList(u8), name: []const u8, value: ?[]const u8) vo
 
 fn saveAgentTabs() void {
     if (!restore_done) return;
+    // The same fields the string below holds, hashed: an unchanged list (every poll but a few) builds nothing.
+    var h = std.hash.Wyhash.init(0);
+    for (entries.items) |e| {
+        const r = e.reading() orelse continue;
+        const id = r.sessionId() orelse continue;
+        const w = window.byUid(e.uid) orelse continue;
+        const wi = std.mem.indexOfScalar(*Win, window.wins.items, w) orelse continue;
+        const ti = flatIndex(w, e.tab) orelse continue;
+        h.update(std.mem.asBytes(&wi));
+        h.update(std.mem.asBytes(&ti));
+        h.update(@tagName(r.provider));
+        h.update(id);
+        h.update("\x00");
+        if (w.model.paneRef(e.pane)) |p| if (p.cwd) |c| h.update(c);
+        h.update("\x00");
+        if (w.model.folder) |f| h.update(f);
+        h.update("\x01");
+    }
+    const hash = h.final();
+    if (saved_hash_valid and hash == saved_hash) return;
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(gpa);
     out.append(gpa, '[') catch return;
@@ -2752,12 +3411,18 @@ fn saveAgentTabs() void {
         out.append(gpa, '}') catch return;
     }
     out.append(gpa, ']') catch return;
-    if (out.items.len <= last_saved.len and std.mem.eql(u8, out.items, last_saved[0..last_saved_len])) return;
+    if (out.items.len <= last_saved.len and std.mem.eql(u8, out.items, last_saved[0..last_saved_len])) {
+        saved_hash = hash;
+        saved_hash_valid = true;
+        return;
+    }
     var pb: [600]u8 = undefined;
     const p = supportPath(&pb, "agent-tabs.json") orelse return;
     paths.makeParents(p);
     if (fsutil.writeAtomic(p, out.items) and out.items.len <= last_saved.len) {
         @memcpy(last_saved[0..out.items.len], out.items);
         last_saved_len = out.items.len;
+        saved_hash = hash;
+        saved_hash_valid = true;
     }
 }

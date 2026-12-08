@@ -108,7 +108,7 @@ pub fn create(ctx: ?*anyopaque, on_click: ClickFn) ?*Bar {
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), view.value, @as(?*anyopaque, null) });
     view.msgSend(void, "addTrackingArea:", .{area.value});
-    overlay.registerTooltip(view, tipFor);
+    overlay.registerUndoableTooltip(view, tipFor);
     return b;
 }
 
@@ -119,6 +119,7 @@ pub fn pinTopRight(b: *Bar) void {
 }
 
 pub fn destroy(b: *Bar) void {
+    overlay.unregisterTooltip(b.view);
     b.view.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
     b.view.msgSend(void, "removeFromSuperview", .{});
     gpa.destroy(b);

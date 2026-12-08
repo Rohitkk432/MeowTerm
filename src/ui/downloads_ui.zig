@@ -151,7 +151,8 @@ pub fn attach(w: *Win) void {
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x80 | 0x200), view.value, @as(?*anyopaque, null) });
     view.msgSend(void, "addTrackingArea:", .{area.value});
-    overlay.registerTooltip(view, pillTip);
+    area.msgSend(void, "release", .{}); // the view keeps its own reference
+    overlay.registerUndoableTooltip(view, pillTip); // `windowClosed` unregisters it
     w.root.msgSend(void, "addSubview:", .{view.value});
     pills.append(gpa, p) catch {};
     place(w);
@@ -160,6 +161,7 @@ pub fn attach(w: *Win) void {
 pub fn windowClosed(w: *Win) void {
     for (pills.items, 0..) |p, i| if (p.win == w) {
         p.view.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
+        overlay.unregisterTooltip(p.view);
         p.view.msgSend(void, "removeFromSuperview", .{});
         _ = pills.orderedRemove(i);
         gpa.destroy(p);
@@ -343,10 +345,18 @@ fn listKey(_: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     if (u.obj(ev).getProperty(u16, "keyCode") == 53) if (list_win) |w| overlay.closePopover(w.ns);
 }
 
-fn listClosed(_: ?*anyopaque) void {
-    list_view = null;
-    list_win = null;
-    list_hot = null;
+fn listClosed(ctx: ?*anyopaque) void {
+    // Ends the +1 of `alloc`. The context is the view this panel was opened with: showPopover can close an older
+    // panel (and call this for it) after the global already points at the new view. The panel still holds the view
+    // while this runs (it is released after the callback), so this cannot free it inside its own handler. When
+    // showPopover failed the view was never added and this frees it.
+    if (ctx != null) objc.Object.fromId(ctx).msgSend(void, "release", .{});
+    // Only the popover that still owns the globals clears them (an older one closed by showPopover must not null the new).
+    if (list_view) |v| if (v.value == objc.Object.fromId(ctx).value) {
+        list_view = null;
+        list_win = null;
+        list_hot = null;
+    };
 }
 
 pub fn openList(w: *Win) void {
@@ -370,8 +380,9 @@ pub fn openList(w: *Win) void {
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), view.value, @as(?*anyopaque, null) });
     view.msgSend(void, "addTrackingArea:", .{area.value});
+    area.msgSend(void, "release", .{}); // the view keeps its own reference
     const hb = overlay.hostFor(w.ns) orelse return;
     const r = lay.centered(list_w, h, overlay.hostBounds(hb));
     list_view = view;
-    if (!overlay.showPopover(w.ns, view, r, true, null, listClosed)) listClosed(null);
+    if (!overlay.showPopover(w.ns, view, r, true, view.value, listClosed)) listClosed(view.value);
 }

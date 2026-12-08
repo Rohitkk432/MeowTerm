@@ -220,6 +220,7 @@ pub fn forget(ns: objc.Object) void {
     for (hosts.items, 0..) |h, i| if (h.ns.value == ns.value) {
         if (h.menu) |m| destroyMenu(m, false);
         if (h.dialog) |d| destroyDialog(d);
+        // The callback runs (it frees the content's +1 and the caller's state), but focus is not moved: the window is going.
         if (h.pop) |p| destroyPop(p, false);
         h.view.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
         _ = hosts.swapRemove(i);
@@ -261,9 +262,19 @@ fn fadeIn(v: objc.Object) void {
 /// the reference design fades overlays out as well as in (`Motion.fade`, 0.15 s). The view is kept for the fade and
 /// removed afterwards; its owner has already cleared `mt_ptr`, so nothing draws or reacts meanwhile.
 /// Under Reduce Motion the view goes at once.
+/// Takes over the caller's +1 (every caller holds the `alloc` reference of the view and drops its pointer): the fade
+/// path releases it in `fadeDone`, the Reduce Motion path autoreleases it, because the caller can be an event handler of
+/// the view itself (a click on a menu row, Escape in a popover).
 pub fn fadeOutRemove(v: objc.Object) void {
-    if (reduceMotion()) return v.msgSend(void, "removeFromSuperview", .{});
-    _ = v.msgSend(objc.Object, "retain", .{});
+    fadeOut(v, reduceMotion());
+}
+
+/// `reduce` is decided by the caller when it must act on the same answer (`freeScrim`).
+fn fadeOut(v: objc.Object, reduce: bool) void {
+    if (reduce) {
+        v.msgSend(void, "removeFromSuperview", .{});
+        return v.msgSend(void, "autorelease", .{});
+    }
     const ctx = u.cls("NSAnimationContext");
     ctx.msgSend(void, "beginGrouping", .{});
     ctx.msgSend(objc.Object, "currentContext", .{}).msgSend(void, "setDuration:", .{@as(f64, 0.15)});
@@ -300,11 +311,19 @@ fn panelBackground(r: u.Rect, radius: f64) void {
     draw.strokeRound(r, radius, p.text, look.alpha.border_focused, look.stroke.hairline);
 }
 
+/// The view keeps its own reference to the area it is given, so a caller that never takes the area off again uses this.
 fn addTracking(v: objc.Object, owner: u.Id) void {
+    const area = newTracking(v, owner);
+    area.msgSend(void, "release", .{});
+}
+
+/// Adds the area and returns it with the +1 of its `alloc`: the caller releases it (`unregisterTooltip` does).
+fn newTracking(v: objc.Object, owner: u.Id) objc.Object {
     // mouseEnteredAndExited | mouseMoved | activeAlways | inVisibleRect
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), owner, @as(?*anyopaque, null) });
     v.msgSend(void, "addTrackingArea:", .{area.value});
+    return area;
 }
 
 fn focusBack(h: *Host) void {
@@ -336,16 +355,20 @@ fn scrimInfo(self: u.Id) ?*ScrimInfo {
 
 fn freeScrim(v: objc.Object) void {
     const info = scrimInfo(v.value);
+    // One reading of Reduce Motion decides both the view's path and the info's: the fade keeps the info 200 ms.
+    const reduce = reduceMotion();
     // A dim scrim fades out with its panel and keeps its info (it draws from it) until it is gone.
-    if (info) |i| if (i.dim > 0 and !reduceMotion()) {
+    if (info) |i| if (i.dim > 0 and !reduce) {
         i.dead = true;
-        fadeOutRemove(v);
+        fadeOut(v, false);
         u.onMainAfter(200, i, freeInfo);
         return;
     };
     if (info) |i| gpa.destroy(i);
     v.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
     v.msgSend(void, "removeFromSuperview", .{});
+    // Autorelease: a click on the scrim calls this from the scrim's own mouseDown:.
+    v.msgSend(void, "autorelease", .{});
 }
 
 fn freeInfo(c: ?*anyopaque) callconv(.c) void {
@@ -402,15 +425,53 @@ fn trackerReg(self: u.Id) ?*Reg {
     return @ptrCast(@alignCast(p));
 }
 
+/// What `registerTooltip` made for one view, kept so `unregisterTooltip` can undo it.
+const TipReg = struct { view: u.Id, reg: *Reg, tracker: objc.Object, area: objc.Object };
+var tip_regs: std.ArrayList(TipReg) = .empty;
+
 /// Gives `view` a tooltip: `provider` answers with the text for a point of the view, or null for none.
 /// Replaces `addToolTipRect`: the text is drawn by the kit, inside the window.
 pub fn registerTooltip(view: objc.Object, provider: TipFn) void {
+    register(view, provider, false);
+}
+
+/// Like `registerTooltip`, for a view whose owner calls `unregisterTooltip` before releasing it. Only these are recorded,
+/// so `tip_regs` holds no entry (and no stale view pointer) for views that live as long as the app.
+pub fn registerUndoableTooltip(view: objc.Object, provider: TipFn) void {
+    register(view, provider, true);
+}
+
+fn register(view: objc.Object, provider: TipFn, undoable: bool) void {
     ensureClasses();
     const reg = gpa.create(Reg) catch return;
     reg.* = .{ .view = view, .provider = provider };
     const t = tracker_class.?.msgSend(objc.Object, "new", .{});
     t.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(reg))));
-    addTracking(view, t.value);
+    const area = newTracking(view, t.value);
+    if (undoable) tip_regs.append(gpa, .{ .view = view.value, .reg = reg, .tracker = t, .area = area }) catch {};
+}
+
+/// Ends the tooltip of `view` before the caller releases it: the area leaves the view, so no event reaches the
+/// tracker, and the tracker, the area and the registration are freed (they were a leak per opened popover).
+pub fn unregisterTooltip(view: objc.Object) void {
+    var i = tip_regs.items.len;
+    while (i > 0) {
+        i -= 1;
+        const r = tip_regs.items[i];
+        if (r.view != view.value) continue;
+        _ = tip_regs.swapRemove(i);
+        // A tip timer queued by the view's last mouse move must not show text for a view that is going away.
+        const win = view.getProperty(u.Id, "window");
+        // Looked up without `hostFor`, which would make a host and raise it. shortcut: a view already off its window
+        // leaves a queued tip timer alone (it shows after `tip_delay_ms` unless another tip event moves `tip_gen`).
+        if (win != null) for (hosts.items) |h| if (h.ns.value == win) hideTip(h);
+        view.msgSend(void, "removeTrackingArea:", .{r.area.value});
+        r.tracker.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
+        r.area.msgSend(void, "release", .{});
+        r.tracker.msgSend(void, "release", .{});
+        gpa.destroy(r.reg);
+        return;
+    }
 }
 
 fn trackMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
@@ -714,7 +775,7 @@ fn nowMs() i64 {
     return @intFromFloat(CFAbsoluteTimeGetCurrent() * 1000.0);
 }
 
-const MarkTick = struct { host: *Host, menu: *Menu };
+const MarkTick = struct { host: *Host, menu: *Menu, opened_ms: i64 };
 
 fn markTick(ctx: ?*anyopaque) callconv(.c) void {
     const t: *MarkTick = @ptrCast(@alignCast(ctx.?));
@@ -722,7 +783,8 @@ fn markTick(ctx: ?*anyopaque) callconv(.c) void {
     for (hosts.items) |h| if (h == t.host) {
         alive = true;
     };
-    if (!alive or t.host.menu != t.menu) return gpa.destroy(t);
+    // opened_ms tells this menu from a later one the allocator put at the same address.
+    if (!alive or t.host.menu != t.menu or t.menu.opened_ms != t.opened_ms) return gpa.destroy(t);
     t.menu.view.msgSend(void, "setNeedsDisplay:", .{true});
     if (nowMs() - t.menu.opened_ms < lay.mark_ms) {
         u.onMainAfter(16, t, markTick);
@@ -778,7 +840,7 @@ pub fn showMenu(ns: objc.Object, view: objc.Object, p: u.Point, items: []const I
     fadeIn(m.view);
     m.opened_ms = nowMs();
     if (!reduceMotion()) if (gpa.create(MarkTick)) |t| {
-        t.* = .{ .host = h, .menu = m };
+        t.* = .{ .host = h, .menu = m, .opened_ms = m.opened_ms };
         u.onMainAfter(16, t, markTick);
     } else |_| {};
     _ = h.ns.msgSend(bool, "makeFirstResponder:", .{m.view.value});
@@ -1125,6 +1187,7 @@ pub fn dialog(ns: objc.Object, o: DialogOpts, ctx: ?*anyopaque, cb: DialogFn) vo
         f.msgSend(void, "setFocusRingType:", .{@as(u64, 1)});
         f.msgSend(void, "setDelegate:", .{dlg_delegate.?.value});
         d.view.msgSend(void, "addSubview:", .{f.value});
+        f.msgSend(void, "release", .{}); // the dialog view owns the field; `d.field` is a borrowed pointer
         d.field = f;
     }
     fadeIn(d.view);
@@ -1404,7 +1467,8 @@ fn closePop(h: *Host) void {
     if (h.pop) |p| destroyPop(p, true);
 }
 
-fn destroyPop(p: *Pop, notify: bool) void {
+/// `refocus` false is the window-closing path (`forget`): `on_close` still runs once, so the caller releases its content.
+fn destroyPop(p: *Pop, refocus: bool) void {
     const h = p.host;
     h.pop = null;
     freeScrim(p.scrim);
@@ -1414,10 +1478,8 @@ fn destroyPop(p: *Pop, notify: bool) void {
     const cb = p.on_close;
     const ctx = p.ctx;
     gpa.destroy(p);
-    if (notify) {
-        focusBack(h);
-        if (cb) |f| f(ctx);
-    }
+    if (refocus) focusBack(h);
+    if (cb) |f| f(ctx);
 }
 
 pub fn menuOpen(ns: objc.Object) bool {

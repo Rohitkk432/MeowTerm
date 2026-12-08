@@ -320,7 +320,7 @@ fn applyKey(cfg: *Config, a: std.mem.Allocator, binds: *std.ArrayList(keys.Bind)
     } else if (eql(u8, key, "tab-icon") or eql(u8, key, "tab-color") or eql(u8, key, "group-colors")) {
         // Icons and colours belong to a tab, so they live in session.json, set from the row menu.
         return "not a config key in this build";
-    } else return "unknown key";
+    } else return applyAgentKey(cfg, a, key, value); // the rest (verbose-logging, update-*, quit-confirm, ...) live there
     return null;
 }
 

@@ -638,7 +638,7 @@ pub fn build(text: []const u8, lines: bool) ?struct { view: objc.Object, ctx: *D
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x20 | 0x200), doc.value, @as(?*anyopaque, null) });
     doc.msgSend(void, "addTrackingArea:", .{area.value});
-    overlay.registerTooltip(doc, tipAt);
+    overlay.registerUndoableTooltip(doc, tipAt);
     const scroll = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = 100, .h = 100 }});
     scroll.msgSend(void, "setHasVerticalScroller:", .{true});
     scroll.msgSend(void, "setHasHorizontalScroller:", .{false});
@@ -661,6 +661,7 @@ pub fn build(text: []const u8, lines: bool) ?struct { view: objc.Object, ctx: *D
 pub fn free(ctx: ?*anyopaque) void {
     const d: *Data = @ptrCast(@alignCast(ctx orelse return));
     closeBar(d);
+    overlay.unregisterTooltip(d.view);
     d.view.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
     d.rows.deinit(gpa);
     gpa.free(d.expanded);

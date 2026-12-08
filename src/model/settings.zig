@@ -450,13 +450,26 @@ test "changed marker compares with the default, not for actions or approval keys
 }
 
 test "settings search matches title, note, card and key, ignoring case" {
-    const t = Item{ .page = .agents, .card = "Agent bar and History", .title = "Usage rings", .note = "One ring per agent.", .key = "agent-bar-meters", .kind = .toggle, .default = "true" };
+    const t = Item{ .page = .agents, .card = "Agent bar and History", .title = "Usage rings", .note = "One ring per agent, with the 5-hour and weekly limits.", .key = "agent-bar-meters", .kind = .toggle, .default = "true" };
     try std.testing.expect(matches(t, "METERS"));
     try std.testing.expect(matches(t, "5-hour"));
     try std.testing.expect(matches(t, "agent bar"));
     try std.testing.expect(matches(t, "bar-meters"));
     try std.testing.expect(!matches(t, "zzz"));
     try std.testing.expect(!matches(t, "  "));
+}
+
+/// The updater's state changed: is the Updates page built again? Not while a search covers it (its signature would stay
+/// old and every later notification would rebuild the search results); clearing the search builds the page again.
+pub fn updatesRebuildWanted(on_updates: bool, search_open: bool, sig_changed: bool) bool {
+    return on_updates and !search_open and sig_changed;
+}
+
+test "updates page is not rebuilt behind an open search" {
+    try std.testing.expect(updatesRebuildWanted(true, false, true));
+    try std.testing.expect(!updatesRebuildWanted(true, true, true));
+    try std.testing.expect(!updatesRebuildWanted(true, false, false));
+    try std.testing.expect(!updatesRebuildWanted(false, false, true));
 }
 
 /// Index of `value` among a popup's values, or 0.

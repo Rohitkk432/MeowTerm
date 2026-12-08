@@ -349,7 +349,8 @@ pub fn create(w: *Win, pane: ws.Id, path: []const u8, parent: objc.Object) ?*Fil
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), view.value, @as(?*anyopaque, null) });
     view.msgSend(void, "addTrackingArea:", .{area.value});
-    overlay.registerTooltip(view, viewTip);
+    area.msgSend(void, "release", .{}); // the view keeps its own reference
+    overlay.registerUndoableTooltip(view, viewTip);
     fv.delegate = delegate_class.?.msgSend(objc.Object, "new", .{});
     fv.delegate.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(fv))));
     parent.msgSend(void, "addSubview:", .{view.value});
@@ -376,9 +377,13 @@ pub fn destroy(fv: *FileView) void {
         _ = live_views.swapRemove(i);
         break;
     };
+    overlay.unregisterTooltip(fv.view); // the view is still alive here: removed from its parent right below
     fv.view.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
     fv.delegate.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
     fv.view.msgSend(void, "removeFromSuperview", .{});
+    // Ends our +1 of `alloc` / `new`. Autorelease: destroy can run inside an event handler of the view.
+    fv.view.msgSend(void, "autorelease", .{});
+    fv.delegate.msgSend(void, "autorelease", .{});
     fv.line_starts.deinit(gpa);
     gpa.free(fv.path);
     gpa.destroy(fv);
@@ -404,6 +409,8 @@ fn unload(fv: *FileView) void {
     if (fv.text) |t| {
         t.getProperty(objc.Object, "layoutManager").msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
         t.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
+        // The storage outlives the delegate (it dies when the pool drains), so it must not keep a pointer to it.
+        t.getProperty(objc.Object, "textStorage").msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
     }
     if (fv.render_free) |f| f(fv.render_ctx);
     fv.render_ctx = null;
@@ -672,6 +679,7 @@ fn buildEditor(fv: *FileView, text: []const u8) void {
     const r = ruler_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithScrollView:orientation:", .{ scroll.value, @as(i64, 1) });
     r.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(fv))));
     scroll.msgSend(void, "setVerticalRulerView:", .{r.value});
+    r.msgSend(void, "release", .{}); // the scroll view owns the ruler; `fv.ruler` is borrowed and cleared in unload
     scroll.msgSend(void, "setHasVerticalRuler:", .{true});
     scroll.msgSend(void, "setRulersVisible:", .{true});
     fv.ruler = r;
@@ -708,11 +716,15 @@ fn lossy(bytes: []const u8) ![]u8 {
     return out.toOwnedSlice(gpa);
 }
 
+/// The largest file "Open Anyway" reads on the main thread (it was up to 1 GB, read whole and copied again by `lossy`).
+/// shortcut: above this the file is only revealed in Finder; read in chunks on a worker if larger files must open here.
+const open_anyway_max: u64 = 2 * 1024 * 1024;
+
 /// "Open Anyway" on a file over the size limit: plain, read-only text without highlighting (the reference design
 /// `FileDocument.openAnyway`).
 pub fn openAnyway(fv: *FileView) void {
-    if (fv.state != .too_large) return;
-    const data = @import("../agent/fsutil.zig").readFile(gpa, fv.path, @intCast(@min(fv.size + 1, 1 << 30))) orelse {
+    if (fv.state != .too_large or fv.size > open_anyway_max) return;
+    const data = @import("../agent/fsutil.zig").readFile(gpa, fv.path, @intCast(@min(fv.size + 1, open_anyway_max + 1))) orelse {
         fv.state = .unreadable;
         return redraw(fv);
     };
@@ -1678,8 +1690,8 @@ fn stateInfo(fv: *const FileView, tb: []u8, lb: []u8) StateInfo {
             break :blk .{
                 .symbol = "doc",
                 .title = std.fmt.bufPrint(tb, "{s} is {s}.", .{ baseName(fv), byteText(&sb, fv.size) }) catch "This file is large.",
-                .line = "Large files open without highlighting and may be slow.",
-                .labels = &.{ "Open Anyway", "Reveal in Finder" },
+                .line = if (fv.size > open_anyway_max) "Files over 2 MB do not open here." else "Large files open without highlighting and may be slow.",
+                .labels = if (fv.size > open_anyway_max) &.{"Reveal in Finder"} else &.{ "Open Anyway", "Reveal in Finder" },
             };
         },
         .unreadable => .{
@@ -1967,7 +1979,7 @@ fn stateButton(fv: *FileView, w: *Win, i: u8) void {
         .binary, .too_large => {
             if (i == 0 and fv.state == .binary) {
                 _ = ws_.msgSend(bool, "openURL:", .{url.value});
-            } else if (i == 0) {
+            } else if (i == 0 and fv.size <= open_anyway_max) {
                 openAnyway(fv);
             } else {
                 ws_.msgSend(void, "activateFileViewerSelectingURLs:", .{u.cls("NSArray").msgSend(objc.Object, "arrayWithObject:", .{url.value}).value});
@@ -2110,11 +2122,15 @@ fn ensureBar(fv: *FileView) void {
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), bar.value, @as(?*anyopaque, null) });
     bar.msgSend(void, "addTrackingArea:", .{area.value});
-    overlay.registerTooltip(bar, barTip);
+    area.msgSend(void, "release", .{}); // the view keeps its own reference
+    overlay.registerUndoableTooltip(bar, barTip);
     fv.q_field = makeField(fv, 1, "Find");
     fv.r_field = makeField(fv, 2, "Replace");
     bar.msgSend(void, "addSubview:", .{fv.q_field.?.value});
     bar.msgSend(void, "addSubview:", .{fv.r_field.?.value});
+    // The bar owns the fields now; `q_field` and `r_field` are borrowed and cleared in removeBar.
+    fv.q_field.?.msgSend(void, "release", .{});
+    fv.r_field.?.msgSend(void, "release", .{});
     fv.bar = bar;
     styleBarFields(fv);
     // The scroller's ticks, under the bar.
@@ -2134,12 +2150,16 @@ fn removeBar(fv: *FileView) void {
     fv.tick_lines.clearRetainingCapacity();
     for ([_]?objc.Object{ fv.q_field, fv.r_field }) |maybe| if (maybe) |f| f.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
     if (fv.bar) |bar| {
+        overlay.unregisterTooltip(bar);
         bar.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
         bar.msgSend(void, "removeFromSuperview", .{});
+        // Autorelease: the caller can be the bar's own mouseDown: or a field's doCommandBySelector:.
+        bar.msgSend(void, "autorelease", .{});
     }
     if (fv.ticks) |t| {
         t.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
         t.msgSend(void, "removeFromSuperview", .{});
+        t.msgSend(void, "autorelease", .{});
     }
     fv.bar = null;
     fv.ticks = null;

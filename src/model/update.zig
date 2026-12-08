@@ -16,9 +16,10 @@ pub const Mode = enum {
 };
 
 pub const repo = "Rohitkk432/MeowTerm";
-pub const api_latest = "https://api.github.com/repos/" ++ repo ++ "/releases/latest";
-/// With pre-releases on, /latest is not enough: it never returns one.
-pub const api_list = "https://api.github.com/repos/" ++ repo ++ "/releases?per_page=10";
+/// The release list, always (not `/releases/latest`, which returns the release GitHub flags as Latest).
+/// `parseRelease` picks the highest version. shortcut: only the 30 most recent releases are read, upgrade when the repo
+/// has more than 30 releases newer than an installed version.
+pub const api_list = "https://api.github.com/repos/" ++ repo ++ "/releases?per_page=30";
 /// Every asset must come from this release path, so a hand-edited JSON cannot send the app elsewhere.
 pub const download_prefix = "https://github.com/" ++ repo ++ "/releases/download/";
 pub const max_notes = 6000;
@@ -69,7 +70,7 @@ fn safeTag(tag: []const u8) bool {
     return true;
 }
 
-const Candidate = struct { obj: std.json.ObjectMap, tag: []const u8, ver: semver.Version };
+const Candidate = struct { obj: std.json.ObjectMap, tag: []const u8, ver: semver.Version, complete: bool = false };
 
 fn candidateOf(v: std.json.Value, include_pre: bool) ?Candidate {
     if (v != .object) return null;
@@ -80,11 +81,45 @@ fn candidateOf(v: std.json.Value, include_pre: bool) ?Candidate {
     if (!safeTag(tag)) return null;
     const ver = semver.parse(tag) catch return null;
     if (ver.isPre() and !include_pre) return null;
-    return .{ .obj = o, .tag = tag, .ver = ver };
+    return .{ .obj = o, .tag = tag, .ver = ver, .complete = hasAllAssets(o, tag) };
 }
 
-/// Reads the answer of `releases/latest` (one object) or `releases` (an array) and returns the newest
-/// release that may be offered, or null when there is none. The release is not compared with the running
+/// The release lists the disk image, its `.sha256` and its `.sig`, each under this release's download path.
+fn hasAllAssets(o: std.json.ObjectMap, tag: []const u8) bool {
+    const version = if (tag[0] == 'v' or tag[0] == 'V') tag[1..] else tag;
+    var nb: [3][96]u8 = undefined;
+    const names = [3][]const u8{
+        std.fmt.bufPrint(&nb[0], "MeowTerm-{s}.dmg", .{version}) catch return false,
+        std.fmt.bufPrint(&nb[1], "MeowTerm-{s}.dmg.sha256", .{version}) catch return false,
+        std.fmt.bufPrint(&nb[2], "MeowTerm-{s}.dmg.sig", .{version}) catch return false,
+    };
+    var pb: [160]u8 = undefined;
+    const prefix = std.fmt.bufPrint(&pb, "{s}{s}/", .{ download_prefix, tag }) catch return false;
+    const assets = o.get("assets") orelse return false;
+    if (assets != .array) return false;
+    var found = [3]bool{ false, false, false };
+    for (assets.array.items) |as| {
+        if (as != .object) continue;
+        const name = str(as.object, "name") orelse continue;
+        const url = str(as.object, "browser_download_url") orelse continue;
+        if (!std.mem.startsWith(u8, url, prefix) or !std.mem.eql(u8, url[prefix.len..], name)) continue;
+        // A disk image over `max_dmg` is refused at install, so it does not make the release complete.
+        const oversized = if (as.object.get("size")) |sz| (sz == .integer and sz.integer > 0 and @as(u64, @intCast(sz.integer)) > max_dmg) else false;
+        for (names, 0..) |n, i| if (std.mem.eql(u8, name, n)) {
+            found[i] = !(i == 0 and oversized);
+        };
+    }
+    return found[0] and found[1] and found[2];
+}
+
+/// `c` should replace `best`: a release with all three assets beats one without; then the higher version wins.
+fn better(c: Candidate, best: Candidate) bool {
+    if (c.complete != best.complete) return c.complete;
+    return semver.order(c.ver, best.ver) == .gt;
+}
+
+/// Reads the release list (an array; a single object is also accepted) and returns the highest
+/// release that has the disk image, checksum and signature (else the highest release), or null when there is none. The release is not compared with the running
 /// version here. `error.BadJson` for text that is not JSON of either shape.
 pub fn parseRelease(gpa: std.mem.Allocator, text: []const u8, include_pre: bool) !?Release {
     // On the heap: the allocator below points at it, and the Release keeps it.
@@ -101,7 +136,7 @@ pub fn parseRelease(gpa: std.mem.Allocator, text: []const u8, include_pre: bool)
         .object => best = candidateOf(parsed.value, include_pre),
         .array => |arr| for (arr.items) |item| {
             const c = candidateOf(item, include_pre) orelse continue;
-            if (best == null or semver.order(c.ver, best.?.ver) == .gt) best = c;
+            if (best == null or better(c, best.?)) best = c;
         },
         else => return error.BadJson,
     }
@@ -441,6 +476,67 @@ test "a list picks the newest release and skips drafts and pre-releases unless a
     try std.testing.expect((try parseRelease(std.testing.allocator, "[]", false)) == null);
     try std.testing.expectError(error.BadJson, parseRelease(std.testing.allocator, "not json", false));
     try std.testing.expectError(error.BadJson, parseRelease(std.testing.allocator, "3", false));
+}
+
+test "from 0.3.0 the newest of 0.4.1, 0.4.2 and 0.5.0 is picked, in any order, and nothing when already newest" {
+    const orders = [_][]const u8{
+        \\[{"tag_name":"v0.4.1"},{"tag_name":"v0.4.2"},{"tag_name":"v0.5.0"}]
+        ,
+        \\[{"tag_name":"v0.5.0"},{"tag_name":"v0.4.2"},{"tag_name":"v0.4.1"}]
+        ,
+        \\[{"tag_name":"v0.4.2"},{"tag_name":"v0.5.0"},{"tag_name":"v0.4.1"},{"tag_name":"v0.6.0-rc.1","prerelease":true}]
+        ,
+    };
+    for (orders) |list| {
+        var r = (try parseRelease(std.testing.allocator, list, false)).?;
+        defer r.deinit();
+        try std.testing.expectEqualStrings("0.5.0", r.version);
+        try std.testing.expect(semver.isNewer("0.3.0", r.version));
+        try std.testing.expect(!semver.isNewer("0.5.0", r.version));
+    }
+    // With pre-releases allowed the higher release candidate wins.
+    var p = (try parseRelease(std.testing.allocator, orders[2], true)).?;
+    defer p.deinit();
+    try std.testing.expectEqualStrings("0.6.0-rc.1", p.version);
+}
+
+fn asset(comptime name: []const u8) []const u8 {
+    return "{\"name\":\"" ++ name ++ "\",\"browser_download_url\":\"https://github.com/" ++ repo ++ "/releases/download/v0.4.2/" ++ name ++ "\"}";
+}
+
+test "the highest release with a disk image, checksum and signature is preferred, else the highest" {
+    const full_042 = comptime "{\"tag_name\":\"v0.4.2\",\"assets\":[" ++ asset("MeowTerm-0.4.2.dmg") ++ "," ++ asset("MeowTerm-0.4.2.dmg.sha256") ++ "," ++ asset("MeowTerm-0.4.2.dmg.sig") ++ "]}";
+    // 0.5.0 has no assets yet: 0.4.2 is offered.
+    const list = "[{\"tag_name\":\"v0.5.0\"}," ++ full_042 ++ "]";
+    var r = (try parseRelease(std.testing.allocator, list, false)).?;
+    defer r.deinit();
+    try std.testing.expectEqualStrings("0.4.2", r.version);
+    try std.testing.expect(r.installable());
+    // No release is complete: the highest is returned, with a problem.
+    var h = (try parseRelease(std.testing.allocator, "[{\"tag_name\":\"v0.4.1\"},{\"tag_name\":\"v0.5.0\"}]", false)).?;
+    defer h.deinit();
+    try std.testing.expectEqualStrings("0.5.0", h.version);
+    try std.testing.expect(!h.installable());
+}
+
+fn assetsOf(comptime tag: []const u8, comptime dmg_size: []const u8) []const u8 {
+    const v = tag[1..];
+    const base = "https://github.com/" ++ repo ++ "/releases/download/" ++ tag ++ "/MeowTerm-" ++ v ++ ".dmg";
+    return "{\"tag_name\":\"" ++ tag ++ "\",\"assets\":[{\"name\":\"MeowTerm-" ++ v ++ ".dmg\",\"size\":" ++ dmg_size ++ ",\"browser_download_url\":\"" ++ base ++ "\"},{\"name\":\"MeowTerm-" ++ v ++ ".dmg.sha256\",\"browser_download_url\":\"" ++ base ++ ".sha256\"},{\"name\":\"MeowTerm-" ++ v ++ ".dmg.sig\",\"browser_download_url\":\"" ++ base ++ ".sig\"}]}";
+}
+
+test "a newer complete release beats an older one, and an oversized disk image is not complete" {
+    const newer = comptime assetsOf("v0.5.0", "1000");
+    const older = comptime assetsOf("v0.4.2", "1000");
+    var r = (try parseRelease(std.testing.allocator, "[" ++ older ++ "," ++ newer ++ "]", false)).?;
+    defer r.deinit();
+    try std.testing.expectEqualStrings("0.5.0", r.version);
+    try std.testing.expect(r.installable());
+    // The newest disk image is over the limit: the older complete release is offered.
+    const huge = comptime assetsOf("v0.5.0", "999999999999");
+    var o = (try parseRelease(std.testing.allocator, "[" ++ huge ++ "," ++ older ++ "]", false)).?;
+    defer o.deinit();
+    try std.testing.expectEqualStrings("0.4.2", o.version);
 }
 
 test "release notes lose their Markdown marks" {

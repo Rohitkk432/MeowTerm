@@ -4,6 +4,7 @@
 const std = @import("std");
 const c = @import("ghostty_c");
 const u = @import("../app/objc_util.zig");
+const applog = @import("../app/log.zig");
 const objc = u.objc;
 const ws = @import("../model/workspace.zig");
 const panes = @import("../model/panes.zig");
@@ -140,6 +141,12 @@ pub var wins: std.ArrayList(*Win) = .empty;
 var next_uid: u64 = 1;
 pub var palette: theme.Palette = undefined;
 pub var quitting = false;
+
+/// The app is quitting: a save still waiting for its delay is written now, while the windows still exist.
+pub fn beginQuit() void {
+    if (save_pending) saveNow();
+    quitting = true;
+}
 
 var delegate_class: ?objc.Class = null;
 var container_class: ?objc.Class = null;
@@ -872,6 +879,7 @@ pub fn fileFocused(w: *Win, pane: ws.Id) void {
 
 /// Redraws what the model shows without touching surfaces or focus.
 pub fn chrome(w: *Win) void {
+    applog.bump(&applog.counters.chromes);
     updateTitle(w);
     sidebar.redraw(w);
     titlerow.redraw(w);
@@ -918,7 +926,25 @@ fn metaOf(w: *Win) persist.Meta {
     };
 }
 
+var save_pending = false;
+
+fn saveCb(_: ?*anyopaque) callconv(.c) void {
+    if (save_pending) saveNow();
+}
+
+/// Asks for the session file to be written: one write (with its fsync) a second at most, however many model changes
+/// came in between. `beginQuit` writes a pending one before the windows go.
+/// shortcut: a crash or force quit inside that second loses the change, and a script reading the file right after an
+/// action sees the old content for up to 1 s; upgrade to an immediate write if either matters.
 pub fn save() void {
+    if (save_pending) return;
+    save_pending = true;
+    u.onMainAfter(1000, null, saveCb);
+}
+
+fn saveNow() void {
+    save_pending = false;
+    applog.bump(&applog.counters.session_saves);
     var entries: std.ArrayList(persist.Entry) = .empty;
     defer entries.deinit(gpa);
     for (wins.items) |w| entries.append(gpa, .{ .win = &w.model, .meta = metaOf(w) }) catch return;
@@ -927,6 +953,8 @@ pub fn save() void {
 
 pub fn setPaneTitle(s: *Surface, title: []const u8) void {
     const w = winOf(s) orelse return;
+    // The terminal repeats its title; an unchanged one redraws nothing.
+    if (w.model.paneRef(s.pane)) |p| if (p.title) |old| if (std.mem.eql(u8, old, title)) return;
     w.model.setPaneTitle(s.pane, title) catch return;
     chrome(w);
 }
@@ -1148,14 +1176,27 @@ fn revealMoved(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     if (w.fullscreen) setReveal(w, measureReach(w));
 }
 
+/// A covered window draws nothing, so the animation timers stop (`u.windowShown`); redraw when it is exposed again,
+/// which starts them, instead of waiting for the next agent poll.
+fn windowOcclusionChanged(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    const w = winFrom(self) orelse return;
+    if (w.dead or !u.windowShown(w.ns)) return;
+    sidebar.redraw(w);
+    titlerow.redraw(w);
+}
+
 fn windowWillClose(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     const w = winFrom(self) orelse return;
+    // A change made less than a second ago is written while this window is still in `wins`.
+    if (save_pending and !quitting) saveNow();
     watchReveal(self, w, false);
     u.log("window closing, empty={}", .{w.empty_close});
     w.dead = true;
     overlay.forget(w.ns);
     agents.windowClosed(w);
     update_ui.windowClosed(w);
+    // The per-window views end their tooltips while they are still on the window (`unregisterTooltip` looks the host up by it).
+    for ([_]objc.Object{ w.side, w.title_view, w.panel_view, w.agent_view }) |v| overlay.unregisterTooltip(v);
     if (!quitting) rememberClosed(w);
     bridge.windowClosed(w);
     w.ns.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
@@ -1202,6 +1243,7 @@ fn defineClasses() void {
         .{ "windowWillClose:", windowWillClose },
         .{ "windowDidBecomeKey:", windowDidBecomeKey },
         .{ "windowDidChangeScreen:", windowDidChangeScreen },
+        .{ "windowDidChangeOcclusionState:", windowOcclusionChanged },
         .{ "windowWillEnterFullScreen:", windowWillEnterFullScreen },
         .{ "windowDidEnterFullScreen:", windowDidEnterFullScreen },
         .{ "windowDidExitFullScreen:", windowDidExitFullScreen },

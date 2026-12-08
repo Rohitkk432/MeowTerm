@@ -81,6 +81,11 @@ pub const State = struct {
     }
 };
 
+/// Gap between two frames of the working-row animation, here and in the tab strip (`tabstrip.zig`). The phase of every
+/// animation comes from the clock (`nowMs`), so the gap changes smoothness, never speed. 83 ms is one step of the
+/// spinner (`rowanim.spinnerStep`): each frame shows the next spoke.
+pub const anim_ms = 83;
+
 fn pulseTick(ctx: ?*anyopaque) callconv(.c) void {
     const w = window.byUid(@intFromPtr(ctx)) orelse return;
     if (w.dead) return;
@@ -290,8 +295,9 @@ pub fn create(w: *Win, width: f64, height: f64) objc.Object {
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), view.value, @as(?*anyopaque, null) });
     view.msgSend(void, "addTrackingArea:", .{area.value});
-    // The kit draws the tooltip; `tooltipFor` answers by point.
-    overlay.registerTooltip(view, tooltipFor);
+    area.msgSend(void, "release", .{}); // the view keeps its own reference
+    // The kit draws the tooltip; `tooltipFor` answers by point. `window.windowWillClose` unregisters it.
+    overlay.registerUndoableTooltip(view, tooltipFor);
     u.onMainAfter(S.mon_interval_ms, @ptrFromInt(w.uid), monTick);
     return view;
 }
@@ -499,10 +505,11 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const st = &w.side_state;
     fillRect(b, pal.sidebar, 1);
     defer {
-        // 30 frames a second while an agent row works, as the reference design's `TimelineView(.animation(minimumInterval: 1/30))`.
-        if (st.pulse_wanted and !st.pulse_ticking and !overlay.reduceMotion()) {
+        // 10 frames a second while an agent row works and the window can be seen (was 30: it cost a full redraw of the
+        // sidebar each time). A covered window draws no frame; the redraw when it is exposed again starts the timer.
+        if (st.pulse_wanted and !st.pulse_ticking and !overlay.reduceMotion() and u.windowShown(w.ns)) {
             st.pulse_ticking = true;
-            u.onMainAfter(33, @ptrFromInt(w.uid), pulseTick);
+            u.onMainAfter(anim_ms, @ptrFromInt(w.uid), pulseTick);
         }
     }
     st.pulse_wanted = false;
@@ -951,7 +958,10 @@ fn monTick(ctx: ?*anyopaque) callconv(.c) void {
     const w = window.byUid(@intFromPtr(ctx)) orelse return; // the window is gone: the timer ends with it
     if (w.dead) return;
     u.onMainAfter(S.mon_interval_ms, ctx, monTick);
-    if (!w.sidebar_visible) return;
+    // A covered or minimised window draws nothing anyone sees: no sample (IOKit, getifaddrs) and no redraw. The graphs
+    // resume at the next tick after the window is shown again. shortcut: the whole sidebar redraws, not only the pill
+    // (a partial redraw would drop `pulse_wanted` of the rows above it).
+    if (!w.sidebar_visible or !u.windowShown(w.ns)) return;
     _ = sysmon.sample(u.nowMs());
     redraw(w);
     if (w.side_state.hover_mon) overlay.refreshCard(w.ns);

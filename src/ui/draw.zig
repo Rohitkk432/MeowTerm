@@ -86,8 +86,27 @@ pub fn roundedFont(size: f64, weight: f64) objc.Object {
     return if (f.value == null) base else f;
 }
 
+const AttrKey = struct { size: f64, c: theme.Color, face: Face };
+const attr_slots = 32;
+var attr_keys: [attr_slots]?AttrKey = @splat(null);
+var attr_vals: [attr_slots]objc.Object = undefined;
+var attr_next: usize = 0;
+
+/// The attributes dictionary for a text run, kept for the next frame: a frame draws the same few faces, sizes and
+/// colours again and again, and building a font, a colour and a paragraph style for each call was a part of the cost of
+/// the 30 fps redraw while an agent works. The dictionary is shared: a caller that changes it must use `attrsCut`.
+/// Main thread only (drawing is). shortcut: 32 entries, round-robin; raise it if the log shows churn.
 fn attrs(size: f64, c: theme.Color, face: Face) objc.Object {
-    return attrsCut(size, c, face, 4);
+    // .code follows the font chosen in Settings, so it is built each time.
+    if (face == .code) return attrsCut(size, c, face, 4);
+    const want = AttrKey{ .size = size, .c = c, .face = face };
+    for (attr_keys, 0..) |k, i| if (k) |key| if (std.meta.eql(key, want)) return attr_vals[i];
+    const d = attrsCut(size, c, face, 4).msgSend(objc.Object, "retain", .{});
+    if (attr_keys[attr_next] != null) attr_vals[attr_next].msgSend(void, "release", .{});
+    attr_keys[attr_next] = want;
+    attr_vals[attr_next] = d;
+    attr_next = (attr_next + 1) % attr_slots;
+    return d;
 }
 
 /// `cut` is an NSLineBreakMode: 3 truncates the head, 4 the tail, 5 the middle.
@@ -392,7 +411,7 @@ pub fn appIcon(r: u.Rect) void {
 }
 
 fn wrapAttrs(size: f64, c: theme.Color, face: Face) objc.Object {
-    const d = attrs(size, c, face);
+    const d = attrsCut(size, c, face, 4); // a fresh dictionary: it is changed below
     const ps = u.cls("NSMutableParagraphStyle").msgSend(objc.Object, "new", .{}).msgSend(objc.Object, "autorelease", .{});
     ps.msgSend(void, "setLineBreakMode:", .{@as(i64, 0)}); // word wrap
     d.msgSend(void, "setObject:forKey:", .{ ps.value, u.str("NSParagraphStyle").value });

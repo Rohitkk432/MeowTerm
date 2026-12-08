@@ -202,17 +202,21 @@ pub fn show(w: *Win, src: Source) void {
     field.msgSend(void, "setFocusRingType:", .{@as(u64, 1)});
     field.msgSend(void, "setDelegate:", .{delegate.?.value});
     content.msgSend(void, "addSubview:", .{field.value});
+    field.msgSend(void, "release", .{}); // the content owns the field now
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x02 | 0x80 | 0x200), content.value, @as(?*anyopaque, null) });
     content.msgSend(void, "addTrackingArea:", .{area.value});
+    area.msgSend(void, "release", .{}); // the view keeps its own reference
     cur = s;
     if (src.initial.len > 0) field.msgSend(void, "setStringValue:", .{u.strn(src.initial).value});
     src.query(src.ctx, src.initial);
     placeholder(s);
     const rect = ov.Rect{ .x = (hb.w - width) / 2, .y = geometry.titleRowH() + z(look.space.md), .w = width, .h = height(s) };
-    if (!overlay.showPopover(w.ns, content, rect, false, null, closedCb)) {
+    if (!overlay.showPopover(w.ns, content, rect, false, s, closedCb)) {
         cur = null;
         content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
+        field.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
+        content.msgSend(void, "release", .{}); // never added to a panel: ours was the only reference (it frees the field)
         gpa.destroy(s);
         src.closed(src.ctx);
         return;
@@ -225,11 +229,14 @@ pub fn show(w: *Win, src: Source) void {
     }
 }
 
-fn closedCb(_: ?*anyopaque) void {
-    const s = cur orelse return;
-    cur = null;
+fn closedCb(ctx: ?*anyopaque) void {
+    const s: *State = @ptrCast(@alignCast(ctx orelse return));
+    if (cur == s) cur = null;
     s.field.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
     s.content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
+    // Ends the +1 of `alloc` in show(). Autoreleased: this runs inside the field's or the content's own handler, and the
+    // panel still holds the content while it fades. The field went with it.
+    _ = s.content.msgSend(objc.Object, "autorelease", .{});
     if (s.picking) return;
     s.src.closed(s.src.ctx);
     gpa.destroy(s);

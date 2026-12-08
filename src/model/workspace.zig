@@ -360,6 +360,7 @@ pub const Window = struct {
 
     pub fn setPaneTitle(self: *Window, pane_id: Id, title: []const u8) !void {
         const p = self.paneRef(pane_id) orelse return;
+        if (p.title) |old| if (std.mem.eql(u8, old, title)) return;
         const fresh = try self.gpa.dupe(u8, title);
         if (p.title) |old| self.gpa.free(old);
         p.title = fresh;
@@ -2016,4 +2017,17 @@ test "type to find keeps matching tabs and the groups that hold them" {
     try std.testing.expectEqual(@as(usize, 0), rs.items.len);
     try w.rowsMatching(&rs, "");
     try std.testing.expect(rs.items.len >= 2);
+}
+
+test "setPaneTitle with the same title keeps the stored string (no realloc)" {
+    var w = Window.init(t_alloc);
+    defer w.deinit();
+    const t = try makeTabs(&w, 1);
+    const p = w.tab(t[0]).?.active_pane;
+    try w.setPaneTitle(p, "vim README");
+    const first = w.paneRef(p).?.title.?.ptr;
+    try w.setPaneTitle(p, "vim README");
+    try std.testing.expect(w.paneRef(p).?.title.?.ptr == first);
+    try w.setPaneTitle(p, "htop");
+    try std.testing.expectEqualStrings("htop", w.paneRef(p).?.title.?);
 }

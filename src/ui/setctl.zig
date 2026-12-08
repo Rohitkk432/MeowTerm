@@ -16,6 +16,14 @@ pub const Callback = *const fn (ctx: ?*anyopaque, value: f64, final: bool) void;
 
 pub const Kind = enum { toggle, segmented, slider, button };
 
+/// Controls made and freed so far: a debug counter (`live()`), to see that a rebuilt page gives its controls back.
+var made = std.atomic.Value(u32).init(0);
+var freed = std.atomic.Value(u32).init(0);
+
+pub fn live() u32 {
+    return made.load(.monotonic) -% freed.load(.monotonic);
+}
+
 const St = struct {
     kind: Kind,
     labels: []const []const u8 = &.{},
@@ -71,21 +79,39 @@ fn ensure() void {
         .{ "mouseEntered:", mouseMoved },
         .{ "mouseExited:", mouseExited },
         .{ "acceptsFirstMouse:", yesArg },
+        .{ "dealloc", dealloc },
     }, null);
     field_class = u.defineClass("NSView", "MTSetField", null, .{ .{ "isFlipped", yes }, .{ "drawRect:", fieldDraw } }, null);
 }
 
+/// The last release of a control frees the state `make` allocated for it, and the label copies of a button or a
+/// segmented control (`gpa`-owned, see `button`, `segmented`).
+fn dealloc(self: u.Id, _: u.Sel) callconv(.c) void {
+    if (stOf(self)) |st| {
+        for (st.labels) |l| gpa.free(l);
+        if (st.labels.len > 0) gpa.free(st.labels);
+        gpa.destroy(st);
+        _ = freed.fetchAdd(1, .monotonic);
+        u.obj(self).setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
+    }
+    u.obj(self).msgSendSuper(u.cls("NSView"), void, "dealloc", .{});
+}
+
+/// Returns the control autoreleased: the caller adds it to a superview, which keeps it. A control that is never added is freed.
 fn make(frame: u.Rect, st: St) objc.Object {
     ensure();
     const p = gpa.create(St) catch unreachable;
     p.* = st;
+    _ = made.fetchAdd(1, .monotonic);
     const v = class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{frame});
     v.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(p))));
     // mouseEnteredAndExited | mouseMoved | activeAlways | inVisibleRect
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), v.value, @as(?*anyopaque, null) });
     v.msgSend(void, "addTrackingArea:", .{area.value});
-    return v;
+    // The view keeps its own reference to the area; ours (from alloc) ends here.
+    area.msgSend(void, "release", .{});
+    return v.msgSend(objc.Object, "autorelease", .{});
 }
 
 pub fn toggle(frame: u.Rect, on: bool, ctx: ?*anyopaque, cb: Callback) objc.Object {

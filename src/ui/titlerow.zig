@@ -52,7 +52,8 @@ pub fn create(w: *Win, width: f64) objc.Object {
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), view.value, @as(?*anyopaque, null) });
     view.msgSend(void, "addTrackingArea:", .{area.value});
-    overlay.registerTooltip(view, tooltipFor);
+    area.msgSend(void, "release", .{}); // the view keeps its own reference
+    overlay.registerUndoableTooltip(view, tooltipFor); // `window.windowWillClose` unregisters it
     return view;
 }
 

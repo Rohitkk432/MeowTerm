@@ -10,6 +10,7 @@ const fsutil = @import("fsutil.zig");
 const control = @import("control.zig");
 const gs = @import("../model/gitstatus.zig");
 const spin = @import("spin.zig");
+const applog = @import("../app/log.zig");
 
 const gpa = std.heap.c_allocator;
 
@@ -172,6 +173,7 @@ fn run(j: *Job) void {
     r.* = .{ .folder = j.folder, .repo = false };
     const want_pr = j.want_pr;
     gpa.destroy(j);
+    applog.bump(&applog.counters.git_spawns);
     if (shellQuoted(a, "/usr/bin/git --no-optional-locks -C ", r.folder, " status --porcelain=v1 -b -uno 2>/dev/null")) |cmd| {
         if (fsutil.runShell(a, cmd, 256 * 1024)) |out| if (gs.parseStatus(out)) |st| {
             r.repo = true;

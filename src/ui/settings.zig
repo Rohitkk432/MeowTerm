@@ -98,7 +98,8 @@ fn isFlipped(_: u.Id, _: u.Sel) callconv(.c) bool {
 }
 
 fn flipView(frame: u.Rect) objc.Object {
-    return flip_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{frame});
+    // Autoreleased: every caller adds the view to a superview at once, which keeps it (a view never added is freed).
+    return flip_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{frame}).msgSend(objc.Object, "autorelease", .{});
 }
 
 /// Cmd+W closes the window; Cmd+S saves the theme.
@@ -194,7 +195,12 @@ fn listRowAt(v: objc.Object, ev: u.Id) ?usize {
 }
 
 fn listMouse(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
-    if (listRowAt(u.obj(self), ev)) |i| select(model.pages[i]);
+    if (listRowAt(u.obj(self), ev)) |i| {
+        const cached = page_views[@intFromEnum(model.pages[i])] != null;
+        select(model.pages[i]);
+        // A first open builds the page once (`select`) and only asks the system; a cached page is built again for fresh folder probes.
+        if (model.pages[i] == .permissions) permissionsOpened(cached);
+    }
 }
 
 fn listMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
@@ -470,7 +476,7 @@ fn changedMark(cd: objc.Object, cw: f64, y: f64, h: f64, idx: usize, it: model.I
 
 fn cbReset(ctx: ?*anyopaque, _: f64, _: bool) void {
     commit(itemOfCtx(ctx).key, null);
-    u.onMain(null, rebuildCb);
+    queueRebuild();
 }
 
 fn itemIndex(key: []const u8) usize {
@@ -497,7 +503,7 @@ fn textCard(doc: objc.Object, y: f64, width: f64, rows: []const [2][]const u8) f
 /// The page's tile, title and one-line summary.
 fn header(doc: objc.Object, p: Page, width: f64) f64 {
     const pal = wnd.palette;
-    const tv = tile_class().msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = L.detail_pad, .y = L.detail_pad - 2, .w = tile_head, .h = tile_head }});
+    const tv = tile_class().msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = L.detail_pad, .y = L.detail_pad - 2, .w = tile_head, .h = tile_head }}).msgSend(objc.Object, "autorelease", .{});
     tv.setInstanceVariable("mt_page", objc.Object.fromId(@as(u.Id, @ptrFromInt(model.pageTag(p)))));
     doc.msgSend(void, "addSubview:", .{tv.value});
     // Page titles are SF Rounded, like the app's other titles.
@@ -610,7 +616,7 @@ fn foldDown(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     fold_open[@intFromEnum(f)] = !fold_open[@intFromEnum(f)];
     foldsSave();
     // Rebuilt after this click returns: the header being clicked is part of the page.
-    u.onMain(null, rebuildCb);
+    queueRebuild();
 }
 
 fn setFoldNote(f: Fold, text: []const u8) void {
@@ -621,7 +627,7 @@ fn setFoldNote(f: Fold, text: []const u8) void {
 
 /// The header of section `f`. An agent's header carries its on/off switch (the "Use <agent>" row). Returns the y under it.
 fn foldHeader(doc: objc.Object, y: f64, width: f64, f: Fold) f64 {
-    const v = foldClass().msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = L.detail_pad, .y = y, .w = width, .h = fold_h }});
+    const v = foldClass().msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = L.detail_pad, .y = y, .w = width, .h = fold_h }}).msgSend(objc.Object, "autorelease", .{});
     v.setInstanceVariable("mt_fold", objc.Object.fromId(@as(u.Id, @ptrFromInt((@as(usize, @intFromEnum(f)) + 1) * 8))));
     doc.msgSend(void, "addSubview:", .{v.value});
     if (foldProvider(f) != null) {
@@ -790,15 +796,16 @@ fn discDown(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     adv_open[i] = !adv_open[i];
     disc_hot = false;
     // Rebuilt after this click returns: the row being clicked is part of the page.
-    u.onMain(null, rebuildCb);
+    queueRebuild();
 }
 
 fn disclosure(doc: objc.Object, y: f64, width: f64, count: usize) f64 {
     _ = count;
-    const v = disc_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = L.detail_pad, .y = y, .w = width, .h = disclosure_h }});
+    const v = disc_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = L.detail_pad, .y = y, .w = width, .h = disclosure_h }}).msgSend(objc.Object, "autorelease", .{});
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x80 | 0x200), v.value, @as(?*anyopaque, null) });
     v.msgSend(void, "addTrackingArea:", .{area.value});
+    area.msgSend(void, "release", .{});
     doc.msgSend(void, "addSubview:", .{v.value});
     return y + disclosure_h + L.detail_gap - 4;
 }
@@ -844,10 +851,38 @@ fn buildSnippets(doc: objc.Object, y_in: f64, width: f64) f64 {
 // Permissions: one row per macOS permission MeowTerm uses (app/perms.zig), re-read when the page opens, when the app comes
 // to the front and on Refresh.
 
+/// The page's data changed (notification status really changed, or Refresh was pressed): build it again. Never asks the
+/// system for anything, so a build cannot cause another build. A closed window does nothing.
 pub fn permissionsChanged() void {
-    if (win == null or current != .permissions) return;
+    if (!permsPageShown()) return;
+    queueRebuild();
+}
+
+/// The app came to the front or the page was opened: ask the system again, and build again for the folder probes.
+pub fn permissionsActivated() void {
+    if (!permsPageShown()) return;
     perms.refreshNotifications();
-    u.onMain(null, rebuildCb);
+    // `show` brought the app to the front and built or queued the page itself: that activation needs no second build.
+    // shortcut: the skip lapses after 3 s, so a notification that never comes costs one later activation a rebuild at most.
+    if (fsutil.now() <= skip_activation_until) {
+        skip_activation_until = 0;
+        return;
+    }
+    queueRebuild();
+}
+
+var skip_activation_until: i64 = 0;
+
+/// The page was just opened. `select` built it when it was not cached, so only a cached page is built again.
+fn permissionsOpened(was_cached: bool) void {
+    if (!permsPageShown()) return;
+    perms.refreshNotifications();
+    if (was_cached) queueRebuild();
+}
+
+fn permsPageShown() bool {
+    const w = win orelse return false;
+    return current == .permissions and w.getProperty(bool, "isVisible");
 }
 
 fn permsChip(parent: objc.Object, x: f64, y: f64, w: f64, text: []const u8, c: theme.Color) void {
@@ -888,7 +923,6 @@ fn permsRows(doc: objc.Object, y: f64, width: f64, title_: []const u8, kinds: []
 fn buildPermissions(doc: objc.Object, width: f64) f64 {
     var y = header(doc, .permissions, width);
     perms.on_change = permissionsChanged;
-    perms.refreshNotifications();
     const top = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = L.note_row_h });
     rowText(top, width, 0, L.note_row_h, "Check again", "Read when this page opens and when MeowTerm comes to the front.", true, 100);
     const rb = setctl.button(.{ .x = width - L.row_pad_x - 100, .y = (L.note_row_h - 24) / 2, .w = 100, .h = 24 }, "Refresh", .normal, null, cbPermRefresh);
@@ -908,11 +942,14 @@ fn cbPerm(ctx: ?*anyopaque, _: f64, _: bool) void {
     if (i >= perms.all.len) return;
     const k = perms.all[i];
     perms.act(k, perms.status(k));
-    u.onMain(null, rebuildCb);
+    queueRebuild();
 }
 
+/// A click always builds again: unlike an activation it never falls inside the skip window of `show`.
 fn cbPermRefresh(_: ?*anyopaque, _: f64, _: bool) void {
-    permissionsChanged();
+    if (!permsPageShown()) return;
+    perms.refreshNotifications();
+    queueRebuild();
 }
 
 // Trusted folders: the folders the user added, with what Claude's config says about each. Nothing is listed or trusted
@@ -923,7 +960,7 @@ var trusted_rows: [trusted_max][1100]u8 = undefined;
 var trusted_len: [trusted_max]usize = @splat(0);
 
 fn trustDone() void {
-    u.onMain(null, rebuildCb);
+    queueRebuild();
 }
 
 fn buildTrusted(doc: objc.Object, y_in: f64, width: f64) f64 {
@@ -1172,10 +1209,22 @@ fn buildResources(doc: objc.Object, width: f64) f64 {
 }
 
 /// The Updates page: the settings, then the running version, the last check and what the updater is doing.
+/// Hash of the three rows the Updates page shows; the download tick (4 per second) changes none of them.
+var updates_sig: u64 = 0;
+
+fn updatesSig(tb: []u8, sb: []u8) u64 {
+    var h = std.hash.Wyhash.init(0);
+    h.update(updater.currentVersion());
+    h.update(updater.lastCheckText(tb));
+    h.update(updater.statusLine(sb));
+    return h.final();
+}
+
 fn buildUpdates(doc: objc.Object, width: f64) f64 {
     var y = buildItemsPage(.updates, doc, width);
     var tb: [40]u8 = undefined;
     var sb: [160]u8 = undefined;
+    updates_sig = updatesSig(&tb, &sb);
     y = textCard(doc, y, width, &.{
         .{ "Current version", updater.currentVersion() },
         .{ "Last checked", updater.lastCheckText(&tb) },
@@ -1186,8 +1235,11 @@ fn buildUpdates(doc: objc.Object, width: f64) f64 {
 
 /// The updater's state changed: the Updates page shows it, so it is built again when it is the page in front.
 pub fn updatesChanged() void {
-    if (win == null or current != .updates) return;
-    u.onMain(null, rebuildCb);
+    if (win == null) return;
+    var tb: [40]u8 = undefined;
+    var sb: [160]u8 = undefined;
+    if (!model.updatesRebuildWanted(current == .updates, search_view != null, updatesSig(&tb, &sb) != updates_sig)) return;
+    queueRebuild();
 }
 
 fn buildAbout(doc: objc.Object, width: f64) f64 {
@@ -1214,12 +1266,12 @@ fn logoView(frame: u.Rect) objc.Object {
         image_class = u.defineClass("NSView", "MTLogoView", null, .{ .{ "isFlipped", isFlipped }, .{ "drawRect:", logoDraw } }, null);
         break :blk image_class.?;
     };
-    return cls.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{frame});
+    return cls.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{frame}).msgSend(objc.Object, "autorelease", .{});
 }
 
 fn buildPage(p: Page) objc.Object {
     const width = detail_w - 2 * L.detail_pad;
-    const sv = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = detail_w, .h = detail_h }});
+    const sv = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = detail_w, .h = detail_h }}).msgSend(objc.Object, "autorelease", .{});
     const doc = flipView(.{ .x = 0, .y = 0, .w = detail_w, .h = 100 });
     const end = switch (p) {
         .tabs => buildTabs(doc, width),
@@ -1292,6 +1344,7 @@ fn dropSearch() void {
     if (search_view) |v| {
         v.getProperty(objc.Object, "enclosingScrollView").msgSend(void, "removeFromSuperview", .{});
         search_view = null;
+        clearRefs();
     }
 }
 
@@ -1304,7 +1357,7 @@ fn searchCb(_: ?*anyopaque) callconv(.c) void {
     clearRefs();
     const width = detail_w - 2 * L.detail_pad;
     const end = buildSearch(width);
-    const sv = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = detail_x, .y = 0, .w = detail_w, .h = detail_h }});
+    const sv = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = detail_x, .y = 0, .w = detail_w, .h = detail_h }}).msgSend(objc.Object, "autorelease", .{});
     fillScroll(sv, search_view.?, end);
     root.msgSend(void, "addSubview:", .{sv.value});
     updateBar();
@@ -1357,7 +1410,6 @@ fn select(p: Page) void {
             page_views[idx] = v;
         }
     } else if (p == .appearance) themes.shown_again();
-    if (p == .permissions and page_views[idx] != null) permissionsChanged();
     if (p == .resources) {
         if (res_vals[0] != null) refreshResources();
         armRes();
@@ -1412,7 +1464,7 @@ fn cbUndo(_: ?*anyopaque, _: f64, _: bool) void {
     commit(it.key, old[0..undo_old_len]);
     in_undo = false;
     undo_idx = null;
-    u.onMain(null, rebuildCb);
+    queueRebuild();
 }
 
 fn cbResetPage(_: ?*anyopaque, _: f64, _: bool) void {
@@ -1557,12 +1609,12 @@ fn cbChooseFolder(_: ?*anyopaque, _: f64, _: bool) void {
     if (url == null) return;
     const path = u.utf8(u.obj(url).getProperty(objc.Object, "path"));
     commit("default-folder", path);
-    u.onMain(null, rebuildCb);
+    queueRebuild();
 }
 
 fn cbClearFolder(_: ?*anyopaque, _: f64, _: bool) void {
     commit("default-folder", null);
-    u.onMain(null, rebuildCb);
+    queueRebuild();
 }
 
 fn cbKeyboard(_: ?*anyopaque, _: f64, _: bool) void {
@@ -1610,6 +1662,7 @@ fn windowWillClose(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
 
 /// Drops every cached page except the theme grid and shows the current one again, at the scroll it had.
 fn rebuildCurrent() void {
+    applog.debug("settings", "rebuild page={s} live_controls={d}", .{ @tagName(current), setctl.live() });
     var keep_y: f64 = 0;
     if (page_views[@intFromEnum(current)]) |sv| keep_y = sv.getProperty(objc.Object, "contentView").getProperty(u.Rect, "bounds").y;
     for (&page_views, 0..) |*maybe, i| {
@@ -1619,6 +1672,8 @@ fn rebuildCurrent() void {
             maybe.* = null;
         }
     }
+    // The dropped pages are freed now: no control of theirs may stay referenced.
+    clearRefs();
     select(current);
     if (current == .appearance) return;
     if (page_views[@intFromEnum(current)]) |sv| {
@@ -1628,7 +1683,18 @@ fn rebuildCurrent() void {
     }
 }
 
+/// Several asks in one turn of the run loop (a click on Permissions: `select`, `permissionsActivated`, the app coming to
+/// the front) build the page once.
+var rebuild_queued = false;
+
+fn queueRebuild() void {
+    if (rebuild_queued) return;
+    rebuild_queued = true;
+    u.onMain(null, rebuildCb);
+}
+
 fn rebuildCb(_: ?*anyopaque) callconv(.c) void {
+    rebuild_queued = false;
     if (win == null) return;
     if (search_view != null) return searchCb(null);
     rebuildCurrent();
@@ -1648,7 +1714,7 @@ pub fn refresh() void {
     if (search_view != null or query_len > 0) search_inner.msgSend(void, "setTextColor:", .{draw.col(pal.text, 1).value});
     if (built_for) |b| if (b.r == pal.background.r and b.g == pal.background.g and b.b == pal.background.b) return;
     built_for = pal.background;
-    u.onMain(null, rebuildCb);
+    queueRebuild();
 }
 
 /// The whole-UI zoom changed: the window follows.
@@ -1721,8 +1787,13 @@ pub fn show(page: ?Page) void {
         built_for = wnd.palette.background;
         refresh();
     }
-    select(page orelse current);
+    const show_page = page orelse current;
+    const cached = page_views[@intFromEnum(show_page)] != null;
+    // The become-active notification may arrive in this turn or a later one; `permissionsActivated` skips the build for it either way.
+    if (!u.cls("NSApplication").msgSend(objc.Object, "sharedApplication", .{}).getProperty(bool, "isActive")) skip_activation_until = fsutil.now() + 3;
+    u.activate();
+    select(show_page);
     zoom.fitWindow(win.?, L.w, L.h);
     win.?.msgSend(void, "makeKeyAndOrderFront:", .{@as(?*anyopaque, null)});
-    u.activate();
+    permissionsOpened(cached);
 }

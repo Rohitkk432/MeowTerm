@@ -321,8 +321,7 @@ pub fn checkNow(ask: bool) void {
     asked = ask;
     phase = .checking;
     clearMessage();
-    const url = if (runtime.settings.update_prereleases) update.api_list else update.api_latest;
-    if (!startFetch(.api, url, "latest.json", 2_000_000)) return checkFailed("Could not start the check.", null);
+    if (!startFetch(.api, update.api_list, "latest.json", 2_000_000)) return checkFailed("Could not start the check.", null);
     changed();
 }
 

@@ -2,6 +2,22 @@
 
 All notable changes to MeowTerm are recorded here. The version is set in `build.zig.zon`.
 
+## 0.5.1
+
+Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install updates from Settings > Updates.
+
+### Changed
+
+- Configuration keys for quit confirmation, memory guard, update mode, update interval, update prereleases and verbose logging are now read from the config file (they were reported as unknown keys). A value already present in an existing file takes effect at the next launch.
+
+### Fixed
+
+- Check for updates reads the release list and picks the highest version instead of relying on GitHub's "Latest" flag. It prefers the highest release that has the disk image, checksum and signature. Drafts are skipped, and pre-releases unless the setting allows them. Signature and checksum checks are unchanged.
+- Opening Settings > Permissions no longer rebuilds the page in a loop that grew memory.
+- Memory no longer grows each time a popover, menu, tooltip or dialog is opened and closed.
+- Closing the Settings window while the theme builder is open restores the previous theme and removes the temporary preview file.
+- Lower CPU while an agent works or sits idle: transcript and session files of Claude, Kiro and Codex are read off the main thread.
+
 ## 0.5.0
 
 Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install updates from Settings > Updates.

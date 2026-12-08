@@ -325,7 +325,7 @@ pub fn parseKiro(text_in: []const u8, now: i64) ?Reading {
 
 // Polling
 
-/// Seconds to wait before the next read. Success: `floor` (300 for Codex and Kiro, 180 for Claude). Each failure in a
+/// Seconds to wait before the next read. Success: `floor` (300 for Claude and Codex, Kiro on request). Each failure in a
 /// row doubles the wait from 60 s, up to 30 minutes, so a signed-out or broken CLI is not started every few minutes.
 pub fn nextDelay(floor: i64, failures: u32) i64 {
     if (failures == 0) return floor;

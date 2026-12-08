@@ -615,7 +615,7 @@ pub fn build(text: []const u8, name: []const u8) ?struct { view: objc.Object, ct
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x20 | 0x200), doc.value, @as(?*anyopaque, null) });
     doc.msgSend(void, "addTrackingArea:", .{area.value});
-    overlay.registerTooltip(doc, tipAt);
+    overlay.registerUndoableTooltip(doc, tipAt);
     const scroll = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = 100, .h = 100 }});
     scroll.msgSend(void, "setDrawsBackground:", .{false});
     scroll.msgSend(void, "setHasVerticalScroller:", .{true});
@@ -639,6 +639,7 @@ pub fn build(text: []const u8, name: []const u8) ?struct { view: objc.Object, ct
 
 pub fn free(ctx: ?*anyopaque) void {
     const d: *Data = @ptrCast(@alignCast(ctx orelse return));
+    overlay.unregisterTooltip(d.view);
     d.view.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
     u.cls("NSNotificationCenter").msgSend(objc.Object, "defaultCenter", .{}).msgSend(void, "removeObserver:", .{d.observer.value});
     d.observer.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));

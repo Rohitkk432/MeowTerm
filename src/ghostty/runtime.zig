@@ -2,6 +2,7 @@
 //! All callbacks except wakeup arrive on the main thread, from inside ghostty_app_tick
 //! or from a surface call, so they use the Surface pointer in userdata directly.
 const std = @import("std");
+const applog = @import("../app/log.zig");
 const c = @import("ghostty_c");
 const u = @import("../app/objc_util.zig");
 const surface_view = @import("surface_view.zig");
@@ -391,12 +392,21 @@ pub fn setFocus(focused: bool) void {
     if (app) |a| c.ghostty_app_set_focus(a, focused);
 }
 
+/// A tick is queued on the main thread and has not started yet.
+var tick_pending = std.atomic.Value(bool).init(false);
+
 fn tick(_: ?*anyopaque) callconv(.c) void {
+    // Cleared before the tick: a wakeup during it queues the next one, so none is lost.
+    tick_pending.store(false, .release);
     if (app) |a| c.ghostty_app_tick(a);
 }
 
-// Any thread. Only schedules the tick on the main thread.
+// Any thread. Only schedules the tick on the main thread, one at a time: a burst of wakeups (fast output from several
+// surfaces) is one queued tick, which drains all the work they announced.
 fn wakeup(_: ?*anyopaque) callconv(.c) void {
+    applog.bump(&applog.counters.wakeups);
+    if (tick_pending.swap(true, .acq_rel)) return;
+    applog.bump(&applog.counters.wakeups_posted);
     u.onMain(null, tick);
 }
 
