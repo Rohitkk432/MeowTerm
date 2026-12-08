@@ -1,121 +1,100 @@
-<p align="center"><img src="assets/readme/icon.png" width="128" alt="MeowTerm icon"></p>
+<!-- Sample C: a middle ground, with badges and a feature table. Paths start with "/" so they resolve from the repository root. -->
+<p align="center"><img src="docs/images/icon-512.png" width="96" alt="MeowTerm icon"></p>
+<h1 align="center">MeowTerm</h1>
+<p align="center">Run Claude, Kiro and Codex side by side in a native macOS terminal built on Ghostty.</p>
 
 <p align="center">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
 <img src="https://img.shields.io/badge/platform-macOS%2015%2B-lightgrey" alt="Platform: macOS 15 or later">
 <img src="https://img.shields.io/badge/architecture-Apple%20silicon-lightgrey" alt="Architecture: Apple silicon">
-<img src="https://img.shields.io/badge/Zig-0.17.0%2B-orange" alt="Zig 0.17.0 or later">
+<img src="https://img.shields.io/badge/language-Zig-orange" alt="Language: Zig">
 <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.1-green" alt="Version 0.5.1"></a>
+<a href="https://github.com/Rohitkk432/MeowTerm/releases/latest"><img src="https://img.shields.io/badge/download-latest%20release-6dbfb1" alt="Download the latest release"></a>
 </p>
 
-# MeowTerm
+<p align="center"><img src="docs/images/hero.png" width="820" alt="A MeowTerm window with Claude Code in the left pane and Kiro in the right pane, a sidebar of agent tabs marked Working or Idle, the History panel behind it and a usage notch with rings for Claude, Codex and Kiro."></p>
 
-MeowTerm is a terminal workspace for macOS, written by hand in Zig. It embeds [Ghostty](https://github.com/ghostty-org/ghostty) (libghostty) as the terminal engine and adds a vertical tab sidebar, tab groups, split panes, first-class tabs for AI coding agents, a session history, file viewers and a command-line client. It uses native AppKit and has no Electron or web view in its interface.
+<table>
+<tr>
+<td><img src="docs/images/history-list.webp" alt="The History panel listing Claude and Kiro sessions grouped by folder."><br><sub>Every agent session in one History</sub></td>
+<td><img src="docs/images/history-resume.webp" alt="Claude Code showing Resumed session in a new tab."><br><sub>Resume any session in one click</sub></td>
+</tr>
+<tr>
+<td><img src="docs/images/agent-claude-working.webp" alt="Claude Code working, with model and context meter in the agent bar."><br><sub>Claude working</sub></td>
+<td><img src="docs/images/agent-needs-you.webp" alt="A Claude approval request with the tab marked needs you."><br><sub>See which agent needs you</sub></td>
+</tr>
+</table>
 
-## Screenshots
+<sub>Demo data. Agent output is a scripted replay; the MeowTerm interface is real.</sub>
 
-Screenshots will be added here.
+MeowTerm is a terminal workspace for macOS, written in Zig on AppKit. It embeds Ghostty's libghostty as its engine, reads your Ghostty configuration, and adds the tools you need when several coding agents run at once.
+
+## Why MeowTerm
+
+| | |
+|---|---|
+| **Native and fast** | Zig and AppKit. No Electron. The terminal is drawn by libghostty. |
+| **The real Ghostty engine** | Stock libghostty, pinned to one Ghostty commit. Rendering, speed and correctness are Ghostty's. |
+| **Your Ghostty setup** | Loads `~/.config/ghostty/config` and its `config-file` includes through libghostty. Nothing to migrate. |
+| **Customisable** | Theme picker and builder, four app icons plus your own, Settings pages, per-agent options, trusted folders. |
+| **Built for agents** | Agent bar, usage rings, sign-in status, history, notifications, logs, permissions, signed updater. |
+
+## Ghostty gives you / MeowTerm adds
+
+| Ghostty gives you | MeowTerm adds |
+|---|---|
+| A complete terminal emulator | Vertical tabs, groups, splits and boards |
+| GPU rendering and shell integration | An agent bar and usage notch for Claude, Codex and Kiro |
+| Your config, keybinds and themes | Session history, notifications and sign-in chips |
+| The theme library | Viewers, a theme builder, custom icons, logs and a `meow` CLI |
 
 ## Features
 
-| Area | Description |
+| Area | What you get |
 |---|---|
-| Vertical tabs | Sidebar with reorder, rename in place, close, activity badges, per-tab icon and colour. |
-| Groups | Tabs can be grouped, named, coloured, folded and unfolded. |
-| Splits | Horizontal and vertical splits with draggable dividers and pane zoom. |
-| Agent tabs | Start and resume Claude and Kiro sessions in a tab. An agent bar shows state and usage. |
-| History | Lists past Claude and Kiro sessions, with search and resume. Sub-agent sessions are hidden. |
-| Boards | Tiled layouts of tabs and files, with sections, undo and redo. |
-| File viewers | Code with syntax colours, Markdown, CSV and TSV, JSON tree, notebooks, Mermaid diagrams, HTML, images, PDF, media and a hex view. |
-| Themes | Uses Ghostty themes, with a theme picker and sidebar colours derived from the terminal theme. |
-| Notifications | Alerts for finished or waiting agents, with optional sound and Dock bounce. |
-| `meow` CLI | Controls a running MeowTerm over a local socket (see below). |
+| Usage | One ring per agent. Hover for each limit window and its reset time. Teal, amber from 70%, red from 90%. |
+| Agents | Start and resume Claude, Codex and Kiro. Codex is off until enabled. Kiro's usage ring is off by default. |
+| History | Past Claude and Kiro sessions with search and resume. Sub-agent sessions are hidden. |
+| Tabs | Sidebar with rename, icon, colour, badges, groups, pinned tabs and a command palette. |
+| Splits and boards | Draggable splits, pane zoom, tiled boards with undo and redo, saved workspace presets. |
+| Viewers | Code, Markdown, CSV and TSV, JSON tree, notebooks, Mermaid, HTML, images, PDF, media, hex. |
+| System | Sidebar box with CPU, memory, disk and network. Awake button with a Lid Closed option. |
+| Safety | Trusted folders per agent, a Permissions page, logs without secrets or message text. |
+| Updates | Checks GitHub releases and verifies a SHA-256 checksum and an Ed25519 signature. |
 
-## Requirements
+## Screenshots
 
-- macOS 15 or later, Apple silicon.
-- [Zig](https://ziglang.org/download/) 0.17.0 or later (`minimum_zig_version` in `build.zig.zon`; developed with 0.17.1).
-- Xcode command line tools.
-- Git and an internet connection for the first Ghostty build.
-
-## Build
-
-MeowTerm links a static library built from a pinned Ghostty commit. The embedding API of Ghostty is internal and unversioned, so the commit is fixed in `scripts/build-ghostty.sh` (`7c727a2563c0f343ba6fc9a026b9cd73ba69d9f3`).
-
-```sh
-# 1. Build and vendor libghostty (once; clones Ghostty into .ghostty-src, about 150 MB output)
-scripts/build-ghostty.sh
-
-# 2. Build the app
-zig build
-
-# 3. Open it
-open zig-out/MeowTerm.app
-```
-
-`GHOSTTY_SRC=/path/to/clone` makes the script use an existing Ghostty clone. `zig build` produces an ad-hoc signed `zig-out/MeowTerm.app` and a `zig-out/bin/meow` symlink. `scripts/release.sh` builds the release disk image `dist/MeowTerm-<version>.dmg`; it is ad-hoc signed, not notarised. The version is set once, in `build.zig.zon`.
+<table>
+<tr>
+<td><img src="docs/images/shot-splits.png" alt="Split panes with a git log and a test run, and a coloured tab group in the sidebar."></td>
+<td><img src="docs/images/agent-split.webp" alt="Claude Code and Kiro side by side in split panes."></td>
+</tr>
+<tr>
+<td><img src="docs/images/shot-markdown.png" alt="A Markdown guide rendered in a MeowTerm tab."></td>
+<td><img src="docs/images/shot-diagram.png" alt="A Mermaid diagram in a MeowTerm tab."></td>
+</tr>
+<tr>
+<td><img src="docs/images/shot-settings-appearance.png" alt="The Appearance settings page with themes and app icons."></td>
+<td><img src="docs/images/shot-theme-latte.png" alt="MeowTerm in the Catppuccin Latte theme."></td>
+</tr>
+</table>
 
 ## Install
 
-Download `MeowTerm-<version>.dmg` from the releases page and drag the app to Applications. The app is ad-hoc signed and not notarised. On macOS 15, open System Settings > Privacy & Security and choose Open Anyway for MeowTerm, or run `xattr -dr com.apple.quarantine /Applications/MeowTerm.app`.
+Download `MeowTerm-<version>.dmg` from the [latest release](https://github.com/Rohitkk432/MeowTerm/releases/latest) and drag the app to Applications. The app is ad-hoc signed and not notarised. Choose Open Anyway in System Settings, then Privacy & Security, or run:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/MeowTerm.app
+```
+
+Requires macOS 15 or later on Apple silicon. Build steps are in the [build section](CONTRIBUTING.md) in the contributing guide.
 
 ## Configuration
 
-The config file is `~/.config/meowterm/config`, or `$XDG_CONFIG_HOME/meowterm/config`. It uses `key = value` lines. Terminal settings are read from the normal Ghostty config. Edits are reloaded while the app runs (`meow reload` forces it).
+MeowTerm reads your Ghostty config for terminal settings. Its own file is `~/.config/meowterm/config` (or `$XDG_CONFIG_HOME/meowterm/config`), with `key = value` lines. Most keys are also in Settings, and edits reload while the app runs.
 
-Keys: `theme`, `sidebar-visible`, `sidebar-width`, `sidebar-position`, `sidebar-theme`, `tab-title`, `tab-numbering`, `new-tab-position`, `new-tab-cwd`, `close-confirm`, `welcome-at-launch`, `default-folder`, `font-family`, `restore-session`, `window-binding`, `panel-height`, `panel-visible`, `vertical-tabs`, `auto-save`, `keybind`, `group-colors`, the `notify-*` keys for sound and Dock bounce, the `agent-*` keys for launch modes, paths, restore behaviour and the agent bar, and the `history-*` keys. Most are also available in Settings.
+## Status and licence
 
-## The meow CLI
+Early software, version 0.5.1. Apple silicon and macOS 15 are the only tested targets. See the [changelog](CHANGELOG.md).
 
-`meow` is the same binary as `meowterm` under another name. Inside a MeowTerm tab it acts on that tab through `$MEOWTERM_TAB`.
-
-```
-meow ls [--json]
-meow tab new|focus|close|rename|move|badge|icon|color
-meow group new|add|remove|rename|color|icon|fold|unfold|ungroup
-meow board new|ls|attach|detach|undo|redo|section
-meow file PATH
-meow agent claude|kiro [--resume ID] [--cwd D]
-meow history [--json]
-meow send [ID] TEXT [--enter]
-meow theme ls|current|set NAME
-meow notify TITLE [BODY]
-meow events [--type T]
-meow reload | open DIR | ping
-```
-
-Run `meow` without arguments for the full usage text.
-
-## Project layout
-
-| Path | Content |
-|---|---|
-| `src/app/` | Entry support: configuration, paths, notifications, crash log, logos |
-| `src/ui/` | AppKit views, overlays, settings, `look.zig` (all UI constants), `render/` (file renderers) |
-| `src/model/` | Pure data models and algorithms (workspace, panes, history, text, diff, Markdown) |
-| `src/agent/` | Claude and Kiro session handling |
-| `src/ghostty/` | Bridge to libghostty |
-| `src/ipc/` | Socket server, client and protocol behind `meow` |
-| `src/testing/` | Self-test driver and the E2E test mode |
-| `scripts/` | Ghostty build, app bundle, disk image, E2E harness |
-| `docs/` | Design document, reference notes, development notes |
-| `assets/` | App icons, provider logos, bundled Mermaid |
-| `vendor/ghostty/` | Pinned header and the built static library (library not committed) |
-
-## Status
-
-Early development (version 0.5.1; see [CHANGELOG.md](CHANGELOG.md)). The application works day to day on the author's machine; expect rough edges. Apple silicon and macOS 15 are the only tested targets.
-
-## Documentation
-
-- [Design document](docs/DESIGN.md)
-- [Contributing](CONTRIBUTING.md)
-- [Third-party notices](THIRD_PARTY_NOTICES.md)
-
-## License
-
-MIT. See [LICENSE](LICENSE). Third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-## Acknowledgements
-
-MeowTerm is built with [Ghostty](https://github.com/ghostty-org/ghostty) (libghostty), [Zig](https://ziglang.org) and [Mermaid](https://github.com/mermaid-js/mermaid). Licences are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Released under the [MIT licence](LICENSE). MeowTerm is built on [Ghostty](https://ghostty.org) (libghostty), [Zig](https://ziglang.org) and [Mermaid](https://github.com/mermaid-js/mermaid); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
