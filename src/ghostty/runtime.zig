@@ -100,10 +100,21 @@ fn customLookup(name: []const u8, buf: []u8) ?[]const u8 {
     return buf[0..p.len];
 }
 
+var pair_buf: [160]u8 = undefined;
+
+/// The theme to write: with `theme-follow-system` and both names set, the light and dark pair Ghostty switches by the system
+/// appearance (round 2, 3j-C); else the saved theme or the built-in one.
+fn savedTheme() []const u8 {
+    if (settings.theme_follow and settings.theme_light.len > 0 and settings.theme_dark.len > 0) {
+        if (std.fmt.bufPrint(&pair_buf, "light:{s},dark:{s}", .{ settings.theme_light, settings.theme_dark })) |pair| return pair else |_| {}
+    }
+    return builtin.effective(settings.theme);
+}
+
 /// The accent and sidebar colours of the custom theme in use (previewed, else saved), or null for any other theme. A
 /// light/dark pair uses the half that matches the system appearance.
 fn customExtras() ?custom.Extras {
-    var name: []const u8 = preview orelse builtin.effective(settings.theme);
+    var name: []const u8 = preview orelse savedTheme();
     if (tl.parsePair(name)) |p| name = if (systemIsDark()) p.dark else p.light;
     var fb: [700]u8 = undefined;
     const p = paths.customThemeFile(&fb, name) orelse return null;
@@ -142,7 +153,7 @@ fn buildOnce(with_overrides: bool, log_diags: bool) !c.ghostty_config_t {
     // No saved theme means the built-in MeowTerm theme.
     if (supportFile(&tb, "theme.conf")) |p| {
         var line: [900]u8 = undefined;
-        const body: []const u8 = themeLine(&line, builtin.effective(settings.theme));
+        const body: []const u8 = themeLine(&line, savedTheme());
         _ = paths.writeAll(p, body);
         if (body.len > 0) c.ghostty_config_load_file(cfg, p.ptr);
     }

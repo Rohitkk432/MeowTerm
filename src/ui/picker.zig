@@ -27,7 +27,14 @@ pub const Row = struct {
     detail_marks: []const u32 = &.{},
     /// Drawn at the right end of the row in tertiary: a shortcut or an age.
     key: []const u8 = "",
+    /// An agent's logo in place of the symbol, and a state dot at its corner (the palette's tab rows).
+    logo: ?@import("../agent/manager.zig").Provider = null,
+    dot: ?theme.Color = null,
 };
+
+/// A scope chip under the field (round 2, 3f-A).
+pub const Chip = struct { label: []const u8, on: bool };
+pub const max_chips = 8;
 
 pub const Source = struct {
     ctx: ?*anyopaque,
@@ -49,6 +56,10 @@ pub const Source = struct {
     accept: ?*const fn (ctx: ?*anyopaque, text: []const u8) ?usize = null,
     /// The group a row belongs to, "" for none. Its name is drawn as a caption over the first row of the group.
     section_fn: ?*const fn (ctx: ?*anyopaque, i: usize) []const u8 = null,
+    /// Chips under the field; null for none. `chip_pick` runs on a click and `tab_fn` on the Tab key.
+    chips_fn: ?*const fn (ctx: ?*anyopaque, out: *[max_chips]Chip) usize = null,
+    chip_pick: ?*const fn (ctx: ?*anyopaque, i: usize) void = null,
+    tab_fn: ?*const fn (ctx: ?*anyopaque) void = null,
     query: *const fn (ctx: ?*anyopaque, text: []const u8) void,
     count: *const fn (ctx: ?*anyopaque) usize,
     row: *const fn (ctx: ?*anyopaque, i: usize) Row,
@@ -158,9 +169,27 @@ fn bodyH(s: *const State) f64 {
     return h;
 }
 
+fn chipsH(s: *const State) f64 {
+    return if (s.src.chips_fn != null and !hidden(s)) z(28) else 0;
+}
+
+/// The chip rectangles (in the picker's own coordinates) and how many there are.
+fn chipRects(s: *const State, labels: *[max_chips]Chip, rects: *[max_chips]u.Rect) usize {
+    const f = s.src.chips_fn orelse return 0;
+    const n = f(s.src.ctx, labels);
+    var x = z(look.space.xl);
+    const y = fieldH() + 1 + (chipsH(s) - z(20)) / 2;
+    for (0..n) |i| {
+        const w = draw.textWidth(labels[i].label, z(look.font.caption), .medium) + 2 * z(look.space.md);
+        rects[i] = .{ .x = x, .y = y, .w = w, .h = z(20) };
+        x += w + z(look.space.sm);
+    }
+    return n;
+}
+
 fn height(s: *const State) f64 {
     if (hidden(s)) return fieldH();
-    return fieldH() + 1 + headerH(s) + bodyH(s) + z(look.space.md);
+    return fieldH() + 1 + chipsH(s) + headerH(s) + bodyH(s) + z(look.space.md);
 }
 
 /// Where row `i` (shown, at or after the scroll position) starts, counting from the top of the list.
@@ -242,6 +271,12 @@ fn closedCb(ctx: ?*anyopaque) void {
     gpa.destroy(s);
 }
 
+/// Puts `text` in the field (a prefix typed as a scope is taken out of it). The source is not asked: the caller runs it.
+pub fn setText(text: []const u8) void {
+    const s = cur orelse return;
+    s.field.msgSend(void, "setStringValue:", .{u.strn(text).value});
+}
+
 /// The source's rows changed: the list and its height follow.
 pub fn refresh() void {
     const s = cur orelse return;
@@ -311,6 +346,13 @@ fn doCommand(_: u.Id, _: u.Sel, _: u.Id, _: u.Id, sel: u.Sel) callconv(.c) bool 
         move(s, -1);
         break :blk true;
     };
+    if (std.mem.eql(u8, name, "insertTab:")) {
+        if (s.src.tab_fn) |f| {
+            f(s.src.ctx);
+            return true;
+        }
+        return false;
+    }
     if (std.mem.eql(u8, name, "insertNewline:")) {
         choose(s);
         return true;
@@ -335,7 +377,7 @@ fn keyDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
 
 fn rowAt(s: *const State, y: f64) ?usize {
     if (hidden(s)) return null;
-    const top = fieldH() + 1 + headerH(s);
+    const top = fieldH() + 1 + chipsH(s) + headerH(s);
     if (y < top) return null;
     const n = s.src.count(s.src.ctx);
     var i = s.scroll;
@@ -352,6 +394,16 @@ fn pointOf(self: u.Id, ev: u.Id) u.Point {
 
 fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const s = stateOf(self) orelse return;
+    if (chipsH(s) > 0) {
+        const pt = pointOf(self, ev);
+        var labels: [max_chips]Chip = undefined;
+        var rects: [max_chips]u.Rect = undefined;
+        const n = chipRects(s, &labels, &rects);
+        for (rects[0..n], 0..) |r, i| if (pt.x >= r.x and pt.x < r.x + r.w and pt.y >= r.y and pt.y < r.y + r.h) {
+            if (s.src.chip_pick) |f| f(s.src.ctx, i);
+            return;
+        };
+    }
     if (rowAt(s, pointOf(self, ev).y)) |i| {
         s.sel = i;
         choose(s);
@@ -382,8 +434,17 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     if (hidden(s)) return;
     draw.fillRect(.{ .x = 0, .y = fieldH(), .w = b.w, .h = 1 }, p.text, look.alpha.border);
+    if (chipsH(s) > 0) {
+        var labels: [max_chips]Chip = undefined;
+        var rects: [max_chips]u.Rect = undefined;
+        const cn = chipRects(s, &labels, &rects);
+        for (rects[0..cn], labels[0..cn]) |r, c| {
+            if (c.on) draw.fillRound(r, r.h / 2, p.accent, 0.18) else draw.strokeRound(r, r.h / 2, p.text, look.alpha.border, look.stroke.hairline);
+            draw.textMid(c.label, r.x + z(look.space.md), r.y + r.h / 2, r.w, z(look.font.caption), if (c.on) p.accent else p.secondary, .medium);
+        }
+    }
     const n = s.src.count(s.src.ctx);
-    var top = fieldH() + 1;
+    var top = fieldH() + 1 + chipsH(s);
     if (n == 0) {
         const t = if (s.src.empty_fn) |f| f(s.src.ctx) else s.src.empty;
         draw.textMid(t, z(look.space.xl), top + rowH() / 2, b.w - 2 * z(look.space.xl), z(look.font.label), p.tertiary, .regular);
@@ -409,7 +470,16 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const rect = u.Rect{ .x = inset, .y = y, .w = b.w - 2 * inset, .h = rowH() };
         if (i == s.sel) draw.fillRound(rect, z(look.radius.chip), p.surface_hover, 1);
         const cy = y + rowH() / 2;
-        draw.symbolAt(r.symbol, rect.x + z(look.space.xl) + z(7), cy, z(look.font.label), look.weight.regular, r.tint orelse p.secondary, 1);
+        const mark_cx = rect.x + z(look.space.xl) + z(7);
+        if (r.logo) |lg| {
+            draw.providerMark(lg, mark_cx, cy, z(look.font.label), p.secondary, p.tertiary);
+        } else draw.symbolAt(r.symbol, mark_cx, cy, z(look.font.label), look.weight.regular, r.tint orelse p.secondary, 1);
+        if (r.dot) |dc| {
+            const dx = mark_cx + z(6);
+            const dy = cy + z(5);
+            draw.fillDot(dx, dy, z(8), p.surface_hover);
+            draw.fillDot(dx, dy, z(6), dc);
+        }
         var x = rect.x + z(look.space.xl) + z(look.space.xxl) + z(look.space.md);
         var right_edge = rect.x + rect.w - z(look.space.md);
         if (r.key.len > 0) {

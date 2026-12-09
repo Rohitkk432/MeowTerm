@@ -42,6 +42,13 @@ done
 for n in claude kiro codex; do
   [ -f "$ROOT/assets/logos/$n.svg" ] && cp "$ROOT/assets/logos/$n.svg" "$S/Contents/Resources/logo-$n.svg"
 done
+# claude-multi (C1): copied into Resources when a binary is given (CLAUDE_MULTI_BIN) or sits at assets/vendor/claude-multi.
+# Skipped without a message when there is none; the app then shows no Install button. Redistribution of the binary needs the
+# author's OK (no licence or source was found for it), so nothing is added to the repository.
+CM=${CLAUDE_MULTI_BIN:-$ROOT/assets/vendor/claude-multi}
+if [ -f "$CM" ]; then
+  cp "$CM" "$S/Contents/Resources/claude-multi" && chmod 755 "$S/Contents/Resources/claude-multi" || true
+fi
 # mermaid.js for the diagram renderer (assets/vendor, with its licence).
 for f in mermaid.min.js mermaid-LICENSE.txt; do
   [ -f "$ROOT/assets/vendor/$f" ] && cp "$ROOT/assets/vendor/$f" "$S/Contents/Resources/$f"
@@ -59,7 +66,7 @@ $ICONKEY
 <key>CFBundleExecutable</key><string>meowterm</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>${MEOWTERM_BUILD:-1}</string>
-<key>CFBundleShortVersionString</key><string>${MEOWTERM_VERSION:-0.5.2}</string>
+<key>CFBundleShortVersionString</key><string>${MEOWTERM_VERSION:-0.6.0}</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>

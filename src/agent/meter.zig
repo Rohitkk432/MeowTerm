@@ -544,3 +544,19 @@ test "reset line" {
     try std.testing.expectEqualStrings("Resets in 4 Days 13h (Dec 11)", resetIn(&b, 100 + (4 * 24 + 13) * 3600, 100, "Dec 11"));
     try std.testing.expectEqualStrings("Resets in 24 Days 13h", resetIn(&b, 100 + (24 * 24 + 13) * 3600, 100, ""));
 }
+
+/// The text of the usage pill in the agent bar: "Max \u{b7} 62%", "62%" when no plan is known, a dash without a reading. `plan`
+/// comes from the answers of the agent only, never a guess; `frac` is the share used (0 to 1).
+pub fn inlineLine(buf: []u8, plan: []const u8, frac: ?f64) []const u8 {
+    const f = frac orelse return std.fmt.bufPrint(buf, "{s}{s}\u{2013}", .{ plan, if (plan.len > 0) " \u{b7} " else "" }) catch "";
+    if (plan.len == 0) return std.fmt.bufPrint(buf, "{d:.0}%", .{f * 100}) catch "";
+    return std.fmt.bufPrint(buf, "{s} \u{b7} {d:.0}%", .{ plan, f * 100 }) catch "";
+}
+
+test "usage pill text: plan and percent, percent alone, dash" {
+    var b: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Max \u{b7} 62%", inlineLine(&b, "Max", 0.62));
+    try std.testing.expectEqualStrings("62%", inlineLine(&b, "", 0.62));
+    try std.testing.expectEqualStrings("Kiro Power \u{b7} \u{2013}", inlineLine(&b, "Kiro Power", null));
+    try std.testing.expectEqualStrings("\u{2013}", inlineLine(&b, "", null));
+}

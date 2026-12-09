@@ -53,3 +53,6 @@ docs/PUSH-*.md
 *.key
 meowterm-release/
 ed25519*
+
+# claude-multi binary for bundling (C1): redistribution needs its author's OK, never commit it
+assets/vendor/claude-multi

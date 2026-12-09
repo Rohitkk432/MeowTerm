@@ -13,7 +13,7 @@ pub const pad: f64 = look.agent_bar.pad;
 /// The session id keeps at least this much room, else it is hidden.
 pub const session_min: f64 = 90;
 
-pub const Part = enum { mode, model, effort, session, context, remote, stop, reload, awake, gauge, meters, queue };
+pub const Part = enum { account, mode, model, usage, effort, session, context, remote, stop, reload, awake, gauge, meters, queue };
 const n_parts = @typeInfo(Part).@"enum".field_names.len;
 
 pub const Size = struct {
@@ -52,14 +52,15 @@ pub const Plan = struct {
     }
 };
 
-const left_parts = [_]Part{ .mode, .model, .effort };
+const left_parts = [_]Part{ .account, .mode, .model, .usage, .effort };
 const right_parts = [_]Part{ .queue, .context, .remote, .stop, .reload, .awake, .gauge, .meters };
 
 fn visible(p: Part, level: u8) bool {
     return switch (p) {
         .effort => level < 1,
-        .meters => level < 3,
+        .meters, .usage => level < 3,
         .gauge => level < 4,
+        .account => level < 3,
         else => true,
     };
 }
@@ -170,6 +171,18 @@ test "parts leave in the reference design's order as the window narrows" {
     const tiny = plan(300, i);
     try t.expectEqual(@as(u8, 4), tiny.level);
     try t.expect(tiny.find(.gauge) == null);
+}
+
+test "the inline usage part sits after the model chip and goes before the labels do not matter" {
+    var i = sample();
+    i.set(.usage, 80, 80);
+    const wide = plan(1400, i);
+    const m = wide.find(.model).?;
+    const us = wide.find(.usage).?;
+    try t.expectEqual(m.x + m.w + gap, us.x);
+    try t.expect(wide.find(.effort).?.x >= us.x + us.w);
+    // It is dropped with the meters, at level 3.
+    try t.expect(plan(400, i).find(.usage) == null);
 }
 
 test "the session id hides when it has no room, and hit testing finds parts" {

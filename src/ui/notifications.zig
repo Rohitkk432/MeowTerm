@@ -23,6 +23,41 @@ const N = look.notifications;
 
 var log = inbox.Log{};
 
+/// Tabs whose notifications are muted (round 2, 3h-A). In memory only.
+var muted = @import("../model/mute.zig").Set{};
+
+/// The latest finished command of each tab you were not looking at (round 2, 3s-A).
+pub var chips = @import("../model/cmdchip.zig").Store{};
+
+pub fn isMuted(w: *Win, tab: ws.Id) bool {
+    return muted.has(w.uid, tab);
+}
+
+/// Mutes or unmutes a tab; returns the new state. The row redraws to show or hide its bell with a slash.
+pub fn toggleMute(w: *Win, tab: ws.Id) bool {
+    const now = muted.toggle(w.uid, tab);
+    @import("sidebar.zig").redraw(w);
+    return now;
+}
+
+/// Drops every mute of a window that is closing, so closed windows do not fill the 64-entry set.
+pub fn windowClosed(w: *Win) void {
+    var i: usize = 0;
+    while (i < muted.len) {
+        if (muted.wins[i] == w.uid) muted.forget(muted.wins[i], muted.tabs[i]) else i += 1;
+    }
+}
+
+/// Drops the mutes of tabs that are gone. Called after every model change: at most 64 entries, no I/O.
+pub fn pruneMuted(w: *Win) void {
+    var i: usize = 0;
+    while (i < muted.len) {
+        if (muted.wins[i] == w.uid and w.model.tab(muted.tabs[i]) == null) {
+            muted.forget(muted.wins[i], muted.tabs[i]);
+        } else i += 1;
+    }
+}
+
 const Ui = struct {
     uid: u64,
     content: objc.Object,

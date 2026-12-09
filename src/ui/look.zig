@@ -226,6 +226,17 @@ pub const shadow = struct {
     pub const e1_dy: f64 = 10;
 };
 
+/// The single selection pill, the state dot and the needs-you bar of the sidebar (UI build 2b-B, 2e-B).
+pub const sidebar_pill = struct {
+    /// Fill of the selected row on a dark theme, as the share of the text colour.
+    pub const dark_fill: f64 = 0.10;
+    pub const hover: f64 = 0.07;
+    pub const dot: f64 = 7;
+    pub const bar_w: f64 = 3;
+    pub const bar_inset_x: f64 = 1;
+    pub const bar_inset_y: f64 = 7;
+};
+
 pub const sidebar = struct {
     pub const default_width: f64 = 220;
     pub const min_width: f64 = 160;
@@ -312,6 +323,16 @@ pub const sidebar = struct {
     pub const strip_symbol: f64 = 13;
     /// The line between the sidebar and the content: one hairline.
     pub const divider: f64 = stroke.hairline;
+};
+
+/// The bottom status bar (UI build 2c-B): a thin bar across the window with the agent counts.
+pub const status_bar = struct {
+    pub const h: f64 = 24;
+    pub const pad: f64 = 12;
+    pub const dot: f64 = 7;
+    pub const gap: f64 = 8;
+    pub const block_pad: f64 = 8;
+    pub const block_h: f64 = 18;
 };
 
 /// The 40 point title row across the window (M1), after Metrics.swift:90-93.

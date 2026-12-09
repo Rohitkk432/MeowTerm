@@ -89,7 +89,12 @@ const AuthFn = fn (*anyopaque, bool, u.Id) callconv(.c) void;
 const desc: BlockDesc = .{ .size = @sizeOf(Block(AuthFn)) };
 var auth_block: Block(AuthFn) = undefined;
 
+fn authAnsweredCb(_: ?*anyopaque) callconv(.c) void {
+    @import("perms.zig").notificationsAnswered();
+}
+
 fn authDone(_: *anyopaque, granted: bool, err: u.Id) callconv(.c) void {
+    u.onMain(null, authAnsweredCb);
     if (err != null) {
         const e = u.obj(err);
         u.log("notification authorization granted={} error {s} {d}: {s}", .{ granted, u.utf8(e.msgSend(objc.Object, "domain", .{})), e.msgSend(i64, "code", .{}), u.utf8(e.msgSend(objc.Object, "localizedDescription", .{})) });
@@ -140,7 +145,7 @@ fn center() objc.Object {
     return u.cls("UNUserNotificationCenter").msgSend(objc.Object, "currentNotificationCenter", .{});
 }
 
-/// Call once at launch. Does nothing outside a bundle.
+/// Call once at launch: installs the click handler. Does nothing outside a bundle. It asks for no permission.
 pub fn setup() void {
     // Test mode asks for no permission and shows no banner.
     if (u.test_mode) return;
@@ -157,8 +162,8 @@ pub fn setup() void {
     const ctr = center();
     ctr.msgSend(void, "setDelegate:", .{delegate.value});
     auth_block = .{ .isa = &_NSConcreteGlobalBlock, .flags = BLOCK_IS_GLOBAL, .invoke = &authDone, .desc = &desc };
-    // alert (1<<2) | sound (1<<1)
-    ctr.msgSend(void, "requestAuthorizationWithOptions:completionHandler:", .{ @as(u64, 6), &auth_block });
+    // No permission question at launch. The system's question comes from the Welcome permissions step or from Settings >
+    // Permissions (`requestAuth`), once, when the user presses Ask or Grant all.
     available = true;
 }
 

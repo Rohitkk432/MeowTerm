@@ -21,6 +21,7 @@ const runtime = @import("../ghostty/runtime.zig");
 const history_ui = @import("historyui.zig");
 const fsutil = @import("../agent/fsutil.zig");
 const notch = @import("notch.zig");
+const multi = @import("../agent/multi.zig");
 const trustflow = @import("trustflow.zig");
 const ll = @import("../agent/launch_layout.zig");
 const history = @import("../model/history.zig");
@@ -35,7 +36,7 @@ var view_class: ?objc.Class = null;
 var hover_part: ?Part = null;
 /// The part of the launch strip under the pointer.
 var hover_launch: ?ll.Kind = null;
-var hover_ring: ?manager.Provider = null;
+var hover_ring: ?manager.Slot = null;
 
 /// Provider marks: Claude's orange and Kiro's grey, each darkened on a light theme to stay readable.
 extern fn CFAbsoluteTimeGetCurrent() f64;
@@ -164,9 +165,15 @@ const Frame = struct {
     context: f64 = -1,
     meters: [48]u8 = undefined,
     meters_len: usize = 0,
+    /// The usage pill inside the bar (2f-B): its text, and whether the notch leaves this bar.
+    usage: [64]u8 = undefined,
+    usage_len: usize = 0,
     queue: [48]u8 = undefined,
     queue_len: usize = 0,
     notice: bool = false,
+    /// C5 and C8: the extra login's name, with " · borrowed" when claude-multi lists it.
+    acct: [48]u8 = undefined,
+    acct_len: usize = 0,
 };
 
 const chip_pad = look.agent_bar.chip_pad;
@@ -218,6 +225,11 @@ fn build(w: *Win, e: *manager.Entry, width: f64, f: *Frame) void {
         const cw = z(look.agent_bar.ctx_bar_x + look.agent_bar.ctx_bar_w + look.agent_bar.ctx_pct_gap + look.agent_bar.ctx_pct_w);
         f.input.set(.context, cw, cw);
     }
+    if (manager.accountChipOf(e)) |nm| {
+        setStr(&f.acct, &f.acct_len, "{s}{s}", .{ nm, if (manager.entryBorrowed(e)) " \u{b7} borrowed" else "" });
+        const aw = draw.textWidth(f.acct[0..f.acct_len], z(look.font.caption), .medium) + z(16);
+        f.input.set(.account, aw, aw);
+    }
     const btn = z(look.agent_bar.control_h);
     if (r.provider == .claude) f.input.set(.remote, btn, btn);
     if (r.working) f.input.set(.stop, btn, btn);
@@ -227,7 +239,13 @@ fn build(w: *Win, e: *manager.Entry, width: f64, f: *Frame) void {
         setStr(&f.queue, &f.queue_len, "Queued", .{});
         f.input.set(.queue, draw.textWidth("Queued", z(look.font.caption), .regular) + z(16), z(16));
     }
-    f.plan = bl.plan(@max(0, width - notch.reserved()), f.input);
+    if (mergedUsage(r.provider)) {
+        const txt = notch.inlineText(&f.usage, manager.slotOfEntry(e));
+        f.usage_len = txt.len;
+        const wd = notch.inlineWidth(txt);
+        f.input.set(.usage, wd, wd);
+    }
+    f.plan = bl.plan(@max(0, width - (if (mergedUsage(r.provider)) 0 else notch.reserved())), f.input);
     _ = w;
 }
 
@@ -240,8 +258,9 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     draw.fillRect(b, p.background, 1);
     draw.fillRect(.{ .x = 0, .y = 0, .w = b.w, .h = look.stroke.hairline }, p.text, look.alpha.border);
     if (manager.entryOfActive(w)) |e| {
-        if (e.reading() != null) {
+        if (e.reading()) |rd| {
             drawBar(w, e, b, p);
+            if (mergedUsage(rd.provider)) return;
             return notch.paint(b, p, hover_ring);
         }
     }
@@ -276,6 +295,10 @@ fn drawBar(w: *Win, e: *manager.Entry, b: u.Rect, p: theme.Palette) void {
     for (f.plan.items[0..f.plan.n]) |it| {
         const hot = hover_part != null and hover_part.? == it.part;
         switch (it.part) {
+            .account => {
+                const ph = z(look.agent_bar.control_h) - z(6);
+                draw.pill(.{ .x = it.x, .y = cy - ph / 2, .w = it.w, .h = ph }, f.acct[0..f.acct_len], z(look.font.caption), p.accent, 0.18, p.accent);
+            },
             .mode => chip(it.x, it.w, cy, f.mode[0..f.mode_len], modeSymbol(r.modeId() orelse (if (r.provider == .claude) "default" else "vibe")), hot, !short),
             .model => chip(it.x, it.w, cy, f.model[0..f.model_len], "cpu", hot, !short),
             .effort => chip(it.x, it.w, cy, f.effort[0..f.effort_len], "dial.medium", hot, !short),
@@ -311,6 +334,7 @@ fn drawBar(w: *Win, e: *manager.Entry, b: u.Rect, p: theme.Palette) void {
             .awake => iconButton(it.x, it.w, cy, if (manager.awake_state == .holding) "cup.and.heat.waves" else "cup.and.saucer", hot, manager.awake_state == .holding),
             .gauge => iconButton(it.x, it.w, cy, "gauge.with.dots.needle.33percent", hot, false),
             .meters => {},
+            .usage => notch.paintInline(it.x, it.w, cy, manager.slotOfEntry(e), hot, p),
             .queue => {
                 const qh = z(look.agent_bar.queue_h);
                 const rr = u.Rect{ .x = it.x, .y = cy - qh / 2, .w = it.w, .h = qh };
@@ -472,10 +496,33 @@ fn launchAt(w: *Win, b: u.Rect, p: u.Point) ?ll.Kind {
     return f.plan.kindAt(p.x);
 }
 
+/// The usage pill sits inside this agent's bar (the Settings option, and the agent shows a meter), so the notch leaves it.
+fn mergedUsage(prov: manager.Provider) bool {
+    return runtime.settings.agent_bar_merged and manager.meterShown(prov);
+}
+
+/// The active tab's bar is an agent bar with the merged usage.
+fn mergedActive(w: *Win) bool {
+    const e = manager.entryOfActive(w) orelse return false;
+    const r = e.reading() orelse return false;
+    return mergedUsage(r.provider);
+}
+
+/// The ring of the notch under `p`; none on an agent bar that carries its usage inline (the notch is not drawn there).
+fn ringAtBar(w: *Win, b: u.Rect, p: u.Point) ?manager.Slot {
+    if (mergedActive(w)) return null;
+    return notch.ringAt(b, p.x, p.y);
+}
+
 fn partAt(w: *Win, e: *manager.Entry, b: u.Rect, x: f64) ?Part {
     var f: Frame = undefined;
     build(w, e, b.w, &f);
     return f.plan.partAt(x);
+}
+
+fn sameRing(a: ?manager.Slot, b: ?manager.Slot) bool {
+    if (a == null or b == null) return a == null and b == null;
+    return a.?.p == b.?.p and a.?.a == b.?.a;
 }
 
 fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
@@ -483,12 +530,25 @@ fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     const p = pointOf(self, ev);
     var changed = false;
-    const ring = notch.ringAt(b, p.x, p.y);
-    if (ring != hover_ring) {
+    // On an agent's bar with the merged usage the card hangs from the pill next to the model chip.
+    var pill: ?u.Rect = null;
+    var ring: ?manager.Slot = null;
+    if (manager.entryOfActive(w)) |e| if (e.reading()) |rd| if (mergedUsage(rd.provider)) {
+        var f: Frame = undefined;
+        build(w, e, b.w, &f);
+        if (f.plan.find(.usage)) |it| if (p.x >= it.x and p.x < it.x + it.w) {
+            ring = manager.slotOfEntry(e);
+            pill = .{ .x = it.x, .y = @floor(b.h / 2) - z(look.agent_bar.control_h) / 2, .w = it.w, .h = z(look.agent_bar.control_h) };
+        };
+    };
+    if (pill == null and !mergedActive(w)) ring = notch.ringAt(b, p.x, p.y);
+    if (!sameRing(ring, hover_ring)) {
         hover_ring = ring;
         changed = true;
-        notch.hoverRing(u.obj(self), w.ns, ring);
-    } else if (ring != null) notch.hoverRing(u.obj(self), w.ns, ring);
+        if (pill) |r| notch.hoverInline(u.obj(self), w.ns, ring.?, r) else notch.hoverRing(u.obj(self), w.ns, ring);
+    } else if (ring != null) {
+        if (pill) |r| notch.hoverInline(u.obj(self), w.ns, ring.?, r) else notch.hoverRing(u.obj(self), w.ns, ring);
+    }
     if (manager.entryOfActive(w)) |e| {
         const part = partAt(w, e, b, p.x);
         changed = part != hover_part;
@@ -516,7 +576,7 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     const p = pointOf(self, ev);
     // A click on a ring asks for a fresh reading (Kiro: at most every 15 minutes). It never opens Settings.
-    if (notch.ringAt(b, p.x, p.y)) |prov| return manager.requestUsage(prov);
+    if (ringAtBar(w, b, p)) |slot| return manager.requestUsageFor(slot);
     if (manager.entryOfActive(w)) |e| {
         var f: Frame = undefined;
         build(w, e, b.w, &f);
@@ -678,7 +738,8 @@ fn barClick(w: *Win, e: *manager.Entry, part: Part, at: u.Point, view_u: u.Id) v
             popUp(w, view, at, &items);
         },
         .context => {},
-        .gauge, .meters => {},
+        .gauge, .meters, .account => {},
+        .usage => manager.requestUsageFor(manager.slotOfEntry(e)), // a click asks for a fresh reading; the card opens on hover
         .queue => {
             var items: [1]overlay.Item = .{.{ .title = "Picks wait until the turn ends", .enabled = false }};
             popUp(w, view, at, &items);
@@ -776,7 +837,7 @@ fn contextTip(e: *manager.Entry) []const u8 {
 fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
     const w = winOf(self) orelse return null;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
-    if (notch.ringAt(b, p.x, p.y) != null) return null; // the ring has its own card
+    if (ringAtBar(w, b, p) != null) return null; // the ring has its own card
     if (manager.entryOfActive(w)) |e| {
         const part = partAt(w, e, b, p.x) orelse return null;
         return switch (part) {
@@ -789,7 +850,8 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
             .stop => "Stop (⌘.)",
             .reload => "Reload the agent (⌘R)",
             .awake => manager.awakeLine(&awake_tip),
-            .gauge, .meters => null,
+            .gauge, .meters, .usage => null,
+            .account => if (manager.entryBorrowed(e)) multi.rules else "The Claude login this tab runs under",
             .queue => "Picks made while the agent works run when the turn ends",
         };
     }

@@ -874,9 +874,28 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             if (!title_hit and needle.len > 0 and contentSearchOn(s) and chatsearch.snippet(sm.provider, sm.id) != null) {
                 drawHighlighted(chatsearch.snippet(sm.provider, sm.id).?, needle, x, meta_cy, room, z(look.font.caption), p.tertiary, p.accent, .regular);
             } else {
-                var mb: [200]u8 = undefined;
-                const meta = history.metaLine(&mb, sm.folder, sm.branch, chatsearch.countOf(sm.provider, sm.id), !(s.modal and hl.wide(b.w)));
-                draw.textMid(meta, x, meta_cy, room, z(look.font.caption), p.tertiary, .regular);
+                var mb: [260]u8 = undefined;
+                // A session of another Claude login starts with that login's name ("Claude (friend)").
+                var lead: usize = 0;
+                // C5: the login's name as a chip (setting account-chip); with it off, the older "Claude (friend) . " lead.
+                var chip_w: f64 = 0;
+                if (sm.provider == .claude and sm.account > 0) {
+                    if (runtime.settings.account_chip) {
+                        if (manager.loginInfo(sm.account)) |acct_info| {
+                            const nm = acct_info.nameText();
+                            const fs = z(look.font.caption) - 1;
+                            const cw = @min(draw.textWidth(nm, fs, .medium), z(80)) + z(12);
+                            draw.pill(.{ .x = x, .y = meta_cy - z(8), .w = cw, .h = z(16) }, nm, fs, p.accent, 0.18, p.accent);
+                            chip_w = cw + z(6);
+                        }
+                    } else {
+                        var nb: [64]u8 = undefined;
+                        const head: []const u8 = std.fmt.bufPrint(&mb, "{s} \u{b7} ", .{manager.accountName(&nb, sm.account)}) catch "";
+                        lead = head.len;
+                    }
+                }
+                const meta = history.metaLine(mb[lead..], sm.folder, sm.branch, chatsearch.countOf(sm.provider, sm.id), !(s.modal and hl.wide(b.w)));
+                draw.textMid(mb[0 .. lead + meta.len], x + chip_w, meta_cy, @max(0, room - chip_w), z(look.font.caption), p.tertiary, .regular);
             }
         }
         var rx = listW(s) - hl.rowInset() - look.history.trailing;
@@ -1035,8 +1054,10 @@ fn drawDetail(s: *Ui, b: u.Rect, sums: []const history.Summary, p: theme.Palette
     draw.textWrapped(history.displayTitle(store, sm), .{ .x = x, .y = y, .w = hl.detail_w - 8, .h = 48 }, z(look.font.body), p.text, .medium);
     y += 54;
     var tb: [96]u8 = undefined;
+    var an: [64]u8 = undefined;
+    var ab: [128]u8 = undefined;
     const rows = [_][2][]const u8{
-        .{ "Agent", control.providerName(sm.provider) },
+        .{ "Agent", if (sm.provider == .claude and sm.account > 0) (std.fmt.bufPrint(&ab, "{s}{s}", .{ manager.accountName(&an, sm.account), if (runtime.settings.borrowed_badge and manager.loginBorrowed(sm.account)) " \u{b7} borrowed (claude-multi)" else "" }) catch "Claude") else control.providerName(sm.provider) },
         .{ "Folder", sm.folder },
         .{ "Session", sm.id },
         .{ "Created", hl.dateText(&tb, sm.created) },
@@ -1615,7 +1636,7 @@ fn detailClick(s: *Ui, w: *Win, p: u.Point) bool {
     const y = hl.modalHeaderH() + hl.gap() + 8 + 54 + 5 * 20 + 30;
     if (p.y < y or p.y > y + 24) return false;
     if (p.x >= x and p.x < x + 144) {
-        const text = control.copyResume(gpa, sm.provider, sm.folder, sm.id) catch return true;
+        const text = control.copyResume(gpa, sm.provider, sm.folder, sm.id, manager.loginDirOf(sm.account)) catch return true;
         defer gpa.free(text);
         manager.copyText(text);
         return true;

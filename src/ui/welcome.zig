@@ -14,6 +14,10 @@ const zoom = @import("zoom.zig");
 const overlay = @import("overlay.zig");
 const presets_ui = @import("presets.zig");
 const persist = @import("../model/persist.zig");
+const checklist = @import("../model/checklist.zig");
+const runtime = @import("../ghostty/runtime.zig");
+const notify = @import("../app/notify.zig");
+const manager = @import("../agent/manager.zig");
 const gpa = std.heap.c_allocator;
 const W = look.welcome;
 
@@ -27,6 +31,122 @@ var hover_btn = false;
 var presets: []const persist.PresetInfo = &.{};
 var lit_preset: ?usize = null;
 const max_presets: usize = 4;
+
+// The get-started card (round 2, 3e-A)
+
+var flags = checklist.Flags{};
+var agents_found = false;
+const card_head: f64 = 30;
+const card_row: f64 = 22;
+const card_pad: f64 = 12;
+
+fn flagsFile(buf: []u8) ?[:0]const u8 {
+    var db: [600]u8 = undefined;
+    const d = paths.supportDir(&db) orelse return null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/get-started", .{d}, 0) catch null;
+}
+
+fn loadFlags() void {
+    var fb: [700]u8 = undefined;
+    const p = flagsFile(&fb) orelse return;
+    const text = paths.readAll(gpa, p) orelse return;
+    defer gpa.free(text);
+    flags = checklist.parse(text);
+}
+
+fn saveFlags() void {
+    var fb: [700]u8 = undefined;
+    const p = flagsFile(&fb) orelse return;
+    var buf: [128]u8 = undefined;
+    _ = paths.writeAll(p, checklist.format(&buf, flags));
+}
+
+fn stepDone(s: checklist.Step) bool {
+    return switch (s) {
+        .agents => agents_found or flags.has(s),
+        .theme => runtime.settings.theme != null or flags.has(s),
+        else => flags.has(s),
+    };
+}
+
+fn doneCount() usize {
+    var n: usize = 0;
+    for ([_]checklist.Step{ .agents, .folder, .theme, .palette, .notify }) |s| {
+        if (stepDone(s)) n += 1;
+    }
+    return n;
+}
+
+fn cardShown() bool {
+    return runtime.settings.welcome_checklist and !flags.dismissed and doneCount() < checklist.count;
+}
+
+fn cardH() f64 {
+    return if (cardShown()) card_head + card_row * checklist.count + card_pad else 0;
+}
+
+/// A step happened somewhere in the app (a folder opened, the palette shown, a test notification sent).
+pub fn mark(step: checklist.Step) void {
+    loadFlags();
+    if (flags.has(step)) return;
+    flags.set(step);
+    saveFlags();
+    refit();
+}
+
+fn refit() void {
+    const w = win orelse return;
+    base_h = totalHeight();
+    zoom.fitWindow(w, W.w, base_h);
+    view.msgSend(void, "setNeedsDisplay:", .{true});
+}
+
+fn cardTop() f64 {
+    return totalHeight() - cardH() - look.space.lg;
+}
+
+fn drawCard(pal: @import("theme.zig").Palette) void {
+    if (!cardShown()) return;
+    const top = cardTop();
+    const r = u.Rect{ .x = content_x, .y = top, .w = W.content_w, .h = cardH() };
+    draw.fillRound(r, look.radius.control, pal.surface, 1);
+    var hb: [32]u8 = undefined;
+    const head = std.fmt.bufPrint(&hb, "Get started  {d} of {d}", .{ doneCount(), checklist.count }) catch "Get started";
+    draw.textMid(head, r.x + look.space.xl, top + card_head / 2, r.w, look.font.label, pal.text, .semibold);
+    const dw = draw.textWidth("Dismiss", look.font.caption, .regular);
+    draw.textMid("Dismiss", r.x + r.w - look.space.xl - dw, top + card_head / 2, dw + 2, look.font.caption, pal.tertiary, .regular);
+    for ([_]checklist.Step{ .agents, .folder, .theme, .palette, .notify }, 0..) |s, i| {
+        const cy = top + card_head + card_row * (@as(f64, @floatFromInt(i)) + 0.5);
+        const done = stepDone(s);
+        draw.symbolAt(if (done) "checkmark.circle.fill" else "circle", r.x + look.space.xl + 6, cy, look.font.label, look.weight.regular, if (done) pal.success else pal.tertiary, 1);
+        draw.textMid(s.label(), r.x + look.space.xl + 22, cy, r.w - 2 * look.space.xl - 22, look.font.label, if (done) pal.secondary else pal.text, .regular);
+    }
+}
+
+/// A click inside the card: Dismiss, or the row of a step that has an action of its own.
+fn cardClick(p: u.Point) bool {
+    if (!cardShown()) return false;
+    const top = cardTop();
+    if (p.x < content_x or p.x > content_x + W.content_w or p.y < top or p.y > top + cardH()) return false;
+    if (p.y < top + card_head) {
+        if (p.x > content_x + W.content_w - 80) {
+            flags.dismissed = true;
+            saveFlags();
+            refit();
+        }
+        return true;
+    }
+    const i: usize = @intFromFloat((p.y - top - card_head) / card_row);
+    switch (i) {
+        1 => commands.openFolderDialog(),
+        4 => {
+            notify.post("MeowTerm", "This is a test notification.", null);
+            mark(.notify);
+        },
+        else => {},
+    }
+    return true;
+}
 
 fn presetCount() usize {
     return @min(presets.len, max_presets);
@@ -48,9 +168,10 @@ fn presetRowRect(i: usize) u.Rect {
 fn totalHeight() f64 {
     const base = recents.welcomeHeight(@min(list.len, W.recent_rows));
     const n = presetCount();
-    if (n == 0) return base;
+    const card = if (cardShown()) cardH() + look.space.lg * 2 else 0;
+    if (n == 0) return base + card;
     const rows_end = presetsTop() + W.recent_head_h + W.recent_head_gap + @as(f64, @floatFromInt(n)) * W.recent_pitch - look.space.xs;
-    return @max(base, rows_end + W.pad_v);
+    return @max(base, rows_end + W.pad_v) + card;
 }
 
 fn loadPresets() void {
@@ -58,6 +179,8 @@ fn loadPresets() void {
 }
 
 fn load() void {
+    loadFlags();
+    agents_found = manager.cliExists("claude") or manager.cliExists("kiro-cli") or manager.cliExists("codex");
     _ = arena.reset(.free_all);
     list = &.{};
     presets = &.{};
@@ -134,6 +257,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     draw.symbolAt("folder", sx + W.button_icon_box / 2, br.y + br.h / 2, W.button_icon, look.weight.medium, pal.background, 1);
     draw.textMid(button_label, sx + W.button_icon_box + W.button_icon_gap, br.y + br.h / 2, tw + 4, look.font.body, pal.background, .medium);
     drawPresets(pal);
+    drawCard(pal);
     if (list.len == 0) return;
     draw.textFace("Recent", content_x + look.space.lg, L.recent_y, W.content_w, look.font.caption, pal.tertiary, .medium);
     for (list[0..@min(list.len, W.recent_rows)], 0..) |f, i| {
@@ -230,6 +354,7 @@ fn open(i: usize) void {
 fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const v = u.obj(self);
     const p = v.msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
+    if (cardClick(p)) return;
     const br = buttonRect();
     if (p.x >= br.x and p.x < br.x + br.w and p.y >= br.y and p.y < br.y + br.h) {
         return commands.openFolderDialog();

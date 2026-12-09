@@ -6,6 +6,7 @@
 //! for Save (ui/themes.zig). A page's rarely used keys sit in a collapsed Advanced group. Cmd+, and Opt+Cmd+, open
 //! the window; the cog in the title row too.
 const std = @import("std");
+const health = @import("../model/health.zig");
 const build_options = @import("build_options");
 const u = @import("../app/objc_util.zig");
 const objc = u.objc;
@@ -33,6 +34,9 @@ const fsutil = @import("../agent/fsutil.zig");
 const applog = @import("../app/log.zig");
 const trustfile = @import("../agent/trustfile.zig");
 const perms = @import("../app/perms.zig");
+const multiui = @import("multiui.zig");
+const onboard = @import("../agent/onboard.zig");
+const multi = @import("../agent/multi.zig");
 const trustflow = @import("trustflow.zig");
 const L = look.settings;
 const gpa = std.heap.c_allocator;
@@ -669,7 +673,10 @@ fn buildAgents(doc: objc.Object, y_in: f64, width: f64, plain: []const model.Ite
         if (found) |f| {
             y = foldHeader(doc, y, width, f);
             // The first two rows (the switch, the status) are in the header.
-            if (fold_open[@intFromEnum(f)]) y = buildCard(doc, y, width, plain, i + 2, j - i - 2, "");
+            if (fold_open[@intFromEnum(f)]) {
+                y = buildCard(doc, y, width, plain, i + 2, j - i - 2, "");
+                if (f == .claude) y = buildClaudeMulti(doc, y, width);
+            }
         } else {
             bar_first = i;
             bar_n = j - i;
@@ -696,6 +703,103 @@ fn buildAgents(doc: objc.Object, y_in: f64, width: f64, plain: []const model.Ite
     y = foldHeader(doc, y, width, .trusted);
     if (fold_open[@intFromEnum(Fold.trusted)]) y = buildTrusted(doc, y, width);
     return y;
+}
+
+// claude-multi (agent/multi.zig, ui/multiui.zig): one quiet card while it is not installed, then one row per account.
+
+/// The extra logins changed (claude-multi listed again, or a sign-in state changed): build the Agents page again when it shows.
+pub fn accountsChanged() void {
+    const w = win orelse return;
+    if (current != .agents or !w.getProperty(bool, "isVisible")) return;
+    queueRebuild();
+}
+
+const acct_max = multi.max_accounts;
+var acct_names: [acct_max][24]u8 = undefined;
+var acct_name_len: [acct_max]u8 = @splat(0);
+
+fn buildClaudeMulti(doc: objc.Object, y_in: f64, width: f64) f64 {
+    const c = &runtime.settings;
+    if (!c.agent_enabled_claude or !c.claude_multi) return y_in;
+    const bin = agents.multiBin();
+    if (bin == null) {
+        if (!c.claude_multi_card) return y_in;
+        // C2: one card, no pop-up. Install only when this build carries the binary; Hide switches the card off for good.
+        const cd = card(doc, .{ .x = L.detail_pad, .y = y_in, .w = width, .h = L.note_row_h });
+        const can = multiui.bundledAvailable();
+        rowText(cd, width, 0, L.note_row_h, "claude-multi", if (can) "Keeps extra Claude logins side by side. Not installed. Install copies one file to ~/.local/bin after you confirm." else "Keeps extra Claude logins side by side. Not installed, and this build does not carry a copy.", true, if (can) 190 else 80);
+        const hide = setctl.button(.{ .x = width - L.row_pad_x - 70, .y = (L.note_row_h - 24) / 2, .w = 70, .h = 24 }, "Hide", .normal, null, cbMultiHide);
+        cd.msgSend(void, "addSubview:", .{hide.value});
+        if (can) {
+            const ib = setctl.button(.{ .x = width - L.row_pad_x - 70 - 8 - 104, .y = (L.note_row_h - 24) / 2, .w = 104, .h = 24 }, "Install\u{2026}", .normal, null, cbMultiInstall);
+            cd.msgSend(void, "addSubview:", .{ib.value});
+        }
+        return y_in + L.note_row_h + L.detail_gap;
+    }
+    const list = agents.multiAccounts();
+    const n = @min(list.len, acct_max);
+    const total = L.note_row_h * @as(f64, @floatFromInt(1 + n));
+    const cd = card(doc, .{ .x = L.detail_pad, .y = y_in, .w = width, .h = total });
+    rowText(cd, width, 0, L.note_row_h, "Claude accounts", if (n == 0) "None yet. Add one: a tab runs claude-multi new NAME. Emails are masked." else "Listed by claude-multi. Emails are masked. MeowTerm never reads a token.", false, 130);
+    const add = setctl.button(.{ .x = width - L.row_pad_x - 130, .y = (L.note_row_h - 24) / 2, .w = 130, .h = 24 }, "Add account\u{2026}", .normal, null, cbMultiAdd);
+    cd.msgSend(void, "addSubview:", .{add.value});
+    const now = @import("../agent/fsutil.zig").now();
+    for (list[0..n], 0..) |*a, i| {
+        const ry = L.note_row_h * @as(f64, @floatFromInt(1 + i));
+        const nm = a.nameText();
+        @memcpy(acct_names[i][0..nm.len], nm);
+        acct_name_len[i] = @intCast(nm.len);
+        const slot = agents.loginOfDir(a.dirText());
+        const state: []const u8 = if (slot == 0) "not checked" else switch (agents.authOfSlot(.{ .p = .claude, .a = slot }).status) {
+            .signed_in => "signed in",
+            .signed_out => "signed out",
+            .checking => "checking\u{2026}",
+            .unknown => "state unknown",
+        };
+        var ab: [24]u8 = undefined;
+        var nb: [200]u8 = undefined;
+        const note = std.fmt.bufPrint(&nb, "{s}{s}{s} \u{b7} last used {s}", .{ a.emailText(), if (a.email_len > 0) " \u{b7} " else "", state, multi.agoText(&ab, now, a.last_used) }) catch state;
+        var tb: [48]u8 = undefined;
+        const title_ = std.fmt.bufPrint(&tb, "{s}  (borrowed)", .{nm}) catch nm;
+        rowText(cd, width, ry, L.note_row_h, title_, note, i + 1 == n, 190);
+        const more = setctl.button(.{ .x = width - L.row_pad_x - 74, .y = ry + (L.note_row_h - 24) / 2, .w = 74, .h = 24 }, "More\u{2026}", .normal, @ptrFromInt(i + 1), cbMultiMore);
+        cd.msgSend(void, "addSubview:", .{more.value});
+        const signed_out = slot != 0 and agents.authOfSlot(.{ .p = .claude, .a = slot }).status == .signed_out;
+        const lbl: []const u8 = if (signed_out) "Sign in" else "Open tab";
+        const open = setctl.button(.{ .x = width - L.row_pad_x - 74 - 8 - 90, .y = ry + (L.note_row_h - 24) / 2, .w = 90, .h = 24 }, lbl, .normal, @ptrFromInt(i + 1 + (if (signed_out) @as(usize, 100) else 0)), cbMultiOpen);
+        cd.msgSend(void, "addSubview:", .{open.value});
+    }
+    return y_in + total + L.detail_gap;
+}
+
+fn cbMultiHide(_: ?*anyopaque, _: f64, _: bool) void {
+    commit("claude-multi-card", "false");
+}
+
+fn cbMultiInstall(_: ?*anyopaque, _: f64, _: bool) void {
+    multiui.install(win orelse return);
+}
+
+fn cbMultiAdd(_: ?*anyopaque, _: f64, _: bool) void {
+    multiui.add(win orelse return);
+}
+
+fn cbMultiOpen(ctx: ?*anyopaque, _: f64, _: bool) void {
+    const v = @intFromPtr(ctx.?);
+    const sign = v > 100;
+    const i = (if (sign) v - 100 else v) - 1;
+    if (i >= acct_max) return;
+    multiui.open(acct_names[i][0..acct_name_len[i]], sign);
+}
+
+fn cbMultiMore(ctx: ?*anyopaque, _: f64, _: bool) void {
+    const i = @intFromPtr(ctx.?) - 1;
+    const w = win orelse return;
+    if (i >= acct_max) return;
+    const view = w.getProperty(objc.Object, "contentView");
+    // Under the pointer: the click that made this call.
+    const at = view.msgSend(u.Point, "convertPoint:fromView:", .{ w.getProperty(u.Point, "mouseLocationOutsideOfEventStream"), @as(?*anyopaque, null) });
+    multiui.rowMenu(w, view, at, acct_names[i][0..acct_name_len[i]]);
 }
 
 /// Opens Settings > Agents with `p`'s section open (a click on its ring or chip).
@@ -929,6 +1033,25 @@ fn permsRows(doc: objc.Object, y: f64, width: f64, title_: []const u8, kinds: []
 fn buildPermissions(doc: objc.Object, width: f64) f64 {
     var y = header(doc, .permissions, width);
     perms.on_change = permissionsChanged;
+    if (runtime.settings.permissions_health) {
+        // W7: one quiet row. Each permission is asked once from the app (the Welcome card or the buttons below); after that this
+        // row is the only reminder.
+        var granted: [perms.all.len]bool = undefined;
+        var optional: [perms.all.len]bool = undefined;
+        var names: [perms.all.len][]const u8 = undefined;
+        for (perms.all, 0..) |k, i| {
+            granted[i] = perms.status(k) == .granted;
+            optional[i] = k == .full_disk;
+            names[i] = perms.title(k);
+        }
+        var hb: [240]u8 = undefined;
+        const line = onboard.healthLine(&hb, &names, &granted, &optional);
+        const hc = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = L.note_row_h });
+        rowText(hc, width, 0, L.note_row_h, "Permissions health", line, true, 110);
+        const rv = setctl.button(.{ .x = width - L.row_pad_x - 110, .y = (L.note_row_h - 24) / 2, .w = 110, .h = 24 }, "Review\u{2026}", .normal, null, cbPermReview);
+        hc.msgSend(void, "addSubview:", .{rv.value});
+        y += L.note_row_h + L.detail_gap;
+    }
     const top = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = L.note_row_h });
     rowText(top, width, 0, L.note_row_h, "Check again", "Read when this page opens and when MeowTerm comes to the front.", true, 100);
     const rb = setctl.button(.{ .x = width - L.row_pad_x - 100, .y = (L.note_row_h - 24) / 2, .w = 100, .h = 24 }, "Refresh", .normal, null, cbPermRefresh);
@@ -941,6 +1064,10 @@ fn buildPermissions(doc: objc.Object, width: f64) f64 {
         .{ "Not listed", "Accessibility, Automation, Microphone, Camera, Screen Recording and Local Network: MeowTerm's code does not use them." },
     });
     return y;
+}
+
+fn cbPermReview(_: ?*anyopaque, _: f64, _: bool) void {
+    @import("onboarding.zig").show();
 }
 
 fn cbPerm(ctx: ?*anyopaque, _: f64, _: bool) void {
@@ -1443,6 +1570,8 @@ pub fn commit(key: []const u8, value: ?[]const u8) void {
     if (model.movesSidebar(key)) wnd.applySettings();
     updateEnabled();
     if (std.mem.eql(u8, key, "pane-captions")) wnd.relayoutAll();
+    // The UI build's keys change row heights, the bottom bar or the agent bar's parts: every window lays out again.
+    for ([_][]const u8{ "sidebar-compact", "sidebar-state-bar", "sidebar-light-pill", "status-bar", "pane-caption-state", "agent-bar-merged", "pane-dim", "focus-fade", "status-ports", "status-branch", "status-usage", "status-battery", "status-time", "tab-follow-title", "sidebar-subagent-dots", "command-chip" }) |k| if (std.mem.eql(u8, key, k)) wnd.relayoutAll();
     updateBar();
 }
 
@@ -1504,6 +1633,9 @@ fn resetPageConfirmed(_: ?*anyopaque) void {
 /// The Status row of an agent card: whether its CLI is found and, for Codex, whether it has signed in. Only
 /// the existence of Codex's sign-in file is checked, never its content.
 fn infoText(key: []const u8, buf: []u8) []const u8 {
+    if (std.mem.eql(u8, key, "info-skill-claude")) return @import("skillui.zig").status(.claude);
+    if (std.mem.eql(u8, key, "info-skill-kiro")) return @import("skillui.zig").status(.kiro);
+    if (std.mem.startsWith(u8, key, "health-")) return healthText(key, buf);
     const p: agents.Provider = if (std.mem.eql(u8, key, "info-claude")) .claude else if (std.mem.eql(u8, key, "info-codex")) .codex else .kiro;
     if (!agents.installed(p)) return "Not found on this Mac";
     agents.authRefresh(p, false);
@@ -1524,6 +1656,28 @@ fn infoText(key: []const u8, buf: []u8) []const u8 {
     return "Installed";
 }
 
+/// Settings > Agents, "<Agent> detection": how the agent's sessions are found and when the newest one changed.
+fn healthText(key: []const u8, buf: []u8) []const u8 {
+    const p: agents.Provider = if (std.mem.eql(u8, key, "health-claude")) .claude else if (std.mem.eql(u8, key, "health-codex")) .codex else .kiro;
+    var db: [700]u8 = undefined;
+    var xb: [700]u8 = undefined;
+    const readable = switch (p) {
+        .claude => if (fsutil.claudeDir(&db)) |d| (if (fsutil.pathZ(&xb, "{s}/projects", .{d})) |q| fsutil.exists(q) else false) else false,
+        .kiro => if (fsutil.pathZ(&xb, "{s}/.kiro/sessions", .{fsutil.home()})) |q| fsutil.exists(q) else false,
+        .codex => if (fsutil.codexDir(&db)) |d| (if (fsutil.pathZ(&xb, "{s}/sessions", .{d})) |q| fsutil.exists(q) else false) else false,
+    };
+    var last: i64 = 0;
+    for (agents.sessions()) |sm| if (sm.provider == p and sm.updated > last) {
+        last = sm.updated;
+    };
+    return health.line(buf, .{ .installed = agents.installed(p), .readable = readable, .last_signal = last }, fsutil.now());
+}
+
+/// A skill was installed or removed: the status rows are read again.
+pub fn refreshInfo() void {
+    if (win != null and current == .agents) rebuildCurrent();
+}
+
 fn openLogFolder() void {
     var b: [600]u8 = undefined;
     const dir = applog.folder(&b) orelse return;
@@ -1537,6 +1691,10 @@ fn cbAction(ctx: ?*anyopaque, _: f64, _: bool) void {
     if (std.mem.eql(u8, key, "update-check")) updater.checkNow(true);
     if (std.mem.eql(u8, key, "open-notifications")) show(.notifications);
     if (std.mem.eql(u8, key, "open-log-folder")) openLogFolder();
+    if (std.mem.startsWith(u8, key, "skill-")) {
+        const w = wnd.current() orelse return overlay.alert(win.?, "No terminal window", "Open a terminal window first; the question opens in it.");
+        @import("skillui.zig").start(w, if (std.mem.eql(u8, key, "skill-claude")) .claude else .kiro);
+    }
     if (std.mem.startsWith(u8, key, "account-")) {
         const p: agents.Provider = if (std.mem.eql(u8, key, "account-claude")) .claude else if (std.mem.eql(u8, key, "account-codex")) .codex else .kiro;
         const w = wnd.current() orelse return overlay.alert(win.?, "No terminal window", "Open a terminal window first; the account window opens in it.");

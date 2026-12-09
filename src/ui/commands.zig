@@ -31,6 +31,7 @@ const state_mod = @import("../agent/state.zig");
 const confirm_flag = @import("confirm.zig");
 const bridge = @import("../ipc/app_host.zig");
 const Surface = surface_view.Surface;
+const cmdchip = @import("../model/cmdchip.zig");
 const gpa = std.heap.c_allocator;
 
 // Posting: structural commands run after the current event or callback returns.
@@ -136,11 +137,19 @@ pub fn run(a: keys.Action) void {
         .toggle_pin => togglePin(w, w.model.active),
         .open_notifications => notifications.toggle(w),
         .open_agents_inbox => agentsinbox.toggle(w),
+        .open_usage => if (agents.slotAt(0)) |sl| @import("usageui.zig").show(w, sl),
         .open_agent_welcome => @import("firstrun.zig").reopen(),
         .send_selection => sendsel.showForActive(w),
         .save_preset => presets.saveFlow(w),
         .check_updates => @import("update_ui.zig").checkFromMenu(),
         .reload_config => runtime.reload(),
+        .resize_mode => @import("keymode.zig").toggle(w),
+        .prompt_prev => promptJump(w, "jump_to_prompt:-1"),
+        .prompt_next => promptJump(w, "jump_to_prompt:1"),
+        .mute_tab => if (w.model.active != 0 and runtime.settings.tab_mute) {
+            _ = notifications.toggleMute(w, w.model.active);
+        },
+        .install_agent_skill => @import("skillui.zig").show(w),
         .focus_sidebar => if (runtime.settings.vertical_tabs) sidebar.focusSidebar(w),
         .focus_pane => window.focusPane(w),
         .open_folder => openFolderDialog(),
@@ -225,6 +234,14 @@ pub const goto_up: i32 = 10;
 pub const goto_down: i32 = 11;
 pub const goto_left: i32 = 12;
 pub const goto_right: i32 = 13;
+
+/// Round 2, 3m-A: Ghostty's own `jump_to_prompt` binding action, run on the active terminal. It needs the shell integration
+/// Ghostty injects; without it the action finds no prompt mark and nothing moves.
+fn promptJump(w: *Win, action: []const u8) void {
+    const pane = w.activePane() orelse return;
+    const s = w.surfaces.get(pane) orelse return;
+    s.perform(action);
+}
 
 pub fn gotoSplit(w: *Win, step: i32) void {
     const t = w.model.tab(w.model.active) orelse return;
@@ -559,7 +576,8 @@ pub fn activity(s: *Surface, kind: notify.Kind) void {
     }
     // A command that ended in a tab you were not looking at is an event for the bell.
     if (kind == .finished and background_tab and !in_panel) if (w.model.tabOfPane(s.pane)) |tab| notifications.record(.finished, w, tab, "Command finished");
-    notify.alert(kind, background_tab);
+    const muted_tab = if (w.model.tabOfPane(s.pane)) |t| notifications.isMuted(w, t) else false;
+    if (!muted_tab) notify.alert(kind, background_tab);
 }
 
 /// A command ended in a pane (Ghostty's COMMAND_FINISHED, from shell integration).
@@ -567,6 +585,18 @@ pub fn finished(s: *Surface, exit_code: i64, duration_ns: u64) void {
     const w = window.winOf(s) orelse return;
     bridge.commandFinished(w, s, exit_code, duration_ns);
     activity(s, .finished);
+    // The tab's listening ports may have changed with the command.
+    if (w.model.tabOfPane(s.pane) == w.model.active) @import("../agent/ports.zig").refresh(w);
+    // Round 2, 3s-A: the exit chip on the row of a tab you are not looking at, and a banner after a long run.
+    const tab = w.model.tabOfPane(s.pane) orelse return;
+    if (tab == w.model.active or w.model.panelShell(s.pane) != null or !runtime.settings.command_chip) return;
+    const secs = duration_ns / std.time.ns_per_s;
+    notifications.chips.put(.{ .win = w.uid, .tab = tab, .exit = exit_code, .secs = secs });
+    sidebar.redraw(w);
+    if (cmdchip.wantsBanner(secs, runtime.settings.command_banner_secs) and !notifications.isMuted(w, tab)) {
+        var tb: [48]u8 = undefined;
+        notify.post(w.model.displayTitle(tab), cmdchip.text(&tb, exit_code, secs), .{ .win = w.uid, .tab = tab, .pane = s.pane });
+    }
 }
 
 fn fail(what: []const u8, e: anyerror) void {

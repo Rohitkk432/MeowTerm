@@ -9,11 +9,14 @@ const fileindex = @import("../model/fileindex.zig");
 const textfile = @import("../model/textfile.zig");
 const manager = @import("../agent/manager.zig");
 const fsutil = @import("../agent/fsutil.zig");
+const welcome = @import("welcome.zig");
+const program = @import("../agent/program.zig");
 const state_mod = @import("../agent/state.zig");
 const window = @import("window.zig");
 const keys = @import("keys.zig");
 const commands = @import("commands.zig");
 const picker = @import("picker.zig");
+const runtime = @import("../ghostty/runtime.zig");
 const presets = @import("presets.zig");
 const Win = window.Win;
 const gpa = std.heap.c_allocator;
@@ -35,6 +38,7 @@ const listed = [_]keys.Action{
     .history_toggle,
     .jump_waiting,
     .open_agents_inbox,
+    .open_usage,
     .open_agent_welcome,
     .open_notifications,
     .toggle_pin,
@@ -46,6 +50,11 @@ const listed = [_]keys.Action{
     .save_preset,
     .check_updates,
     .stay_awake,
+    .resize_mode,
+    .prompt_prev,
+    .prompt_next,
+    .mute_tab,
+    .install_agent_skill,
     .stop_agent,
     .reload_agent,
     .open_themes,
@@ -87,9 +96,13 @@ const Palette = struct {
     needle_len: usize = 0,
     marks: [fileindex.max_query]u32 = undefined,
     marks_n: usize = 0,
+    scope: pm.Scope = .all,
+    /// The folders of the folder scope: the open tabs' and the recent ones, from the arena.
+    folder_paths: []const []const u8 = &.{},
 };
 
 pub fn show(w: *Win) void {
+    welcome.mark(.palette);
     const p = gpa.create(Palette) catch return;
     p.* = .{ .uid = w.uid, .arena = .init(gpa), .hist_arena = .init(gpa) };
     build(p, w) catch {
@@ -101,6 +114,10 @@ pub fn show(w: *Win) void {
     picker.show(w, .{
         .ctx = p,
         .placeholder = "Search tabs, actions and chats",
+        .placeholder_fn = if (runtime.settings.palette_scopes) placeholderFor else null,
+        .chips_fn = if (runtime.settings.palette_scopes) chips else null,
+        .chip_pick = if (runtime.settings.palette_scopes) chipPick else null,
+        .tab_fn = if (runtime.settings.palette_scopes) tabCycle else null,
         .empty = "No tab, action or chat matches",
         .query = query,
         .count = count,
@@ -156,11 +173,22 @@ fn tabDetail(a: std.mem.Allocator, w: *Win, id: ws.Id) []const u8 {
     return std.mem.join(a, " \u{b7} ", parts[0..n]) catch "";
 }
 
+fn addFolder(a: std.mem.Allocator, list: *std.ArrayList([]const u8), path: []const u8) !void {
+    for (list.items) |f| if (std.mem.eql(u8, f, path)) return;
+    try list.append(a, try a.dupe(u8, path));
+}
+
 fn build(p: *Palette, w: *Win) !void {
     const a = p.arena.allocator();
     var i: usize = 0;
     while (w.model.tabAtFlat(i)) |id| : (i += 1) {
-        try p.items.append(gpa, .{ .kind = .tab, .title = try a.dupe(u8, w.model.displayTitle(id)), .detail = tabDetail(a, w, id), .id = id });
+        const st: pm.State = if (!runtime.settings.palette_state) .none else if (manager.tabGroup(w, id)) |g| switch (g) {
+            .needs_you => .needs_you,
+            .working => .working,
+            .done => .done,
+            .idle => .idle,
+        } else .none;
+        try p.items.append(gpa, .{ .kind = .tab, .title = try a.dupe(u8, w.model.displayTitle(id)), .detail = tabDetail(a, w, id), .id = id, .state = st });
     }
     for (listed) |act| {
         var tb: [32]u8 = undefined;
@@ -179,6 +207,16 @@ fn build(p: *Palette, w: *Win) !void {
         try p.items.append(gpa, .{ .kind = .action, .title = try std.fmt.allocPrint(a, "Open Preset: {s}", .{info.name}), .detail = try a.dupe(u8, presets.detail(&db, info)), .id = preset_base + k });
     }
     p.preset_names = names;
+    // The folder scope: the folders of the open tabs, then the recent ones, each once.
+    var paths: std.ArrayList([]const u8) = .empty;
+    var k: usize = 0;
+    while (w.model.tabAtFlat(k)) |id| : (k += 1) if (w.model.activeCwd(id)) |c| if (c.len > 0) try addFolder(a, &paths, c);
+    for (welcome.recentFolders()) |f| try addFolder(a, &paths, f);
+    p.folder_paths = paths.items;
+    for (paths.items, 0..) |f, fi| {
+        var pb: [64]u8 = undefined;
+        try p.items.append(gpa, .{ .kind = .folder, .title = std.fs.path.basename(f), .detail = try a.dupe(u8, program.shortPath(&pb, f, fsutil.home())), .id = fi });
+    }
     p.base = p.items.items.len;
 }
 
@@ -211,11 +249,53 @@ fn snapshotHistory(p: *Palette, _: []const u8) void {
     }
 }
 
-fn query(ctx: ?*anyopaque, text: []const u8) void {
+fn query(ctx: ?*anyopaque, typed: []const u8) void {
     const p = of(ctx);
-    snapshotHistory(p, text);
+    var text = typed;
+    // A typed @, > or / takes the first place of the field and becomes a chip (round 2, 3f-A).
+    if (runtime.settings.palette_scopes) if (pm.prefixScope(typed)) |ps| {
+        p.scope = ps.scope;
+        text = ps.rest;
+        picker.setText(text);
+    };
+    // The chats are only listed in the plain scope: a scan result must not land in the other lists.
+    if (p.scope == .all) snapshotHistory(p, text) else p.items.shrinkRetainingCapacity(p.base);
     p.needle_len = pm.compact(text, &p.needle).len;
-    pm.rank(gpa, p.items.items, text, &p.hits) catch p.hits.clearRetainingCapacity();
+    pm.rankIn(gpa, p.items.items, p.scope, text, &p.hits) catch p.hits.clearRetainingCapacity();
+}
+
+fn placeholderFor(ctx: ?*anyopaque, _: []u8) []const u8 {
+    return switch (of(ctx).scope) {
+        .all => "Search tabs, actions and chats  (@ tabs, > actions, / folders)",
+        .tabs => "Search tabs",
+        .actions => "Search actions",
+        .folders => "Search folders",
+        .needs => "Tabs that need you",
+    };
+}
+
+const scopes = [_]pm.Scope{ .all, .tabs, .actions, .folders, .needs };
+
+fn chips(ctx: ?*anyopaque, out: *[picker.max_chips]picker.Chip) usize {
+    const p = of(ctx);
+    for (scopes, 0..) |sc, i| out[i] = .{ .label = sc.label(), .on = sc == p.scope };
+    return scopes.len;
+}
+
+fn setScope(p: *Palette, sc: pm.Scope) void {
+    p.scope = sc;
+    query(p, "");
+    picker.setText("");
+    picker.refresh();
+}
+
+fn chipPick(ctx: ?*anyopaque, i: usize) void {
+    if (i < scopes.len) setScope(of(ctx), scopes[i]);
+}
+
+fn tabCycle(ctx: ?*anyopaque) void {
+    const p = of(ctx);
+    setScope(p, p.scope.next());
 }
 
 fn count(ctx: ?*anyopaque) usize {
@@ -236,7 +316,17 @@ fn row(ctx: ?*anyopaque, i: usize) picker.Row {
         .tab => if (w) |win| tabSymbol(win, it.id) else "terminal",
         .action => "command",
         .history => "clock.arrow.circlepath",
+        .folder => "folder",
     } };
+    if (it.kind == .tab and it.state != .none) if (w) |win| {
+        r.logo = if (manager.entryOfTab(win, it.id)) |e| (if (e.reading()) |rd| rd.provider else null) else null;
+        r.dot = switch (it.state) {
+            .needs_you => window.palette.warning,
+            .working => window.palette.accent,
+            .done => window.palette.success,
+            else => window.palette.tertiary,
+        };
+    };
     p.marks_n = 0;
     if (p.needle_len > 0) if (fileindex.match(p.needle[0..p.needle_len], it.title, &p.marks)) |m| {
         p.marks_n = m.n;
@@ -262,6 +352,9 @@ fn pick(ctx: ?*anyopaque, i: usize) void {
             else => if (commands.fromCode(it.id)) |act| commands.run(act),
         },
         .history => if (it.id < p.sums.items.len) manager.openSession(w, p.sums.items[it.id]),
+        .folder => if (it.id < p.folder_paths.len) {
+            _ = window.openFolder(p.folder_paths[it.id]) catch {};
+        },
     }
 }
 

@@ -24,6 +24,7 @@ const notifications = @import("notifications.zig");
 const agentsinbox = @import("agentsinbox.zig");
 const groups = @import("../model/agentgroups.zig");
 const rowanim = @import("rowanim.zig");
+const statusbar = @import("statusbar.zig");
 
 const Win = window.Win;
 
@@ -89,14 +90,34 @@ pub fn plusInSidebar(w: *const Win) bool {
 
 /// Right-click on a + button: New Tab and New Board.
 pub fn plusMenu(w: *Win, view: objc.Object, p: u.Point) void {
-    const items = [_]overlay.Item{ .{ .title = "New Tab", .tag = T_NEW_TAB }, .{ .title = "New Board", .tag = T_NEW_BOARD } };
-    overlay.showMenu(w.ns, view, p, &items, w, menuPicked);
+    // C6: "New Claude Tab as..." lists your own login and each account claude-multi knows (setting new-claude-as).
+    const accts = agents.multiAccounts();
+    const n = @min(accts.len, as_names.len);
+    var kids: [as_names.len + 1]overlay.Item = undefined;
+    var items: [3]overlay.Item = .{ .{ .title = "New Tab", .tag = T_NEW_TAB }, .{ .title = "New Board", .tag = T_NEW_BOARD }, undefined };
+    var count: usize = 2;
+    if (runtime.settings.new_claude_as and runtime.settings.claude_multi and agents.multiBin() != null and n > 0 and agents.enabled(.claude)) {
+        kids[0] = .{ .title = "My own login", .tag = T_AS };
+        for (accts[0..n], 0..) |*a, i| {
+            const nm = a.nameText();
+            @memcpy(as_names[i][0..nm.len], nm);
+            as_len[i] = @intCast(nm.len);
+            kids[i + 1] = .{ .title = as_names[i][0..nm.len], .tag = T_AS + 1 + @as(i64, @intCast(i)) };
+        }
+        items[2] = .{ .title = "New Claude Tab as\u{2026}", .children = kids[0 .. n + 1] };
+        count = 3;
+    }
+    overlay.showMenu(w.ns, view, p, items[0..count], w, menuPicked);
 }
+
+const T_AS: i64 = 200;
+var as_names: [8][24]u8 = undefined;
+var as_len: [8]u8 = @splat(0);
 
 pub fn redraw(w: *Win) void {
     w.title_view.msgSend(void, "setNeedsDisplay:", .{true});
+    statusbar.redraw(w);
 }
-
 
 /// The folder's name, between the cog and the Stay Awake button (the reference design draws it after the cog, 12 pt secondary, cut in
 /// the middle, `layoutPriority(-1)`: it gives way to the buttons and the strip). Null when nothing fits.
@@ -143,6 +164,7 @@ fn labelledW(text: []const u8) f64 {
 /// "2 working · 1 needs you" across all windows while the row is wide, "2 · 1" when it is not; a zero part is left out
 /// and the chip is empty when no agent runs.
 fn chipText(width: f64) []const u8 {
+    if (runtime.settings.status_bar) return ""; // the status bar carries the counts
     return groups.statusText(&chip_buf, agents.census(), !isWide(width));
 }
 
@@ -342,6 +364,11 @@ fn menuPicked(ctx: ?*anyopaque, tag: i64) void {
     switch (tag) {
         T_NEW_TAB => commands.newTab(w),
         T_NEW_BOARD => boardui.newBoard(w),
+        T_AS => _ = agents.startInNewTab(w, .claude, null, null) catch {},
+        T_AS + 1...T_AS + 8 => {
+            const i: usize = @intCast(tag - T_AS - 1);
+            _ = agents.openAccountTab(w, as_names[i][0..as_len[i]], false, false);
+        },
         T_AWAKE...T_AWAKE + 5 => {
             const i: usize = @intCast(tag - T_AWAKE);
             if (agentbar.awake_names[i].len > 0) settings.commit("agent-stay-awake", agentbar.awake_names[i]);

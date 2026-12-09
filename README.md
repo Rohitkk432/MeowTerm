@@ -10,7 +10,7 @@
 <img src="https://img.shields.io/badge/platform-macOS%2015%2B-lightgrey" alt="Platform: macOS 15 or later">
 <img src="https://img.shields.io/badge/architecture-Apple%20silicon-lightgrey" alt="Architecture: Apple silicon">
 <img src="https://img.shields.io/badge/language-Zig-orange" alt="Language: Zig">
-<a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.2-green" alt="Version 0.5.2"></a>
+<a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.6.0-green" alt="Version 0.6.0"></a>
 <a href="https://meowterm.vercel.app"><img src="https://img.shields.io/badge/website-meowterm.vercel.app-6dbfb1" alt="MeowTerm website"></a>
 <a href="https://github.com/Rohitkk432/MeowTerm/releases/latest"><img src="https://img.shields.io/badge/download-latest%20release-6dbfb1" alt="Download the latest release"></a>
 </p>
@@ -98,6 +98,6 @@ MeowTerm reads your Ghostty config for terminal settings. Its own file is `~/.co
 
 ## Status and licence
 
-Early software, version 0.5.2. Apple silicon and macOS 15 are the only tested targets. See the [changelog](CHANGELOG.md).
+Early software, version 0.6.0. Apple silicon and macOS 15 are the only tested targets. See the [changelog](CHANGELOG.md).
 
 Released under the [MIT licence](LICENSE). MeowTerm is built on [Ghostty](https://ghostty.org) (libghostty), [Zig](https://ziglang.org) and [Mermaid](https://github.com/mermaid-js/mermaid); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

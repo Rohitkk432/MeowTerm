@@ -143,11 +143,61 @@ pub fn writeAllKeep(path: [:0]const u8, bytes: []const u8) bool {
     return writeFile(path, bytes, true);
 }
 
+extern "c" fn fchmod(fd: c_int, mode: c_uint) c_int;
+extern "c" fn realpath(path: [*:0]const u8, out: [*]u8) ?[*:0]u8;
+
+/// `path` with symlinks resolved, in `buf`; `path` itself when it does not exist yet.
+pub fn resolveLink(buf: []u8, path: [:0]const u8) [:0]const u8 {
+    var rb: [1024]u8 = undefined;
+    const r = realpath(path.ptr, &rb) orelse return danglingTarget(buf, path);
+    const s = std.mem.sliceTo(r, 0);
+    if (s.len >= buf.len) return path;
+    @memcpy(buf[0..s.len], s);
+    buf[s.len] = 0;
+    return buf[0..s.len :0];
+}
+
+/// shortcut: one level only. A link whose target does not exist yet resolves to the target the link names (an absolute one,
+/// or one next to the link), so the link survives the first write; a chain of dangling links is replaced as before.
+fn danglingTarget(buf: []u8, path: [:0]const u8) [:0]const u8 {
+    var tb: [1024]u8 = undefined;
+    const n = std.c.readlink(path.ptr, &tb, tb.len);
+    if (n <= 0) return path;
+    const t = tb[0..@intCast(n)];
+    const out = if (t[0] == '/')
+        std.fmt.bufPrintSentinel(buf, "{s}", .{t}, 0)
+    else blk: {
+        const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return path;
+        break :blk std.fmt.bufPrintSentinel(buf, "{s}/{s}", .{ path[0..slash], t }, 0);
+    };
+    return out catch path;
+}
+
+/// The permission bits of an existing file, or null.
+pub fn modeOf(path: [:0]const u8) ?c_uint {
+    var st: std.c.Stat = undefined;
+    if (std.c.stat(path.ptr, &st) != 0) return null;
+    return @as(c_uint, @intCast(st.mode)) & 0o7777;
+}
+
+/// Writes like `writeAll` and keeps what a user set on the file: a symlink is written through (the link stays) and
+/// the permission bits stay (the temp file is chmod-ed before any byte goes in). `mode` null: the mode of the old file.
+pub fn writeAllPreserving(path: [:0]const u8, bytes: []const u8, mode: ?c_uint) bool {
+    var rb: [1100]u8 = undefined;
+    const real = resolveLink(&rb, path);
+    return writeFileMode(real, bytes, false, mode orelse modeOf(real));
+}
+
 fn writeFile(path: [:0]const u8, bytes: []const u8, keep: bool) bool {
-    var tb: [640]u8 = undefined;
+    return writeFileMode(path, bytes, keep, null);
+}
+
+fn writeFileMode(path: [:0]const u8, bytes: []const u8, keep: bool, mode: ?c_uint) bool {
+    var tb: [1100]u8 = undefined;
     const tmp = std.fmt.bufPrintSentinel(&tb, "{s}.tmp", .{path}, 0) catch return false;
     makeParents(path);
     const f = std.c.fopen(tmp, "w") orelse return false;
+    if (mode) |m| _ = fchmod(fileno(f), m);
     var ok = std.c.fwrite(bytes.ptr, 1, bytes.len, f) == bytes.len;
     ok = ok and fflush(f) == 0;
     if (ok) _ = fsync(fileno(f));
@@ -220,3 +270,38 @@ test "override moves every file into one folder" {
     try std.testing.expect(ghosttyOverride(&b) == null);
     try std.testing.expect(std.mem.endsWith(u8, meowtermConfig(&b).?, "meowterm/config"));
 }
+
+test "writeAllPreserving keeps the mode and writes through a symlink" {
+    const hp = std.c.getenv("HOME") orelse return;
+    var db: [512]u8 = undefined;
+    const dir = std.fmt.bufPrintSentinel(&db, "{s}/Developer/tmp/mt-pathtest", .{std.mem.sliceTo(hp, 0)}, 0) catch return;
+    makeParents(dir);
+    var rb: [600]u8 = undefined;
+    var lb: [600]u8 = undefined;
+    const real = std.fmt.bufPrintSentinel(&rb, "{s}/real.json", .{dir}, 0) catch return;
+    const link = std.fmt.bufPrintSentinel(&lb, "{s}/link.json", .{dir}, 0) catch return;
+    _ = std.c.unlink(real);
+    _ = std.c.unlink(link);
+    try std.testing.expect(writeAll(real, "old"));
+    _ = chmod(real, 0o600);
+    try std.testing.expect(std.c.symlink(real, link) == 0);
+    try std.testing.expect(writeAllPreserving(link, "new", null));
+    // The link is still a link and the file behind it has the new bytes and the old mode.
+    var buf: [8]u8 = undefined;
+    try std.testing.expect(std.c.readlink(link, &buf, buf.len) > 0);
+    const got = readAll(std.testing.allocator, real).?;
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings("new", got);
+    try std.testing.expectEqual(@as(c_uint, 0o600), modeOf(real).?);
+    // A dangling link: the write creates the target and the link stays.
+    _ = std.c.unlink(real);
+    try std.testing.expect(writeAllPreserving(link, "again", 0o600));
+    try std.testing.expect(std.c.readlink(link, &buf, buf.len) > 0);
+    const got2 = readAll(std.testing.allocator, real).?;
+    defer std.testing.allocator.free(got2);
+    try std.testing.expectEqualStrings("again", got2);
+    _ = std.c.unlink(real);
+    _ = std.c.unlink(link);
+    _ = std.c.rmdir(dir);
+}
+extern "c" fn chmod(path: [*:0]const u8, mode: c_uint) c_int;

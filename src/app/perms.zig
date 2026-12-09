@@ -86,9 +86,17 @@ var settings_block: SettingsBlock = undefined;
 /// -1 not asked, 0 denied, 1 allowed; -2 not known yet.
 var notif_state = std.atomic.Value(i32).init(-2);
 pub var on_change: ?*const fn () void = null;
+/// A second listener: the Welcome card (ui/onboarding.zig), set while its window is open.
+pub var on_change_welcome: ?*const fn () void = null;
 
 fn changedCb(_: ?*anyopaque) callconv(.c) void {
     if (on_change) |f| f();
+    if (on_change_welcome) |f| f();
+}
+
+/// The system answered the notification question (called by notify.zig on the main thread): read the status again.
+pub fn notificationsAnswered() void {
+    refreshNotifications();
 }
 
 fn gotSettings(_: *anyopaque, settings: u.Id) callconv(.c) void {
@@ -221,6 +229,14 @@ pub fn buttonLabel(k: Kind, s: Status) []const u8 {
     };
 }
 
+/// The first probe of a folder may show macOS's question; it blocks until it is answered, so a caller on the main thread
+/// should run it on a worker (the Welcome card does). Only called after a click.
+pub fn askFolder(k: Kind) void {
+    markAsked(k);
+    var b: [700]u8 = undefined;
+    if (folderPath(&b, k)) |p| _ = probe(p);
+}
+
 pub fn act(k: Kind, s: Status) void {
     switch (s) {
         .not_asked, .unknown => switch (k) {
@@ -230,12 +246,7 @@ pub fn act(k: Kind, s: Status) void {
                 } else openUrl(pane(k));
             },
             .full_disk => openUrl(pane(k)),
-            else => {
-                // The first probe of a folder may show macOS's question; it is only run on this click.
-                markAsked(k);
-                var b: [700]u8 = undefined;
-                if (folderPath(&b, k)) |p| _ = probe(p);
-            },
+            else => askFolder(k),
         },
         .granted, .not_granted => openUrl(pane(k)),
     }

@@ -35,10 +35,35 @@ pub fn setInitialDir(dir: []const u8) void {
     initial_len = dir.len;
 }
 
+/// Round 2, 3j-C: macOS switched between light and dark. With `theme-follow-system` on, the theme pair is written again and
+/// every window follows (one reload, on the event itself; there is no timer).
+fn observeAppearance() void {
+    const cls = u.defineClass("NSObject", "MTAppearanceObserver", null, .{.{ "appearanceChanged:", appearanceChanged }}, null);
+    const obs = cls.msgSend(objc.Object, "new", .{});
+    u.cls("NSDistributedNotificationCenter").msgSend(objc.Object, "defaultCenter", .{})
+        .msgSend(void, "addObserver:selector:name:object:", .{ obs.value, objc.sel("appearanceChanged:").value, u.str("AppleInterfaceThemeChangedNotification").value, @as(?*anyopaque, null) });
+}
+
+fn appearanceChanged(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    if (!runtime.settings.theme_follow or appearance_pending) return; // a burst of notifications reloads once
+    appearance_pending = true;
+    u.onMainAfter(250, null, appearanceReload);
+}
+
+var appearance_pending = false;
+
+fn appearanceReload(_: ?*anyopaque) callconv(.c) void {
+    appearance_pending = false;
+    runtime.syncColorScheme();
+    runtime.reload();
+}
+
 fn finishedLaunching(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     applog.verbose = runtime.settings.verbose_logging;
     applog.info("app", "start: MeowTerm {s} (build {s}){s}", .{ build_options.version, build_options.build_number, if (u.test_mode) " test-mode" else if (build_options.dev) " dev" else "" });
     notify.setup();
+    observeAppearance();
+    @import("../ui/quick.zig").apply();
     bridge.start();
     window.palette = runtime.themePalette();
     @import("../ui/look.zig").setLight(window.palette.is_light);
@@ -109,6 +134,9 @@ fn didBecomeActive(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     runtime.syncColorScheme();
     // The Permissions page reads the system again when the app comes to the front.
     @import("../ui/settings.zig").permissionsActivated();
+    @import("../ui/onboarding.zig").activated();
+    // A sign-in or a new account made in a tab or in System Settings shows without a restart.
+    @import("../agent/manager.zig").rediscoverLogins(false);
 }
 
 fn isMeowItem(it: objc.Object) bool {
@@ -150,6 +178,7 @@ fn refreshItems(menu: objc.Object) void {
 
 fn onReload() void {
     applog.verbose = runtime.settings.verbose_logging;
+    @import("../ui/quick.zig").apply();
     refreshMenu();
     appicon.apply();
 }
@@ -428,6 +457,7 @@ fn buildMenu(nsapp: objc.Object) void {
     item(file, "Reopen Closed Tab", .reopen_tab, "T", cmd | shift);
     item(file, "Go to Waiting Agent", .jump_waiting, "U", cmd | shift);
     item(file, "Agents Inbox", .open_agents_inbox, "u", cmd | alt);
+    item(file, "Usage\u{2026}", .open_usage, "", 0);
     item(file, "Welcome to Agents…", .open_agent_welcome, "", 0);
     item(file, "Close Idle Agents…", .close_idle_agents, "", 0);
     item(file, "Save Workspace as Preset…", .save_preset, "", 0);
@@ -539,6 +569,10 @@ fn buildMenu(nsapp: objc.Object) void {
     item(term, "Show / Hide Terminal", .toggle_panel, "`", ctrl);
     item(term, "New Terminal", .new_panel_shell, "~", ctrl | shift);
     item(term, "Rename Terminal…", .rename_panel_shell, "", 0);
+    separator(term);
+    item(term, "Resize Panes", .resize_mode, "r", cmd | alt);
+    item(term, "Jump to Previous Prompt", .prompt_prev, "", 0);
+    item(term, "Jump to Next Prompt", .prompt_next, "", 0);
     const win = submenu(bar, "Window");
     system(win, "Minimize", "performMiniaturize:", "m");
     chain(win, "Zoom", "performZoom:", "", 0, 0);

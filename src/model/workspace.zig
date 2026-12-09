@@ -2,6 +2,7 @@
 //! items, and each item is either a tab or a group that owns its tabs. A tab therefore has exactly
 //! one place, a group is always contiguous, and no repair pass exists.
 const std = @import("std");
+const titlefollow = @import("titlefollow.zig");
 const panes = @import("panes.zig");
 const boardhist = @import("boardhist.zig");
 const fileindex = @import("fileindex.zig");
@@ -331,7 +332,7 @@ pub const Window = struct {
         if (t.isBoard()) return "Board";
         const p = t.panes.find(t.active_pane) orelse return "Terminal";
         if (p.kind == .file) return if (p.path) |f| std.fs.path.basename(f) else "File";
-        const shell: ?[]const u8 = if (p.title) |s| (if (s.len > 0) s else null) else null;
+        const shell: ?[]const u8 = if (p.title) |s| (if (s.len > 0) titlefollow.cut(s) else null) else null;
         const folder: ?[]const u8 = if (p.cwd) |s| (if (s.len > 0) std.fs.path.basename(s) else null) else null;
         return switch (title_mode) {
             .terminal => shell orelse folder orelse "Terminal",
@@ -361,7 +362,9 @@ pub const Window = struct {
     pub fn setPaneTitle(self: *Window, pane_id: Id, title: []const u8) !void {
         const p = self.paneRef(pane_id) orelse return;
         if (p.title) |old| if (std.mem.eql(u8, old, title)) return;
+        // Control bytes in a title (an escape sequence) never reach a row: they become spaces.
         const fresh = try self.gpa.dupe(u8, title);
+        _ = titlefollow.clean(fresh, fresh);
         if (p.title) |old| self.gpa.free(old);
         p.title = fresh;
     }

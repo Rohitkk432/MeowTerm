@@ -18,6 +18,7 @@ const session = @import("session.zig");
 const theme = @import("theme.zig");
 const overlay = @import("overlay.zig");
 const agentbar = @import("agentbar.zig");
+const statusbar = @import("statusbar.zig");
 const agents = @import("../agent/manager.zig");
 const program = @import("../agent/program.zig");
 const fsutil = @import("../agent/fsutil.zig");
@@ -34,6 +35,10 @@ const bridge = @import("../ipc/app_host.zig");
 const fileview = @import("fileview.zig");
 const files_ui = @import("files.zig");
 const boardui = @import("boardui.zig");
+const panefocus = @import("panefocus.zig");
+const toast = @import("toast.zig");
+const ports = @import("../agent/ports.zig");
+const keymode = @import("keymode.zig");
 const boardlayout = @import("../model/boardlayout.zig");
 const tabstrip = @import("tabstrip.zig");
 const recents = @import("../model/recents.zig");
@@ -54,6 +59,8 @@ pub const Win = struct {
     /// The window's content view: the title row on top, the split view below it.
     root: objc.Object = undefined,
     title_view: objc.Object = undefined,
+    /// The bottom status bar (ui/statusbar.zig); hidden while the option is off.
+    status_view: objc.Object = undefined,
     title_state: titlerow.State = .{},
     split: objc.Object,
     side: objc.Object,
@@ -97,6 +104,8 @@ pub const Win = struct {
     recent_files: std.ArrayList([]u8) = .empty,
     /// R6: the overlay with the sections' and tiles' headers of the active board.
     board: ?*boardui.Ui = null,
+    /// Dim layers and the focus outline of the active split (ui/panefocus.zig); null until the first split.
+    focus_fx: ?*anyopaque = null,
     /// The unsaved-files question was answered for this window's close.
     files_guarded: bool = false,
 
@@ -139,6 +148,8 @@ pub const CapState = struct {
     agent: ?agents.Provider = null,
     /// What the agent in the pane is doing, for the dot; null for a plain pane.
     state: ?@import("../agent/state.zig").RowState = null,
+    /// The agent finished a turn lately (a green dot instead of a grey one while idle).
+    done: bool = false,
     /// The pane's folder, short, drawn grey at the right when there is room.
     path: [64]u8 = undefined,
     path_len: usize = 0,
@@ -328,6 +339,9 @@ fn layoutTab(w: *Win, t: *ws.Tab, _: void) void {
         if (pane.kind != .slot) shown_panes += 1;
     }
     const cap_h = if (!board and panecap.wanted(runtime.settings.pane_captions, shown_panes, b.h, look.z(look.split.caption_min_tab_h))) look.z(look.split.caption_h) else 0;
+    var fx_ids: [8]ws.Id = undefined;
+    var fx_rects: [8]u.Rect = undefined;
+    var fx_n: usize = 0;
     for (placed.items) |p| {
         const pane = t.panes.find(p.pane) orelse continue;
         if (pane.kind == .slot) continue;
@@ -340,6 +354,11 @@ fn layoutTab(w: *Win, t: *ws.Tab, _: void) void {
         if (cap_h > 0) placeCaption(w, t, p.pane, p.rect, b.h, cap_h);
         const h = @max(p.rect.h - top, 1);
         const want = u.Rect{ .x = p.rect.x, .y = b.h - (p.rect.y + top) - h, .w = p.rect.w, .h = h };
+        if (!board and fx_n < fx_ids.len) {
+            fx_ids[fx_n] = p.pane;
+            fx_rects[fx_n] = want;
+            fx_n += 1;
+        }
         switch (pane.kind) {
             .terminal => {
                 const s = w.surfaces.get(p.pane) orelse continue;
@@ -368,6 +387,7 @@ fn layoutTab(w: *Win, t: *ws.Tab, _: void) void {
         if (!shown) hidePane(w, pid);
     }
     if (board) boardui.update(w, t.id, secs.items, placed.items) else boardui.clear(w);
+    if (board) panefocus.clear(w) else panefocus.apply(w, fx_ids[0..fx_n], fx_rects[0..fx_n]);
     placeDividers(w, divs.items, b.h);
 }
 
@@ -378,7 +398,6 @@ pub fn layout(w: *Win) void {
     for (w.dividers.items[@min(w.div_used, w.dividers.items.len)..]) |d| d.view.msgSend(void, "setHidden:", .{true});
     for (w.captions.items[@min(w.cap_used, w.captions.items.len)..]) |cp| cp.view.msgSend(void, "setHidden:", .{true});
 }
-
 
 // Pane captions. A strip `look.split.caption_h` tall above each pane of a split: the folder, the agent or the
 // running command. A click on it focuses the pane. The pool grows as tabs need it and hides what a layout leaves unused.
@@ -412,14 +431,16 @@ fn fillCaption(w: *Win, t: *ws.Tab, pane_id: ws.Id, cs: *CapState) bool {
     const text = if (pane.kind == .file) name else panecap.text(&tb, name, title, if (agent) |a| @import("../agent/state.zig").nameOf(a) else null);
     const active = pane_id == t.active_pane;
     const pstate = agents.paneState(w, pane_id);
+    const pdone = pstate != null and pstate.? == .idle and agents.paneDone(w, pane_id);
     var pbuf: [64]u8 = undefined;
     const short = if (pane.kind == .file) "" else program.shortPath(&pbuf, pane.cwd orelse "", fsutil.home());
-    const same = cs.pane == pane_id and cs.active == active and cs.agent == agent and cs.state == pstate and std.mem.eql(u8, cs.text[0..cs.len], text) and std.mem.eql(u8, cs.path[0..cs.path_len], short);
+    const same = cs.pane == pane_id and cs.active == active and cs.agent == agent and cs.state == pstate and cs.done == pdone and std.mem.eql(u8, cs.text[0..cs.len], text) and std.mem.eql(u8, cs.path[0..cs.path_len], short);
     if (same) return false;
     cs.pane = pane_id;
     cs.active = active;
     cs.agent = agent;
     cs.state = pstate;
+    cs.done = pdone;
     cs.path_len = short.len;
     @memcpy(cs.path[0..short.len], short);
     cs.len = @min(text.len, cs.text.len);
@@ -473,6 +494,11 @@ fn capDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const col = if (s == .needs_you) palette.warning else agentbar.providerColor(st.agent orelse .claude);
         right -= look.z(8);
         draw.fillDot(right + look.z(4), cy, look.z(8), col);
+        right -= look.z(look.space.md);
+    } else if (s == .idle and runtime.settings.pane_caption_state) {
+        // 2d-A: an idle agent has a dot too, green for a turn that ended lately, grey otherwise.
+        right -= look.z(8);
+        draw.fillDot(right + look.z(4), cy, look.z(8), if (st.done) palette.success else palette.tertiary);
         right -= look.z(look.space.md);
     };
     const tw = draw.textWidth(st.text[0..st.len], look.z(look.font.caption), .regular);
@@ -805,7 +831,12 @@ pub fn layoutRoot(w: *Win) void {
     w.title_view.msgSend(void, "setFrame:", .{u.Rect{ .x = 0, .y = b.h - th - r, .w = b.w, .h = th }});
     // Tuxedo: the panels float on the backdrop, one inset from the window's left, right and bottom edges.
     const inset = look.z(look.space.panel_inset);
-    w.split.msgSend(void, "setFrame:", .{u.Rect{ .x = inset, .y = inset, .w = @max(0, b.w - 2 * inset), .h = @max(0, b.h - th - r - inset) }});
+    // The status bar, when on, takes the bottom row and the panels sit above it.
+    const sb = statusbar.height();
+    w.status_view.msgSend(void, "setFrame:", .{u.Rect{ .x = 0, .y = 0, .w = b.w, .h = sb }});
+    w.status_view.msgSend(void, "setHidden:", .{sb == 0});
+    const bottom = if (sb > 0) sb else inset;
+    w.split.msgSend(void, "setFrame:", .{u.Rect{ .x = inset, .y = bottom, .w = @max(0, b.w - 2 * inset), .h = @max(0, b.h - th - r - bottom) }});
     styleCards(w);
     downloads_ui.place(w);
 }
@@ -853,6 +884,7 @@ pub fn relayoutAll() void {
         layoutRoot(w);
         applySidebar(w);
         titlerow.redraw(w);
+        statusbar.redraw(w);
         panel.layoutColumn(w);
         layout(w);
         sidebar.reload(w);
@@ -936,6 +968,9 @@ pub fn changed(w: *Win) void {
     titlerow.redraw(w);
     focusActive(w);
     bridge.track(w);
+    ports.maybeRefresh(w);
+    keymode.follow(w);
+    @import("notifications.zig").pruneMuted(w);
     save();
 }
 
@@ -1009,6 +1044,7 @@ pub fn paneFocused(s: *Surface) void {
         w.model.setActivePane(s.tab, s.pane);
         boardui.redraw(w);
         refreshCaptions(w);
+        panefocus.focusMoved(w);
     }
 }
 
@@ -1077,6 +1113,7 @@ fn splitDividerColor(_: u.Id, _: u.Sel) callconv(.c) u.Id {
 fn windowDidBecomeKey(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     if (winFrom(self)) |w| {
         zoom.follow(w);
+        if (keymode.active() and !keymode.ownedBy(w)) keymode.leave();
         files_ui.checkDisks(w);
         focusActive(w);
     }
@@ -1221,6 +1258,9 @@ fn windowWillClose(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     overlay.forget(w.ns);
     agents.windowClosed(w);
     update_ui.windowClosed(w);
+    panefocus.destroy(w);
+    toast.windowClosed(w);
+    @import("notifications.zig").windowClosed(w);
     // The per-window views end their tooltips while they are still on the window (`unregisterTooltip` looks the host up by it).
     for ([_]objc.Object{ w.side, w.title_view, w.panel_view, w.agent_view }) |v| overlay.unregisterTooltip(v);
     if (!quitting) rememberClosed(w);
@@ -1409,7 +1449,10 @@ pub fn openIn(restored: ?persist.Restored, folder: ?[]const u8) !*Win {
     column.msgSend(void, "addSubview:", .{w.agent_view.value});
     split.msgSend(void, "addSubview:", .{column.value});
     w.title_view = titlerow.create(w, frame.w);
+    w.status_view = statusbar.create(w);
     root.msgSend(void, "addSubview:", .{split.value});
+    root.msgSend(void, "addSubview:", .{w.status_view.value});
+    w.status_view.msgSend(void, "release", .{}); // the root keeps its own reference
     root.msgSend(void, "addSubview:", .{w.title_view.value});
     ns.msgSend(void, "setContentView:", .{root.value});
     downloads_ui.attach(w);
@@ -1479,6 +1522,7 @@ pub fn clearRecents() void {
 /// last closed. With `window-binding = plain` the folder is a new tab of the current window.
 pub fn openFolder(path: []const u8) !Opened {
     recordRecent(path);
+    @import("welcome.zig").mark(.folder);
     if (runtime.settings.window_binding == .plain) {
         const w = current() orelse try open(null);
         const made = try w.model.newTab(.{ .cwd = path });

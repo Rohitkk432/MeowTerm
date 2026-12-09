@@ -310,6 +310,8 @@ pub const Summary = struct {
     path: []const u8 = "",
     /// Set by the caller when a tab runs this session and works.
     running: bool = false,
+    /// Claude: which login's folder holds it (0 the main one, 1 and up the extra logins of `agent/accounts.zig`).
+    account: u8 = 0,
 };
 
 pub fn displayTitle(store: *const Store, s: Summary) []const u8 {

@@ -172,6 +172,11 @@ pub fn cardNote(card: []const u8) []const u8 {
         .{ "Log", "What MeowTerm records about itself. No secrets, tokens or message text are written." },
         .{ "Rows", "What a terminal tab's row shows besides its name." },
         .{ "Split panes", "How each pane in a split is labelled." },
+        .{ "Window", "Bars across the whole window." },
+        .{ "Drop-down terminal", "A terminal that slides over any app. Off until you turn it on." },
+        .{ "Theme by appearance", "One theme for light and one for dark, switched with macOS." },
+        .{ "In-app cards", "Cards inside the window for events in other tabs." },
+        .{ "Phone webhook", "Sends a short line to a URL you choose. Nothing is sent while it is off." },
         .{ "Notifications centre", "The list behind the bell in the title row." },
         .{ "Updates", "Checked on GitHub. An update installs only when its checksum and signature are right." },
     };
@@ -225,11 +230,23 @@ pub const items = [_]Item{
     .{ .page = .general, .card = "Start", .title = "Default folder", .note = "New windows and tabs start here. It wins over \"same folder\".", .key = "default-folder", .kind = .folder, .default = "" },
     .{ .page = .general, .card = "Start", .title = "Windows", .note = "Open a folder in its own window, or as a tab of this one.", .key = "window-binding", .kind = .{ .popup = .{ .values = &.{ "folder", "plain" }, .labels = &.{ "One per folder", "Plain" }, .seg = true } }, .default = "folder" },
     .{ .page = .general, .card = "Start", .title = "Welcome window at launch", .note = "Shows recent folders instead of a shell.", .key = "welcome-at-launch", .kind = .toggle, .default = "false" },
+    .{ .page = .general, .card = "Start", .title = "State in the command palette", .note = "Tabs show the agent's logo and live state.", .key = "palette-state", .kind = .toggle, .default = "true" },
     .{ .page = .general, .card = "Start", .title = "Reopen tabs at launch", .note = "Brings back your tabs, groups and splits.", .key = "restore-session", .kind = .toggle, .default = "true" },
     .{ .page = .general, .card = "Terminal panel", .title = "Show in new windows", .key = "panel-visible", .kind = .toggle, .default = "false" },
     .{ .page = .general, .card = "Terminal panel", .title = "Default height", .note = "0 is automatic: 240 points or 40 percent. At least 120 otherwise.", .key = "panel-height", .kind = .{ .slider = .{ .min = 0, .max = 800, .step = 20, .unit = " pt", .zero_below = 120 } }, .default = "0" },
     .{ .page = .general, .card = "Closing", .title = "Confirm before quitting", .note = "Cmd+Q asks first and says what would end.", .key = "quit-confirm", .kind = .toggle, .default = "true" },
     .{ .page = .general, .card = "Closing", .title = "Confirm before closing", .note = "Ghostty asks only when a command is running.", .key = "close-confirm", .kind = .{ .popup = .{ .values = &.{ "ghostty", "always", "never" }, .labels = &.{ "When busy", "Always", "Never" }, .seg = true } }, .default = "ghostty" },
+    .{ .page = .general, .card = "Start", .title = "Get-started checklist", .note = "Five steps in the Welcome window that tick themselves.", .key = "welcome-checklist", .kind = .toggle, .default = "true" },
+    .{ .page = .general, .card = "Start", .title = "One-card Welcome", .note = "First launch shows one card: permissions, agents and three things to try. Off: the older agents dialog.", .key = "welcome-card", .kind = .toggle, .default = "true" },
+    .{ .page = .general, .card = "Start", .title = "Welcome animation", .note = "Cards slide in and the drag hint loops, only while their window is visible. Always off under Reduce Motion.", .key = "welcome-animation", .kind = .toggle, .default = "true" },
+    .{ .page = .general, .card = "Start", .title = "Permissions health row", .note = "A row at the top of Settings > Permissions that says how many are granted.", .key = "permissions-health", .kind = .toggle, .default = "true" },
+    .{ .page = .general, .card = "Start", .title = "Full Disk Access guide", .note = "A small panel beside System Settings with MeowTerm's icon to drag into the list. Off: the button only opens the pane.", .key = "permissions-guide", .kind = .toggle, .default = "true" },
+    .{ .page = .general, .card = "Start", .title = "Scopes in the command palette", .note = "Chips under the field and the @ > / prefixes.", .key = "palette-scopes", .kind = .toggle, .default = "true" },
+    .{ .page = .general, .card = "Terminal panel", .title = "Jump between prompts", .note = "Cmd+Up and Cmd+Down. Off by default: full-screen programs such as less and vim lose those keys while it is on. Needs the shell integration that Ghostty injects.", .key = "prompt-jump", .kind = .toggle, .default = "false" },
+    .{ .page = .general, .card = "Drop-down terminal", .title = "Global hotkey", .note = "Ctrl+Opt+Space shows a terminal over any app and hides it again. Registers one system hotkey.", .key = "quick-terminal", .kind = .toggle, .default = "false" },
+    .{ .page = .general, .card = "Theme by appearance", .title = "Follow macOS", .note = "Use the two themes below when macOS switches between light and dark.", .key = "theme-follow-system", .kind = .toggle, .default = "false" },
+    .{ .page = .general, .card = "Theme by appearance", .title = "Light theme", .note = "The name of a theme, for example Rose Pine Dawn.", .key = "theme-light", .kind = .text, .default = "", .needs = "theme-follow-system" },
+    .{ .page = .general, .card = "Theme by appearance", .title = "Dark theme", .note = "The name of a theme, for example Tokyo Night.", .key = "theme-dark", .kind = .text, .default = "", .needs = "theme-follow-system" },
     // Tabs and sidebar
     .{ .page = .tabs, .card = "Sidebar", .title = "Vertical tabs", .note = "On: tabs in the sidebar. Off: a row of tabs across the top.", .key = "vertical-tabs", .kind = .toggle, .default = "true" },
     .{ .page = .tabs, .card = "Sidebar", .title = "Show sidebar", .note = "Same as View, Toggle Sidebar.", .key = "sidebar-visible", .kind = .toggle, .default = "true", .needs = "vertical-tabs" },
@@ -237,7 +254,21 @@ pub const items = [_]Item{
     .{ .page = .tabs, .card = "Sidebar", .title = "Icons only", .note = "Collapse the sidebar to a narrow bar.", .key = "sidebar-collapsed", .kind = .toggle, .default = "false", .needs = "sidebar-visible" },
     .{ .page = .tabs, .card = "Sidebar", .title = "Colours", .note = "From the terminal theme, or the system look.", .key = "sidebar-theme", .kind = .{ .popup = .{ .values = &.{ "terminal", "system" }, .labels = &.{ "Terminal theme", "System" }, .seg = true } }, .default = "terminal" },
     .{ .page = .tabs, .card = "Sidebar", .title = "Project headings", .note = "A heading above each run of tabs that share a git repository.", .key = "sidebar-projects", .kind = .toggle, .default = "false", .needs = "vertical-tabs" },
-    .{ .page = .tabs, .card = "Sidebar", .title = "Light sidebar pill", .note = "In light themes: a pale sidebar and a white pill on the selected tab.", .key = "sidebar-light-pill", .kind = .toggle, .default = "false" },
+    .{ .page = .tabs, .card = "Sidebar", .title = "Compact rows by project", .note = "One line per tab: the folder in grey, headings from each git repository. Off: two-line agent rows.", .key = "sidebar-compact", .kind = .toggle, .default = "true", .needs = "vertical-tabs" },
+    .{ .page = .tabs, .card = "Sidebar", .title = "State dot and bar", .note = "One dot shows an agent's state; a bar at the left edge marks one that needs you. Off: the pill and the outline.", .key = "sidebar-state-bar", .kind = .toggle, .default = "true", .needs = "vertical-tabs" },
+    .{ .page = .tabs, .card = "Sidebar", .title = "Single selection pill", .note = "Rows have no background; only the selected row has a pill.", .key = "sidebar-light-pill", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Window", .title = "Status bar", .note = "A bar across the bottom: agents working and agents that need you. Replaces the count chip in the title row.", .key = "status-bar", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Split panes", .title = "Idle and done dots in pane captions", .note = "An idle agent gets a grey dot, a green one after a finished turn. Working and waiting always show.", .key = "pane-caption-state", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Sidebar", .title = "Sub-agent dots", .note = "One small dot per sub-agent after the agent's name, by state. Hover the row to read the names.", .key = "sidebar-subagent-dots", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Window", .title = "Ports in the status bar", .note = "The listening ports of the active tab, in the status bar and the row tooltip. Click a port to open it.", .key = "status-ports", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Window", .title = "Branch in the status bar", .note = "The git branch with commits ahead and behind.", .key = "status-branch", .kind = .toggle, .default = "false" },
+    .{ .page = .tabs, .card = "Window", .title = "Usage in the status bar", .note = "The active agent's usage in percent.", .key = "status-usage", .kind = .toggle, .default = "false" },
+    .{ .page = .tabs, .card = "Window", .title = "Battery in the status bar", .note = "", .key = "status-battery", .kind = .toggle, .default = "false" },
+    .{ .page = .tabs, .card = "Window", .title = "Clock in the status bar", .note = "", .key = "status-time", .kind = .toggle, .default = "false" },
+    .{ .page = .tabs, .card = "Split panes", .title = "Dim unfocused panes", .note = "How much of its strength an unfocused pane keeps. 100 turns it off.", .key = "pane-dim", .kind = .{ .slider = .{ .min = 30, .max = 100, .step = 5, .unit = " %" } }, .default = "70" },
+    .{ .page = .tabs, .card = "Split panes", .title = "Focus outline", .note = "A thin outline marks the focused pane of a split and fades to the next one. Under Reduce Motion it jumps. Off: no outline.", .key = "focus-fade", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Split panes", .title = "Resize mode", .note = "Opt+Cmd+R: the arrow keys move the divider of the focused pane, Esc leaves. The status bar shows the mode.", .key = "resize-mode", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "New tabs", .title = "Follow the agent's task title", .note = "A tab takes the title its agent reports, until you rename it. Shows a pencil once you did.", .key = "tab-follow-title", .kind = .toggle, .default = "true" },
     .{ .page = .tabs, .card = "Rows", .title = "Git branch on terminal tabs", .note = "Branch and a dot for uncommitted changes. Read every 5 seconds at most.", .key = "tab-git", .kind = .toggle, .default = "true" },
     .{ .page = .tabs, .card = "Rows", .title = "Pull request number", .note = "Read with gh once a minute. Needs gh signed in.", .key = "tab-git-pr", .kind = .toggle, .default = "false", .needs = "tab-git" },
     .{ .page = .tabs, .card = "Split panes", .title = "Pane captions", .note = "A line above each pane: folder, agent or command.", .key = "pane-captions", .kind = .{ .popup = .{ .values = &.{ "off", "splits", "always" }, .labels = &.{ "Off", "Splits only", "Always" }, .seg = true } }, .default = "splits" },
@@ -253,6 +284,14 @@ pub const items = [_]Item{
     .{ .page = .notifications, .card = "A terminal sends a notification", .title = "Bounce the Dock icon", .key = "notify-alert-bounce", .kind = .toggle, .default = "false" },
     .{ .page = .notifications, .card = "An agent needs you", .title = "Sound", .note = "Unset: the same as a terminal notification.", .key = "notify-approval-sound", .kind = .{ .popup = .{ .values = &sounds, .labels = &sound_labels } }, .default = "none" },
     .{ .page = .notifications, .card = "An agent needs you", .title = "Bounce the Dock icon", .key = "notify-approval-bounce", .kind = .toggle, .default = "false" },
+    .{ .page = .notifications, .card = "In-app cards", .title = "Show a card with Jump", .note = "An agent that needs you or finished, in a tab you are not looking at. Stays 8 seconds (5 when finished).", .key = "toasts", .kind = .toggle, .default = "true" },
+    .{ .page = .notifications, .card = "In-app cards", .title = "Mute one tab", .note = "Adds Mute notifications to a tab's menu. A muted tab keeps its state and shows a bell with a slash.", .key = "tab-mute", .kind = .toggle, .default = "true" },
+    .{ .page = .notifications, .card = "A command finishes", .title = "Exit chip on the row", .note = "Exit code and time on the row of a tab you are not looking at. Needs shell integration.", .key = "command-chip", .kind = .toggle, .default = "true" },
+    .{ .page = .notifications, .card = "A command finishes", .title = "Banner after", .note = "A command that ran at least this long also posts a banner. 0 is never.", .key = "command-banner-secs", .kind = .{ .slider = .{ .min = 0, .max = 300, .step = 10, .unit = " s" } }, .default = "30" },
+    .{ .page = .notifications, .card = "Phone webhook", .title = "Send to a URL", .note = "Off by default. Posts the state and the tab title only, never paths, tokens or text. At most one per tab a minute.", .key = "webhook-enabled", .kind = .toggle, .default = "false" },
+    .{ .page = .notifications, .card = "Phone webhook", .title = "URL", .note = "An https URL, for example from ntfy.sh. Only the host is written to the log.", .key = "webhook-url", .kind = .text, .default = "", .needs = "webhook-enabled" },
+    .{ .page = .notifications, .card = "Phone webhook", .title = "When an agent needs you", .note = "", .key = "webhook-needs", .kind = .toggle, .default = "true", .needs = "webhook-enabled" },
+    .{ .page = .notifications, .card = "Phone webhook", .title = "When an agent is done", .note = "", .key = "webhook-done", .kind = .toggle, .default = "true", .needs = "webhook-enabled" },
     .{ .page = .notifications, .card = "Notifications centre", .title = "Keep history", .note = "The bell in the title row lists the last 50 events. Kept in memory only.", .key = "notify-history", .kind = .toggle, .default = "true" },
     // Updates
     // Resources: the live figures are drawn by ui/settings.zig above these cards.
@@ -274,6 +313,14 @@ pub const items = [_]Item{
     .{ .page = .agents, .card = "Claude", .title = "Extra flags", .note = "For example --chrome. No ; & | < > ` $ \\ ( ).", .key = "agent-claude-args", .kind = .text, .default = "", .needs = "agent-enabled-claude" },
     .{ .page = .agents, .card = "Claude", .title = "Tab icon", .note = "An emoji in place of Claude's logo on its tabs. Empty: the logo.", .key = "agent-icon-claude", .kind = .text, .default = "", .needs = "agent-enabled-claude" },
     .{ .page = .agents, .card = "Claude", .title = "Usage ring", .note = "Session and weekly limits, asked of Claude every 3 minutes.", .key = "agent-usage-claude", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Add Claude login", .note = "Folders of other Claude logins, separated by a colon, such as ~/.claude-friend. Each gets its own usage and History label. Read only.", .key = "claude-logins", .kind = .text, .default = "", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Find logins in ~/.zshrc", .note = "Reads shell functions and aliases that set CLAUDE_CONFIG_DIR, as text. Nothing else on the disk is searched.", .key = "claude-logins-shell", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Use claude-multi", .note = "Finds borrowed logins with claude-multi list --json when the tool is installed, and starts them with claude-multi NAME. Off: only the shell-file scan above.", .key = "claude-multi", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "claude-multi card", .note = "A quiet card with the install offer, shown only while claude-multi is not installed.", .key = "claude-multi-card", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "New Claude tab as...", .note = "A submenu on the New Tab menu that starts a tab on one borrowed login.", .key = "new-claude-as", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Account name chip", .note = "A small chip with the login name on sidebar rows, the agent bar and History for logins other than the main one.", .key = "account-chip", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Borrowed badge", .note = "A badge with the rules of a borrowed login, next to its name chip.", .key = "borrowed-badge", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "One ring per account", .note = "Off: the usage notch shows your own Claude, and the other logins appear in its hover card. On: one ring each.", .key = "account-rings-all", .kind = .toggle, .default = "false", .needs = "agent-enabled-claude" },
     .{ .page = .agents, .card = "Codex", .title = "Use Codex", .note = "Off by default. On adds Codex's launch button, History filter and ring.", .key = "agent-enabled-codex", .kind = .toggle, .default = "false" },
     .{ .page = .agents, .card = "Codex", .title = "Status", .key = "info-codex", .kind = .info, .default = "" },
     .{ .page = .agents, .card = "Codex", .title = "Account", .note = "Sign in runs codex login in a new tab.", .key = "account-codex", .kind = .{ .action = "Manage\u{2026}" }, .default = "", .needs = "agent-enabled-codex" },
@@ -302,6 +349,7 @@ pub const items = [_]Item{
     .{ .page = .agents, .card = "Agent bar and History", .title = "Start agents with", .note = "Buttons or one menu under a terminal that runs no agent.", .key = "agent-launch", .kind = .{ .popup = .{ .values = &.{ "buttons", "menu" }, .labels = &.{ "Buttons", "Menu" }, .seg = true } }, .default = "buttons" },
     .{ .page = .agents, .card = "Agent bar and History", .title = "Show the bar", .note = "Mode, model, effort and the rest, under an agent's terminal.", .key = "agent-bar", .kind = .toggle, .default = "true" },
     .{ .page = .agents, .card = "Agent bar and History", .title = "Usage rings", .note = "A dark pill at the bar's right end with one ring per agent.", .key = "agent-bar-meters", .kind = .toggle, .default = "true", .needs = "agent-bar" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Usage inside the agent bar", .note = "The agent's usage ring, plan and percent sit next to the model chip, and the notch leaves the bar.", .key = "agent-bar-merged", .kind = .toggle, .default = "true", .needs = "agent-bar" },
     .{ .page = .agents, .card = "Agent bar and History", .title = "Detail in the sidebar", .note = "Agent, model, state and sub-agents under a tab's name.", .key = "agent-sidebar-detail", .kind = .toggle, .default = "true" },
     .{ .page = .agents, .card = "Agent bar and History", .title = "Compact agent rows", .note = "One line per agent tab: name, mark and state.", .key = "agent-row-compact", .kind = .toggle, .default = "false", .needs = "agent-sidebar-detail" },
     .{ .page = .agents, .card = "Agent bar and History", .title = "Dim idle agents", .note = "Fades an agent's row after it has been idle this long. Nothing is closed.", .key = "agent-idle-dim", .kind = .{ .popup = .{ .values = &.{ "off", "1h", "2h", "4h", "8h" }, .labels = &.{ "Off", "After 1 hour", "After 2 hours", "After 4 hours", "After 8 hours" } } }, .default = "off" },
@@ -310,6 +358,13 @@ pub const items = [_]Item{
     .{ .page = .agents, .card = "Agent bar and History", .title = "History shows", .key = "history-scope", .kind = .{ .popup = .{ .values = &.{ "folder", "all" }, .labels = &.{ "This folder", "All folders" }, .seg = true } }, .default = "folder" },
     .{ .page = .agents, .card = "Agent bar and History", .title = "Search inside chats", .note = "Finds words said in a chat. Reads the newest 300 chats.", .key = "history-search-content", .kind = .toggle, .default = "true" },
     .{ .page = .agents, .card = "Agent bar and History", .title = "History sort", .key = "history-sort", .kind = .{ .popup = .{ .values = &.{ "updated", "created", "title", "starred" }, .labels = &.{ "Last updated", "Created", "Title", "Starred first" } } }, .default = "updated" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Claude skill", .note = "Lets Claude open tabs and read the tab list with meow. Shows what it writes and asks first. Off until you install it.", .key = "skill-claude", .kind = .{ .action = "Set up\u{2026}" }, .default = "" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Claude skill status", .key = "info-skill-claude", .kind = .info, .default = "" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Kiro skill", .note = "A steering file that teaches Kiro the meow commands. Shows what it writes and asks first.", .key = "skill-kiro", .kind = .{ .action = "Set up\u{2026}" }, .default = "" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Kiro skill status", .key = "info-skill-kiro", .kind = .info, .default = "" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Claude detection", .note = "How MeowTerm sees Claude's sessions and when the last one changed.", .key = "health-claude", .kind = .info, .default = "" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Kiro detection", .key = "health-kiro", .kind = .info, .default = "" },
+    .{ .page = .agents, .card = "Agent bar and History", .title = "Codex detection", .key = "health-codex", .kind = .info, .default = "" },
     .{ .page = .agents, .card = "Agent bar and History", .title = "Sounds and alerts", .note = "Sounds and Dock bounce for a finished or waiting agent.", .key = "open-notifications", .kind = .{ .action = "Open Notifications" }, .default = "" },
     // Agents, Advanced
     .{ .page = .agents, .advanced = true, .card = "History options", .title = "Search folder and id too", .key = "history-search-extra", .kind = .toggle, .default = "true" },
@@ -354,6 +409,37 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "panel-height")) return std.fmt.bufPrint(buf, "{d}", .{@as(i64, @intFromFloat(cfg.panel_height))}) catch "0";
     if (eql(u8, key, "sidebar-projects")) return boolStr(cfg.sidebar_projects);
     if (eql(u8, key, "sidebar-light-pill")) return boolStr(cfg.sidebar_light_pill);
+    if (eql(u8, key, "sidebar-compact")) return boolStr(cfg.sidebar_compact);
+    if (eql(u8, key, "sidebar-state-bar")) return boolStr(cfg.sidebar_state_bar);
+    if (eql(u8, key, "status-bar")) return boolStr(cfg.status_bar);
+    if (eql(u8, key, "pane-caption-state")) return boolStr(cfg.pane_caption_state);
+    if (eql(u8, key, "agent-bar-merged")) return boolStr(cfg.agent_bar_merged);
+    if (eql(u8, key, "palette-state")) return boolStr(cfg.palette_state);
+    if (eql(u8, key, "status-ports")) return boolStr(cfg.status_ports);
+    if (eql(u8, key, "sidebar-subagent-dots")) return boolStr(cfg.subagent_dots);
+    if (eql(u8, key, "quick-terminal")) return boolStr(cfg.quick_terminal);
+    if (eql(u8, key, "welcome-checklist")) return boolStr(cfg.welcome_checklist);
+    if (eql(u8, key, "palette-scopes")) return boolStr(cfg.palette_scopes);
+    if (eql(u8, key, "toasts")) return boolStr(cfg.toasts);
+    if (eql(u8, key, "tab-mute")) return boolStr(cfg.tab_mute);
+    if (eql(u8, key, "theme-follow-system")) return boolStr(cfg.theme_follow);
+    if (eql(u8, key, "focus-fade")) return boolStr(cfg.focus_fade);
+    if (eql(u8, key, "resize-mode")) return boolStr(cfg.resize_mode);
+    if (eql(u8, key, "prompt-jump")) return boolStr(cfg.prompt_jump);
+    if (eql(u8, key, "webhook-enabled")) return boolStr(cfg.webhook_enabled);
+    if (eql(u8, key, "webhook-needs")) return boolStr(cfg.webhook_needs);
+    if (eql(u8, key, "webhook-done")) return boolStr(cfg.webhook_done);
+    if (eql(u8, key, "tab-follow-title")) return boolStr(cfg.tab_follow_title);
+    if (eql(u8, key, "status-branch")) return boolStr(cfg.status_branch);
+    if (eql(u8, key, "status-usage")) return boolStr(cfg.status_usage);
+    if (eql(u8, key, "status-battery")) return boolStr(cfg.status_battery);
+    if (eql(u8, key, "status-time")) return boolStr(cfg.status_time);
+    if (eql(u8, key, "command-chip")) return boolStr(cfg.command_chip);
+    if (eql(u8, key, "pane-dim")) return std.fmt.bufPrint(buf, "{d}", .{cfg.pane_dim}) catch "70";
+    if (eql(u8, key, "command-banner-secs")) return std.fmt.bufPrint(buf, "{d}", .{cfg.command_banner_secs}) catch "30";
+    if (eql(u8, key, "theme-light")) return cfg.theme_light;
+    if (eql(u8, key, "theme-dark")) return cfg.theme_dark;
+    if (eql(u8, key, "webhook-url")) return cfg.webhook_url;
     if (eql(u8, key, "tab-git")) return boolStr(cfg.tab_git);
     if (eql(u8, key, "pane-captions")) return @tagName(cfg.pane_captions);
     if (eql(u8, key, "tab-git-pr")) return boolStr(cfg.tab_git_pr);
@@ -388,6 +474,18 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "agent-codex-args")) return cfg.agent_codex_args;
     if (eql(u8, key, "agent-icon-codex")) return cfg.agent_icon_codex;
     if (eql(u8, key, "agent-claude-mode")) return cfg.agent_claude_mode;
+    if (eql(u8, key, "claude-logins")) return cfg.claude_logins;
+    if (eql(u8, key, "claude-logins-shell")) return boolStr(cfg.claude_logins_shell);
+    if (eql(u8, key, "claude-multi")) return boolStr(cfg.claude_multi);
+    if (eql(u8, key, "claude-multi-card")) return boolStr(cfg.claude_multi_card);
+    if (eql(u8, key, "new-claude-as")) return boolStr(cfg.new_claude_as);
+    if (eql(u8, key, "account-chip")) return boolStr(cfg.account_chip);
+    if (eql(u8, key, "borrowed-badge")) return boolStr(cfg.borrowed_badge);
+    if (eql(u8, key, "account-rings-all")) return boolStr(cfg.account_rings_all);
+    if (eql(u8, key, "welcome-card")) return boolStr(cfg.welcome_card);
+    if (eql(u8, key, "welcome-animation")) return boolStr(cfg.welcome_animation);
+    if (eql(u8, key, "permissions-health")) return boolStr(cfg.permissions_health);
+    if (eql(u8, key, "permissions-guide")) return boolStr(cfg.permissions_guide);
     if (eql(u8, key, "agent-claude-model")) return cfg.agent_claude_model;
     if (eql(u8, key, "agent-claude-effort")) return cfg.agent_claude_effort;
     if (eql(u8, key, "agent-kiro-mode")) return cfg.agent_kiro_mode;
@@ -540,7 +638,7 @@ test "every value a control can write parses without a diagnostic and reads back
         switch (it.kind) {
             .toggle => for (bool_values) |v| try roundTrip(gpa, it.key, v, &buf),
             .folder => try roundTrip(gpa, it.key, "~/Developer", &buf),
-            .text => try roundTrip(gpa, it.key, "name-1", &buf),
+            .text => try roundTrip(gpa, it.key, if (std.mem.eql(u8, it.key, "webhook-url")) "https://example.com/t" else "name-1", &buf),
             .action, .info => {},
             .popup => |p| {
                 try std.testing.expectEqual(p.values.len, p.labels.len);
@@ -638,14 +736,14 @@ test "every page has a title, a summary and a symbol, and the page list is the t
 }
 
 test "pages that are made from the table list their rows in order" {
-    var out: [16]Item = undefined;
+    var out: [48]Item = undefined;
     const tabs = itemsOf(.tabs, &out);
     try std.testing.expectEqualStrings("vertical-tabs", tabs[0].key);
     try std.testing.expectEqualStrings("sidebar-visible", tabs[1].key);
-    try std.testing.expectEqual(@as(usize, 14), tabs.len);
-    var out2: [16]Item = undefined;
-    try std.testing.expectEqual(@as(usize, 7), itemsOf(.notifications, &out2).len);
-    var out3: [16]Item = undefined;
+    try std.testing.expectEqual(@as(usize, 28), tabs.len);
+    var out2: [32]Item = undefined;
+    try std.testing.expectEqual(@as(usize, 15), itemsOf(.notifications, &out2).len);
+    var out3: [32]Item = undefined;
     try std.testing.expectEqualStrings("default-folder", itemsOf(.general, &out3)[0].key);
 }
 

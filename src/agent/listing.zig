@@ -5,6 +5,8 @@
 //! (path, size, mtime) cache when a history of thousands of sessions feels slow.
 const std = @import("std");
 const files = @import("session_files.zig");
+const accounts = @import("accounts.zig");
+const acctmap = @import("acctmap.zig");
 const fsutil = @import("fsutil.zig");
 const history = @import("../model/history.zig");
 
@@ -117,12 +119,30 @@ pub fn claudeSummary(arena: std.mem.Allocator, head: []const u8, tail: []const u
 }
 
 /// Scans every project folder of Claude's config directory. `only_key` limits it to one project key.
-pub fn scanClaude(arena: std.mem.Allocator, only_key: ?[]const u8) []Summary {
+pub fn scanClaude(arena: std.mem.Allocator, only_key: ?[]const u8, extra: *const accounts.List) []Summary {
     var out: std.ArrayList(Summary) = .empty;
     var cb: [512]u8 = undefined;
-    const cdir = fsutil.claudeDir(&cb) orelse return &.{};
+    const main = fsutil.claudeDir(&cb);
+    // Logins made by claude-multi share the main login's `projects` folder, so a transcript's login comes from the logins' own
+    // history files (agent/acctmap.zig). A login with a folder of its own is scanned as before.
+    var dirs: [accounts.max_extra][]const u8 = undefined;
+    for (extra.list(), 0..) |*l, i| dirs[i] = l.dirText();
+    const map = acctmap.build(arena, dirs[0..extra.n]);
+    if (main) |cdir| {
+        const first = out.items.len;
+        scanClaudeDir(arena, cdir, 0, only_key, &out);
+        for (out.items[first..]) |*sm| sm.account = map.ownerOf(sm.id);
+    }
+    for (extra.list(), 0..) |*l, i| {
+        if (main) |m| if (acctmap.sharesProjects(m, l.dirText())) continue;
+        scanClaudeDir(arena, l.dirText(), @intCast(i + 1), only_key, &out);
+    }
+    return out.items;
+}
+
+fn scanClaudeDir(arena: std.mem.Allocator, cdir: []const u8, acct: u8, only_key: ?[]const u8, out: *std.ArrayList(Summary)) void {
     var pb: [700]u8 = undefined;
-    const projects = fsutil.pathZ(&pb, "{s}/projects", .{cdir}) orelse return &.{};
+    const projects = fsutil.pathZ(&pb, "{s}/projects", .{cdir}) orelse return;
     var dirs = fsutil.listDir(arena, projects);
     for (dirs.items) |d| {
         if (only_key) |k| if (!std.mem.eql(u8, k, d)) continue;
@@ -148,11 +168,11 @@ pub fn scanClaude(arena: std.mem.Allocator, only_key: ?[]const u8) []Summary {
                 .folder = info.cwd,
                 .branch = info.branch,
                 .path = arena.dupe(u8, fpath) catch "",
+                .account = acct,
             }) catch break;
         }
     }
     _ = &dirs;
-    return out.items;
 }
 
 /// Codex rollout files: `<codex home>/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl`. Each line is
@@ -398,7 +418,8 @@ pub fn agentFiles(arena: std.mem.Allocator, s: Summary) []const []const u8 {
     switch (s.provider) {
         .claude => {
             var cb: [512]u8 = undefined;
-            const cdir = fsutil.claudeDir(&cb) orelse return &.{};
+            // The login's folder is the part of the transcript path before `/projects/`; the main folder when unknown.
+            const cdir = if (std.mem.indexOf(u8, s.path, "/projects/")) |at| s.path[0..at] else (fsutil.claudeDir(&cb) orelse return &.{});
             var kb: [700]u8 = undefined;
             const key = files.claudeProjectKey(s.folder, &kb) orelse return &.{};
             var pb: [1200]u8 = undefined;

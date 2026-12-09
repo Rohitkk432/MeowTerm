@@ -19,8 +19,10 @@ const manager = @import("../agent/manager.zig");
 const meter = @import("../agent/meter.zig");
 const state = @import("../agent/state.zig");
 const fsutil = @import("../agent/fsutil.zig");
+const runtime = @import("../ghostty/runtime.zig");
 
 const Provider = manager.Provider;
+const Slot = manager.Slot;
 
 const ring_d: f64 = 24;
 const pill_pad_x: f64 = 10;
@@ -33,25 +35,33 @@ const pill_h: f64 = pill_pad_top + ring_d + label_gap + label_h + 4;
 const pill_r: f64 = 15;
 /// Space between the notch and the window's right edge.
 const edge: f64 = look.space.lg;
-const order = [_]Provider{ .claude, .codex, .kiro };
+
+fn same(a: Slot, b: Slot) bool {
+    return a.p == b.p and a.a == b.a;
+}
 
 fn z(v: f64) f64 {
     return look.z(v);
 }
 
+/// C4: the notch shows your own Claude, Codex and Kiro. The other Claude logins show in Claude's hover card, unless the
+/// setting `account-rings-all` asks for one ring each.
+fn compact() bool {
+    return !runtime.settings.account_rings_all;
+}
+
 pub fn count() usize {
     var n: usize = 0;
-    for (order) |p| {
-        if (manager.meterShown(p)) n += 1;
-    }
+    while (nth(n) != null) n += 1;
     return n;
 }
 
-fn nth(i: usize) ?Provider {
+fn nth(i: usize) ?Slot {
     var k: usize = 0;
-    for (order) |p| {
-        if (!manager.meterShown(p)) continue;
-        if (k == i) return p;
+    var j: usize = 0;
+    while (manager.slotAt(j)) |s| : (j += 1) {
+        if (s.a > 0 and compact()) continue;
+        if (k == i) return s;
         k += 1;
     }
     return null;
@@ -91,7 +101,7 @@ fn ringCy(r: u.Rect) f64 {
 }
 
 /// The agent whose ring is under (x, y) of the bar, or null.
-pub fn ringAt(b: u.Rect, x: f64, y: f64) ?Provider {
+pub fn ringAt(b: u.Rect, x: f64, y: f64) ?Slot {
     const r = pillRect(b) orelse return null;
     if (y < r.y or y > r.y + r.h or x < r.x or x > r.x + r.w) return null;
     var i: usize = 0;
@@ -103,11 +113,11 @@ pub fn ringAt(b: u.Rect, x: f64, y: f64) ?Provider {
 }
 
 /// The ring of `p` in bar coordinates: where the card's pointer aims.
-fn ringRect(b: u.Rect, p: Provider) ?u.Rect {
+fn ringRect(b: u.Rect, p: Slot) ?u.Rect {
     const r = pillRect(b) orelse return null;
     var i: usize = 0;
     while (nth(i)) |q| : (i += 1) {
-        if (q != p) continue;
+        if (!same(q, p)) continue;
         const d = z(ring_d);
         return .{ .x = ringCx(r, i) - d / 2, .y = r.y, .w = d, .h = d + z(pill_pad_top) };
     }
@@ -123,11 +133,11 @@ fn levelColor(l: meter.Level, p: theme.Palette) theme.Color {
 }
 
 /// The most urgent state among the agents of kind `p`: waiting for you, else working, else idle; null with none running.
-fn stateOf(p: Provider) ?state.RowState {
-    return manager.providerRowState(p);
+fn stateOf(p: Slot) ?state.RowState {
+    return manager.slotRowState(p);
 }
 
-pub fn paint(b: u.Rect, pal: theme.Palette, hover: ?Provider) void {
+pub fn paint(b: u.Rect, pal: theme.Palette, hover: ?Slot) void {
     const r = pillRect(b) orelse return;
     const now = fsutil.now();
     // A dark pill on any theme: the notch is a small fixed object, like a hardware cut-out.
@@ -141,8 +151,8 @@ pub fn paint(b: u.Rect, pal: theme.Palette, hover: ?Provider) void {
     while (nth(i)) |p| : (i += 1) {
         const cx = ringCx(r, i);
         const d = z(ring_d);
-        const ms = manager.meterOf(p);
-        const lit = hover != null and hover.? == p;
+        const ms = manager.meterOfSlot(p);
+        const lit = hover != null and same(hover.?, p);
         if (lit) draw.fillRound(.{ .x = cx - z(col_w) / 2, .y = r.y + z(2), .w = z(col_w), .h = r.h - z(4) }, z(10), theme.Color.rgb(0xff, 0xff, 0xff), 0.08);
         const frac: ?f64 = if (ms.reading) |rd| rd.main() else null;
         if (frac) |f| {
@@ -159,7 +169,7 @@ pub fn paint(b: u.Rect, pal: theme.Palette, hover: ?Provider) void {
                 draw.fillDotAlpha(cx + @sin(a) * rad, cy - @cos(a) * rad, z(1.8), track, 0.45);
             }
         }
-        draw.providerMark(p, cx, cy, z(12), ink, agentbar.providerColor(p));
+        draw.providerMark(p.p, cx, cy, z(12), ink, agentbar.providerColor(p.p));
         if (stateOf(p)) |s| {
             const col: ?theme.Color = switch (s) {
                 .needs_you => pal.warning,
@@ -183,10 +193,61 @@ pub fn paint(b: u.Rect, pal: theme.Palette, hover: ?Provider) void {
     }
 }
 
+// The usage pill inside the agent bar (2f-B): ring, plan and percent of the bar's own agent, next to its model chip.
+
+const inl_ring: f64 = 14;
+const inl_pad: f64 = 8;
+const inl_gap: f64 = 6;
+
+/// "Max · 62%", or "62%" when no plan is known, or a dash without a reading. Plan names come from `manager.planOf` only.
+pub fn inlineText(buf: []u8, p: Slot) []const u8 {
+    const ms = manager.meterOfSlot(p);
+    var plan = manager.planOfSlot(p);
+    // A login other than the main one is named in its pill ("friend · Max · 62%").
+    if (p.a > 0) {
+        var nb: [64]u8 = undefined;
+        const nm = manager.accountName(&nb, p.a);
+        const short = if (std.mem.indexOfScalar(u8, nm, '(')) |at| nm[at + 1 .. nm.len - 1] else nm;
+        plan = std.fmt.bufPrint(&inline_name, "{s}{s}{s}", .{ short, if (plan.len > 0) " \u{b7} " else "", plan }) catch plan;
+    }
+    const frac: ?f64 = if (ms.reading) |rd| rd.main() else null;
+    return meter.inlineLine(buf, plan, frac);
+}
+
+var inline_name: [96]u8 = undefined;
+
+pub fn inlineWidth(text: []const u8) f64 {
+    return z(inl_pad) * 2 + z(inl_ring) + z(inl_gap) + @min(draw.textWidth(text, z(look.font.caption), .semibold), z(150));
+}
+
+pub fn paintInline(x: f64, w: f64, cy: f64, p: Slot, hot: bool, pal: theme.Palette) void {
+    const h = z(look.agent_bar.control_h);
+    const r = u.Rect{ .x = x, .y = cy - h / 2, .w = w, .h = h };
+    const pill = if (pal.is_light) theme.Color.rgb(0x17, 0x1b, 0x1f) else theme.Color.rgb(0x08, 0x0b, 0x0d);
+    draw.fillRound(r, h / 2, pill, 1);
+    draw.strokeRound(r, h / 2, theme.Color.rgb(0xff, 0xff, 0xff), if (hot) 0.22 else 0.10, look.stroke.hairline);
+    const ms = manager.meterOfSlot(p);
+    const frac: ?f64 = if (ms.reading) |rd| rd.main() else null;
+    const rcx = x + z(inl_pad) + z(inl_ring) / 2;
+    const track = theme.Color.rgb(0xff, 0xff, 0xff);
+    if (frac) |f| {
+        draw.ringProgress(rcx, cy, z(inl_ring), f, levelColor(meter.level(f), pal), track, z(2.2));
+    } else {
+        draw.strokeDot(rcx, cy, z(inl_ring) - z(1.2), track, 0.35, z(1.2));
+    }
+    draw.providerMark(p.p, rcx, cy, z(7), theme.Color.rgb(0xe8, 0xea, 0xee), agentbar.providerColor(p.p));
+    var tb: [64]u8 = undefined;
+    const txt = inlineText(&tb, p);
+    const tx = x + z(inl_pad) + z(inl_ring) + z(inl_gap);
+    draw.textMid(txt, tx, cy, @max(0, x + w - z(inl_pad) - tx), z(look.font.caption), if (frac != null) theme.Color.rgb(0xe8, 0xea, 0xee) else theme.Color.rgb(0x8a, 0x90, 0x98), .semibold);
+}
+
 // Hover card
 
-var cur: ?Provider = null;
+var cur: ?Slot = null;
 var cur_view: ?objc.Object = null;
+/// Where the card points while it was opened from the usage pill of the agent bar; null: at a ring of the notch.
+var inline_rect: ?u.Rect = null;
 var card_w: f64 = 0;
 var card_h: f64 = 0;
 
@@ -199,16 +260,31 @@ const block_gap: f64 = 12;
 const msg_h: f64 = 20;
 
 /// The pointer is over `p`'s ring (null: over no ring). Opens, keeps or schedules the end of the card.
-pub fn hoverRing(view: objc.Object, ns: objc.Object, p: ?Provider) void {
+pub fn hoverRing(view: objc.Object, ns: objc.Object, p: ?Slot) void {
+    inline_rect = null;
+    hoverImpl(view, ns, p);
+}
+
+/// The pointer is over the usage pill inside the agent bar (`r`, in bar coordinates); the card points at it.
+pub fn hoverInline(view: objc.Object, ns: objc.Object, p: Slot, r: u.Rect) void {
+    inline_rect = r;
+    hoverImpl(view, ns, p);
+}
+
+fn hoverImpl(view: objc.Object, ns: objc.Object, p: ?Slot) void {
     const prov = p orelse {
         overlay.cardLeave(ns);
         return;
     };
-    if (cur != null and cur.? == prov and overlay.cardShown(ns, &card_ops)) return overlay.cardKeep(ns);
+    if (cur != null and same(cur.?, prov) and overlay.cardShown(ns, &card_ops)) return overlay.cardKeep(ns);
     cur = prov;
     cur_view = view;
     // Hovering reads usage when due (Kiro: at most every 15 minutes, because its read can spend credits).
-    manager.requestUsage(prov);
+    manager.requestUsageFor(prov);
+    if (prov.p == .claude and prov.a == 0 and compact()) {
+        var a: u8 = 1;
+        while (a <= manager.loginCount()) : (a += 1) manager.requestUsageFor(.{ .p = .claude, .a = a });
+    }
     show(ns, view);
 }
 
@@ -219,7 +295,7 @@ pub fn leave(ns: objc.Object) void {
 fn show(ns: objc.Object, view: objc.Object) void {
     const p = cur orelse return;
     const b = view.getProperty(u.Rect, "bounds");
-    const rr = ringRect(b, p) orelse return;
+    const rr = inline_rect orelse (ringRect(b, p) orelse return);
     const hb = overlay.hostFor(ns) orelse return;
     const a = overlay.rectToHost(hb, view, rr);
     card_w = z(264);
@@ -240,8 +316,14 @@ pub fn refreshCard(ns: objc.Object) void {
 
 const card_ops = overlay.CardOps{ .draw = cardDraw, .click = cardClick };
 
-/// A click on the card does nothing: only the ring's own click asks for a reading, and Settings is never opened from here.
-fn cardClick(_: u.Point) void {}
+/// A click on the card opens the Usage window (limits and the breakdown). Settings is never opened from here, and only the
+/// ring's own click asks for a reading.
+fn cardClick(_: u.Point) void {
+    const p = cur orelse return;
+    const w = window.current() orelse return;
+    overlay.cardLeave(w.ns);
+    @import("usageui.zig").show(w, p);
+}
 
 fn cardDraw(body: u.Rect) void {
     const p = cur orelse return;
@@ -249,7 +331,7 @@ fn cardDraw(body: u.Rect) void {
 }
 
 /// "Resets in 3h 34m" under a day, "Resets in 4 Days 13h (Dec 11)" from a day on; empty when the window gave no time.
-fn resetLine(buf: []u8, resets_at: i64, now: i64) []const u8 {
+pub fn resetLine(buf: []u8, resets_at: i64, now: i64) []const u8 {
     var db: [16]u8 = undefined;
     return meter.resetIn(buf, resets_at, now, dateText(&db, resets_at));
 }
@@ -270,9 +352,9 @@ fn dateText(buf: []u8, t_in: i64) []const u8 {
 }
 
 /// Measures the card (body null) or draws it into `body` and returns its height either way.
-fn layoutCard(p: Provider, body: ?u.Rect) f64 {
+fn layoutCard(p: Slot, body: ?u.Rect) f64 {
     const pal = window.palette;
-    const ms = manager.meterOf(p);
+    const ms = manager.meterOfSlot(p);
     const now = fsutil.now();
     const pad = z(card_pad);
     const x = if (body) |bd| bd.x + pad else 0;
@@ -281,9 +363,10 @@ fn layoutCard(p: Provider, body: ?u.Rect) f64 {
     var y = y0;
     // Header: logo, "<Agent> Usage", account line.
     if (body != null) {
-        draw.providerMark(p, x + z(11), y + z(head_h) / 2, z(22), white, agentbar.providerColor(p));
-        var tb: [48]u8 = undefined;
-        const title = std.fmt.bufPrint(&tb, "{s} Usage", .{state.nameOf(p)}) catch "";
+        draw.providerMark(p.p, x + z(11), y + z(head_h) / 2, z(22), white, agentbar.providerColor(p.p));
+        var tb: [64]u8 = undefined;
+        var nb: [48]u8 = undefined;
+        const title = std.fmt.bufPrint(&tb, "{s} Usage", .{manager.slotName(&nb, p)}) catch "";
         const sub = subtitle(p);
         if (sub.len > 0) {
             draw.textMid(title, x + z(30), y + z(11), w - z(30), z(15), white, .semibold);
@@ -324,12 +407,14 @@ fn layoutCard(p: Provider, body: ?u.Rect) f64 {
         y = message(body, x, y, w, "Reading usage\u{2026}");
     } else if (ms.failed) {
         y = message(body, x, y, w, "Usage unavailable");
-    } else if (p == .kiro) {
+    } else if (p.a > 0 and manager.authOfSlot(p).status == .signed_out) {
+        y = message(body, x, y, w, signInText(p));
+    } else if (p.p == .kiro) {
         y = message(body, x, y, w, "Not read yet");
     } else {
         y = message(body, x, y, w, "Reading usage\u{2026}");
     }
-    if (p == .kiro) {
+    if (p.p == .kiro) {
         y += z(8);
         if (body != null) {
             draw.textMid("Read on hover, at most every 15 min.", x, y + z(6), w, z(10), grey, .regular);
@@ -337,7 +422,46 @@ fn layoutCard(p: Provider, body: ?u.Rect) f64 {
         }
         y += z(28);
     }
+    y = otherAccounts(p, body, x, y, w, pal);
+    // A hint that the card opens the Usage window.
+    y += z(8);
+    if (body != null) draw.textMid("Click for limits and breakdown", x, y + z(6), w, z(10), grey, .regular);
+    y += z(16);
     return y - y0 + 2 * pad;
+}
+
+const acct_row_h: f64 = 34;
+
+/// The other Claude logins under your own Claude's blocks (only while the notch is compact): name, the most used window's
+/// percent and a thin bar. Nothing is drawn when there are none.
+fn otherAccounts(p: Slot, body: ?u.Rect, x: f64, y_in: f64, w: f64, pal: theme.Palette) f64 {
+    if (p.p != .claude or p.a != 0 or !compact()) return y_in;
+    var y = y_in;
+    var a: u8 = 1;
+    var any = false;
+    while (a <= manager.loginCount()) : (a += 1) {
+        const s = Slot{ .p = .claude, .a = a };
+        if (!manager.slotShown(s)) continue;
+        if (!any) {
+            y += z(10);
+            if (body != null) draw.fillRect(.{ .x = x, .y = y, .w = w, .h = look.stroke.hairline }, theme.Color.rgb(0xff, 0xff, 0xff), 0.12);
+            y += z(8);
+            any = true;
+        }
+        if (body != null) {
+            const info = manager.loginInfo(a);
+            const nm = if (info) |l| l.nameText() else "login";
+            const ms = manager.meterOfSlot(s);
+            var tb: [48]u8 = undefined;
+            const right: []const u8 = if (ms.reading) |rd| (if (rd.signed_out) "signed out" else if (rd.main()) |f| (std.fmt.bufPrint(&tb, "{d:.0}% used", .{f * 100}) catch "") else "no limits") else if (manager.authOfSlot(s).status == .signed_out) "signed out" else "reading\u{2026}";
+            const rw = draw.textWidth(right, z(11), .regular);
+            draw.textMid(nm, x, y + z(8), w - rw - z(8), z(12), white, .semibold);
+            draw.textMid(right, x + w - rw, y + z(8), rw + 2, z(11), grey, .regular);
+            if (ms.reading) |rd| if (rd.main()) |f| bar(.{ .x = x, .y = y + z(20), .w = w, .h = z(4) }, f * 100, pal);
+        }
+        y += z(acct_row_h);
+    }
+    return y;
 }
 
 fn message(body: ?u.Rect, x: f64, y: f64, w: f64, text: []const u8) f64 {
@@ -351,7 +475,7 @@ fn message(body: ?u.Rect, x: f64, y: f64, w: f64, text: []const u8) f64 {
     return y + z(msg_h);
 }
 
-fn bar(r: u.Rect, used: f64, pal: theme.Palette) void {
+pub fn bar(r: u.Rect, used: f64, pal: theme.Palette) void {
     draw.fillCapsule(r, theme.Color.rgb(0xff, 0xff, 0xff), 0.14);
     const f = std.math.clamp(used / 100.0, 0.0, 1.0);
     if (f <= 0.0) return;
@@ -360,19 +484,31 @@ fn bar(r: u.Rect, used: f64, pal: theme.Palette) void {
 }
 
 /// The account line under the title: the signed-in account when the CLI printed one.
-fn subtitle(p: Provider) []const u8 {
-    const a = manager.authOf(p);
-    const acct = if (a.status == .signed_in) a.accountText() else "";
-    const plan = manager.planOf(p);
+fn subtitle(p: Slot) []const u8 {
+    const a = manager.authOfSlot(p);
+    // An extra login's address is masked as in Settings ("ro***@gmail.com").
+    const acct = if (a.status != .signed_in) "" else if (p.a > 0) @import("../agent/multi.zig").maskEmail(&mask_buf, a.accountText()) else a.accountText();
+    const plan = manager.planOfSlot(p);
     if (plan.len == 0) return acct;
     if (acct.len == 0) return plan;
     return std.fmt.bufPrint(&sub_buf, "{s} \u{b7} {s}", .{ plan, acct }) catch plan;
 }
 
 var sub_buf: [140]u8 = undefined;
+var mask_buf: [96]u8 = undefined;
 
-fn signedOutText(p: Provider) []const u8 {
-    return switch (p) {
+/// What a login of another Claude account says when it is signed out. It names the command Rohit runs, never runs it.
+pub fn signInText(p: Slot) []const u8 {
+    const cmd = manager.loginCmd(p.a);
+    if (cmd.len == 0) return "Signed out. Sign in with claude on that login's folder.";
+    return std.fmt.bufPrint(&sign_buf, "Sign in with {s}", .{cmd}) catch "Signed out";
+}
+
+var sign_buf: [80]u8 = undefined;
+
+fn signedOutText(p: Slot) []const u8 {
+    if (p.a > 0) return signInText(p);
+    return switch (p.p) {
         .claude => "Claude is signed out. Use /login in the CLI.",
         .codex => "Codex is signed out. Run codex login in a terminal.",
         .kiro => "Kiro is signed out. Run kiro-cli login in a terminal.",

@@ -1,4 +1,5 @@
 test {
+    _ = @import("model/modegate.zig");
     _ = @import("model/semver.zig");
     _ = @import("model/tableintern.zig");
     _ = @import("app/perms.zig");
@@ -30,6 +31,16 @@ test {
     _ = @import("app/sysrate.zig");
     _ = @import("model/panecap.zig");
     _ = @import("model/palette.zig");
+    _ = @import("model/webhook.zig");
+    _ = @import("model/mute.zig");
+    _ = @import("model/toastq.zig");
+    _ = @import("model/ports.zig");
+    _ = @import("model/statusseg.zig");
+    _ = @import("model/cmdchip.zig");
+    _ = @import("model/titlefollow.zig");
+    _ = @import("model/checklist.zig");
+    _ = @import("model/health.zig");
+    _ = @import("model/skillinstall.zig");
     _ = @import("model/inbox.zig");
     _ = @import("model/historychips.zig");
     _ = @import("model/agentgroups.zig");
@@ -50,6 +61,11 @@ test {
     _ = @import("model/settings.zig");
     _ = @import("model/history.zig");
     _ = @import("agent/session_files.zig");
+    _ = @import("agent/accounts.zig");
+    _ = @import("agent/multi.zig");
+    _ = @import("agent/acctmap.zig");
+    _ = @import("agent/onboard.zig");
+    _ = @import("agent/tally.zig");
     _ = @import("agent/control.zig");
     _ = @import("agent/state.zig");
     _ = @import("agent/listing.zig");

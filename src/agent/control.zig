@@ -130,6 +130,9 @@ pub const Launch = struct {
     no_alt_screen: bool = false,
     /// The user's own extra flags from Settings, typed after the others (see `safeExtra`).
     extra: ?[]const u8 = null,
+    /// Claude: the config folder of a login other than the main one; the command starts with `CLAUDE_CONFIG_DIR='<it>' `
+    /// so the session is resumed under the login that owns it.
+    config_dir: ?[]const u8 = null,
 };
 
 /// Extra flags typed into the user's own shell line. Refused: control characters and the shell
@@ -172,6 +175,11 @@ pub fn command(gpa: std.mem.Allocator, l: Launch) ![]u8 {
     errdefer out.deinit(gpa);
     switch (l.provider) {
         .claude => {
+            if (l.config_dir) |d| if (d.len > 0 and d[0] == '/') {
+                try out.appendSlice(gpa, "CLAUDE_CONFIG_DIR=");
+                try quote(&out, gpa, d);
+                try out.append(gpa, ' ');
+            };
             try out.appendSlice(gpa, "claude");
             if (l.session_id) |id| if (safeWord(id)) try appendFlag(&out, gpa, if (l.resume_existing) "--resume" else "--session-id", id);
             try appendFlag(&out, gpa, "--permission-mode", if (l.mode) |m| (if (safeWord(m)) claudeModeFlag(m) else null) else null);
@@ -212,14 +220,21 @@ pub fn command(gpa: std.mem.Allocator, l: Launch) ![]u8 {
 }
 
 /// What the Copy button puts on the pasteboard: `cd '<folder>' && <resume>`.
-pub fn copyResume(gpa: std.mem.Allocator, p: Provider, folder: []const u8, id: []const u8) ![]u8 {
+pub fn copyResume(gpa: std.mem.Allocator, p: Provider, folder: []const u8, id: []const u8, config_dir: ?[]const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     try out.appendSlice(gpa, "cd ");
     try quote(&out, gpa, folder);
     try out.appendSlice(gpa, " && ");
     switch (p) {
-        .claude => try out.appendSlice(gpa, "claude --resume "),
+        .claude => {
+            if (config_dir) |d| if (d.len > 0 and d[0] == '/') {
+                try out.appendSlice(gpa, "CLAUDE_CONFIG_DIR=");
+                try quote(&out, gpa, d);
+                try out.append(gpa, ' ');
+            };
+            try out.appendSlice(gpa, "claude --resume ");
+        },
         .kiro => try out.appendSlice(gpa, "kiro-cli chat --resume-id "),
         .codex => try out.appendSlice(gpa, "codex resume "),
     }
@@ -619,10 +634,17 @@ test "launch command carries the per-agent defaults and the extra flags" {
 
 test "copy command quotes the folder" {
     const gpa = std.testing.allocator;
-    const s = try copyResume(gpa, .claude, "/a b/it's", "id1");
+    const s = try copyResume(gpa, .claude, "/a b/it's", "id1", null);
     defer gpa.free(s);
     try std.testing.expectEqualStrings("cd '/a b/it'\\''s' && claude --resume 'id1'", s);
-    const k = try copyResume(gpa, .kiro, "/w", "s_2");
+    // A resumed session of another login is started on that login's folder.
+    const f = try copyResume(gpa, .claude, "/w", "id1", "/h/.claude-friend");
+    defer gpa.free(f);
+    try std.testing.expectEqualStrings("cd '/w' && CLAUDE_CONFIG_DIR='/h/.claude-friend' claude --resume 'id1'", f);
+    const fc = try command(gpa, .{ .provider = .claude, .session_id = "abc", .resume_existing = true, .config_dir = "/h/.claude-friend" });
+    defer gpa.free(fc);
+    try std.testing.expectEqualStrings("CLAUDE_CONFIG_DIR='/h/.claude-friend' claude --resume 'abc'", fc);
+    const k = try copyResume(gpa, .kiro, "/w", "s_2", null);
     defer gpa.free(k);
     try std.testing.expectEqualStrings("cd '/w' && kiro-cli chat --resume-id 's_2'", k);
 }

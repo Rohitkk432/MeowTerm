@@ -2,6 +2,38 @@
 
 All notable changes to MeowTerm are recorded here. The version is set in `build.zig.zon`.
 
+## 0.6.0
+
+Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install this update from Settings > Updates.
+
+### Added
+
+- Compact sidebar rows grouped by project and host, a fixed status order, a stronger status dot with a left bar, and a single selection pill.
+- Bottom status bar with built-in segments that can be switched on individually, a status dot in the pane header, a merged agent bar with inline usage, and state shown on command palette rows.
+- Usage window and per-account usage, with a health table per agent.
+- Multiple Claude logins through `claude-multi`: an accounts manager in Settings > Agents > Claude (masked email, sign-in state, last use), a name chip on the sidebar, agent bar and History, a "New Claude tab as..." submenu, tabs that run `claude-multi <name>`, and a "borrowed" badge with a tooltip that states the rules. The notch stays compact and shows your own Claude; other accounts show on hover.
+- Listening ports in the status bar and in a tooltip, and sub-agent dots after the tab name.
+- Dim unfocused panes, a fading focus outline, and a resize mode with a status bar hint.
+- Drop-down terminal with a global hotkey (off by default).
+- Checklist card in the Welcome window, scoped palette with chips and prefixes, a toast stack with Jump, and muting a single tab.
+- Settings search field, one theme for light and one for dark, and tabs that follow the agent task title unless renamed.
+- Jump to previous and next prompt (off by default), one button that installs the skill and the start hook (off by default), and a webhook on needs-you and done events (off by default; you enter an https URL; the payload holds the state and the tab title only).
+- Exit chip on a row and a banner for long runs.
+- Welcome rework: one card, a permissions checklist with Grant all, a side panel beside the Welcome window, the Midnight ink palette, a staggered card entrance, an agent list with toggles, a Permissions health row in Settings, and a finish card with three things to try.
+
+### Changed
+
+- The notification permission is no longer requested at launch. It is requested once from the Welcome permissions step.
+- Each new surface has its own setting.
+
+### Fixed
+
+- Review fixes from the code review rounds r3-1 to r3-3.
+
+### Notes
+
+- `claude-multi` integration: the app can bundle a `claude-multi` binary and offer to copy it to `~/.local/bin` after confirmation. Redistribution of that binary is not yet cleared with its owner, so the 0.6.0 DMG does not include it. Without it the Settings card offers no Install button, and accounts are found when `claude-multi` is already installed.
+
 ## 0.5.2
 
 Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install updates from Settings > Updates.

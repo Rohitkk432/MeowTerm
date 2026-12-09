@@ -13,6 +13,7 @@ const fsutil = @import("../agent/fsutil.zig");
 const manager = @import("../agent/manager.zig");
 const fr = @import("../agent/firstrun.zig");
 
+const runtime = @import("../ghostty/runtime.zig");
 const gpa = std.heap.c_allocator;
 
 /// What the worker hands to the main thread.
@@ -21,14 +22,30 @@ const Ask = struct { found: fr.Found };
 
 var running = std.atomic.Value(bool).init(false);
 
-/// At launch: shows the sheet when it was never dismissed and an agent is found. Never in test mode.
+/// At launch: shows the sheet when it was never dismissed and an agent is found. Never in test mode. With the setting
+/// `welcome-card` on (the default) the one-card Welcome (ui/onboarding.zig) is shown instead, once, until its flag file exists.
 pub fn start() void {
+    if (runtime.settings.welcome_card) return @import("onboarding.zig").startAtLaunch();
     look(false);
 }
 
 /// "Welcome to Agents...": always shows, even after a dismiss.
 pub fn reopen() void {
+    if (runtime.settings.welcome_card) return @import("onboarding.zig").show();
     look(true);
+}
+
+/// The agents found on this Mac (a CLI on PATH or a session folder). Reads only; call it from a worker thread.
+pub fn scan() fr.Found {
+    var cb: [700]u8 = undefined;
+    var xb: [700]u8 = undefined;
+    const cdir = fsutil.claudeDir(&cb);
+    const xdir = fsutil.codexDir(&xb);
+    return .{
+        .claude = fr.present(manager.cliExists("claude"), if (cdir) |d| dirThere("{s}/projects", .{d}) else false),
+        .kiro = fr.present(manager.cliExists("kiro-cli"), dirThere("{s}/.kiro/sessions", .{fsutil.home()})),
+        .codex = fr.present(manager.cliExists("codex"), if (xdir) |d| dirThere("{s}/sessions", .{d}) else false),
+    };
 }
 
 fn look(force: bool) void {
@@ -57,15 +74,7 @@ fn worker(job: *Job) void {
     var fb: [700]u8 = undefined;
     job.dismissed = if (paths.firstRunFile(&fb)) |p| fsutil.exists(p) else false;
     if (job.force or !job.dismissed) {
-        var cb: [700]u8 = undefined;
-        var xb: [700]u8 = undefined;
-        const cdir = fsutil.claudeDir(&cb);
-        const xdir = fsutil.codexDir(&xb);
-        job.found = .{
-            .claude = fr.present(manager.cliExists("claude"), if (cdir) |d| dirThere("{s}/projects", .{d}) else false),
-            .kiro = fr.present(manager.cliExists("kiro-cli"), dirThere("{s}/.kiro/sessions", .{fsutil.home()})),
-            .codex = fr.present(manager.cliExists("codex"), if (xdir) |d| dirThere("{s}/sessions", .{d}) else false),
-        };
+        job.found = scan();
     }
     u.onMain(job, shown);
 }
@@ -106,7 +115,8 @@ fn answered(ctx: ?*anyopaque, button: usize, _: []const u8) void {
     markDone();
 }
 
-fn enable(found: fr.Found) void {
+/// Writes the enabled agents (and the agent bar) into the MeowTerm config. Also used by the one-card Welcome.
+pub fn enable(found: fr.Found) void {
     var pb: [700]u8 = undefined;
     const p = paths.meowtermConfig(&pb) orelse return;
     const old: []u8 = paths.readAll(gpa, p) orelse gpa.alloc(u8, 0) catch return;

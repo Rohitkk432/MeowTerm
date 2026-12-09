@@ -8,7 +8,19 @@ pub const Status = struct {
     branch: []const u8,
     /// Any tracked file with a change (untracked files are not asked for: `-uno` keeps a big repository quick).
     dirty: bool,
+    /// Commits ahead of and behind the upstream, from `[ahead 2, behind 1]` (0 without an upstream).
+    ahead: u32 = 0,
+    behind: u32 = 0,
 };
+
+/// The number after `word ` in a status header such as `[ahead 2, behind 1]`; 0 when it is missing.
+fn countAfter(head: []const u8, word: []const u8) u32 {
+    const at = std.mem.indexOf(u8, head, word) orelse return 0;
+    var i = at + word.len;
+    var n: u32 = 0;
+    while (i < head.len and head[i] >= '0' and head[i] <= '9') : (i += 1) n = n *| 10 +| (head[i] - '0');
+    return n;
+}
 
 /// The first line is `## main...origin/main [ahead 1]`, `## No commits yet on main` or `## HEAD (no branch)`;
 /// each line after it is a changed file. Null when the text is not a status (not a repository, or git failed).
@@ -24,7 +36,7 @@ pub fn parseStatus(text: []const u8) ?Status {
     if (std.mem.startsWith(u8, head, "HEAD (no branch)")) branch = "HEAD";
     if (branch.len == 0) return null;
     const rest = if (nl < text.len) std.mem.trim(u8, text[nl + 1 ..], " \r\n") else "";
-    return .{ .branch = branch, .dirty = rest.len > 0 };
+    return .{ .branch = branch, .dirty = rest.len > 0, .ahead = countAfter(head, "ahead "), .behind = countAfter(head, "behind ") };
 }
 
 pub const Ci = enum { none, passing, failing, running };
@@ -83,6 +95,16 @@ pub fn ciText(c: Ci) []const u8 {
 /// A branch with no pull request of its own to look for.
 pub fn isDefaultBranch(b: []const u8) bool {
     return std.mem.eql(u8, b, "main") or std.mem.eql(u8, b, "master") or std.mem.eql(u8, b, "HEAD");
+}
+
+test "ahead and behind come from the header" {
+    const a = parseStatus("## main...origin/main [ahead 2, behind 13]\n").?;
+    try std.testing.expectEqual(@as(u32, 2), a.ahead);
+    try std.testing.expectEqual(@as(u32, 13), a.behind);
+    const b = parseStatus("## main...origin/main [behind 1]\n").?;
+    try std.testing.expectEqual(@as(u32, 0), b.ahead);
+    try std.testing.expectEqual(@as(u32, 1), b.behind);
+    try std.testing.expectEqual(@as(u32, 0), parseStatus("## main\n").?.ahead);
 }
 
 test "status: branch and dirty from the first line and the rest" {

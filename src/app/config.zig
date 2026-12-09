@@ -5,6 +5,7 @@
 const std = @import("std");
 const keys = @import("../ui/keys.zig");
 const control = @import("../agent/control.zig");
+const webhook = @import("../model/webhook.zig");
 
 pub const TabTitle = enum { terminal, cwd, command };
 pub const NewTabPosition = enum { end, after_current };
@@ -70,7 +71,68 @@ pub const Config = struct {
     /// Automatic project headings in the sidebar, from each folder's git repository (default off).
     sidebar_projects: bool = false,
     /// Light themes: a pale sidebar and one white pill for the selected row (default off).
-    sidebar_light_pill: bool = false,
+    sidebar_light_pill: bool = true,
+    /// One line per tab with the folder in grey, and project headings from each folder's git repository (UI build 2a-B).
+    sidebar_compact: bool = true,
+    /// A state dot and, while an agent waits for you, a left bar; no pill and no outline (2b-B).
+    sidebar_state_bar: bool = true,
+    /// A thin bar across the bottom of the window with the working and needs-you counts (2c-B; off: the chip in the title row).
+    status_bar: bool = true,
+    /// A state dot in the caption of a split pane (2d-A).
+    pane_caption_state: bool = true,
+    /// The agent's usage ring, plan and percent inside its agent bar, next to the model chip (2f-B).
+    agent_bar_merged: bool = true,
+    /// Tabs in the command palette carry the agent's logo and live state (2g-A).
+    palette_state: bool = true,
+    /// The listening ports of the active tab in the status bar and the tab tooltip (round 2, 3a-B).
+    status_ports: bool = true,
+    /// One small dot per sub-agent after an agent's name (3b-B).
+    subagent_dots: bool = true,
+    /// A global hotkey drops a terminal from the top of the screen (3d-B). Off: nothing is registered.
+    quick_terminal: bool = false,
+    /// The get-started checklist in the Welcome window (3e-A).
+    welcome_checklist: bool = true,
+    /// Scope chips and the @ > / prefixes in the command palette (3f-A).
+    palette_scopes: bool = true,
+    /// An in-app card with Jump for an agent that needs you or finished, in another tab (3g-A).
+    toasts: bool = true,
+    /// A tab's row menu offers Mute notifications (3h-A).
+    tab_mute: bool = true,
+    /// Use theme-light and theme-dark by the macOS appearance (3j-C).
+    theme_follow: bool = false,
+    /// The focus outline fades to the pane you move to (3k-A). Off under Reduce Motion.
+    focus_fade: bool = true,
+    /// Cmd+Shift+R resizes the focused split pane with the arrow keys (3l-A).
+    resize_mode: bool = true,
+    /// Opt+Cmd+Up and Down jump between shell prompts (3m-A). Needs shell integration.
+    prompt_jump: bool = false,
+    /// Post to webhook-url when an agent needs you or finishes (3o-A). Off by default.
+    webhook_enabled: bool = false,
+    /// The webhook fires for needs-you.
+    webhook_needs: bool = true,
+    /// The webhook fires for done.
+    webhook_done: bool = true,
+    /// A tab takes the agent's task title unless you renamed it (3p-A).
+    tab_follow_title: bool = true,
+    /// The git branch with ahead and behind in the status bar (3q-B).
+    status_branch: bool = false,
+    /// The active agent's usage percent in the status bar (3q-B).
+    status_usage: bool = false,
+    /// The battery level in the status bar (3q-B).
+    status_battery: bool = false,
+    /// The clock in the status bar (3q-B).
+    status_time: bool = false,
+    /// An exit chip on a row when a command ends in a tab you are not looking at (3s-A).
+    command_chip: bool = true,
+    /// How strongly an unfocused split pane is dimmed: the percent of content strength kept; 100 is off (3c-A).
+    pane_dim: u32 = 70,
+    /// Seconds a command must run before it also posts a banner; 0 is never (3s-A).
+    command_banner_secs: u32 = 30,
+    /// The theme names used by `theme-follow-system` (3j-C). Empty: the single `theme`.
+    theme_light: []const u8 = "",
+    theme_dark: []const u8 = "",
+    /// The https URL the webhook posts to. Empty: none.
+    webhook_url: []const u8 = "",
     tab_title: TabTitle = .terminal,
     /// the reference design marks a tab with the `terminal` symbol; numbers are an option.
     tab_numbering: bool = false,
@@ -170,6 +232,23 @@ pub const Config = struct {
     agent_icon_claude: []const u8 = "",
     agent_icon_kiro: []const u8 = "",
     agent_path: []const u8 = "",
+    /// Extra Claude logins: config folders separated by `:` (agent/accounts.zig). The shell startup file is read too when `claude_logins_shell`.
+    claude_logins: []const u8 = "",
+    claude_logins_shell: bool = true,
+    /// claude-multi (agent/multi.zig): find borrowed logins with `claude-multi list --json`, show its card, offer "New Claude tab as...",
+    /// name chips, the borrowed badge, and one ring per account instead of the hover card.
+    claude_multi: bool = true,
+    claude_multi_card: bool = true,
+    new_claude_as: bool = true,
+    account_chip: bool = true,
+    borrowed_badge: bool = true,
+    account_rings_all: bool = false,
+    /// The one-card Welcome (ui/onboarding.zig) and its parts. Off: the older first-run dialog.
+    welcome_card: bool = true,
+    welcome_animation: bool = true,
+    permissions_health: bool = true,
+    /// The Full Disk Access guide panel (ui/grantpanel.zig). Off: the button only opens the Settings pane.
+    permissions_guide: bool = true,
     agent_restore: AgentRestore = .resume_,
     agent_bar: bool = true,
     agent_bar_meters: bool = true,
@@ -252,6 +331,73 @@ fn applyKey(cfg: *Config, a: std.mem.Allocator, binds: *std.ArrayList(keys.Bind)
         cfg.sidebar_projects = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "sidebar-light-pill")) {
         cfg.sidebar_light_pill = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "sidebar-compact")) {
+        cfg.sidebar_compact = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "sidebar-state-bar")) {
+        cfg.sidebar_state_bar = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "status-bar")) {
+        cfg.status_bar = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "pane-caption-state")) {
+        cfg.pane_caption_state = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "agent-bar-merged")) {
+        cfg.agent_bar_merged = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "palette-state")) {
+        cfg.palette_state = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "status-ports")) {
+        cfg.status_ports = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "sidebar-subagent-dots")) {
+        cfg.subagent_dots = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "quick-terminal")) {
+        cfg.quick_terminal = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "welcome-checklist")) {
+        cfg.welcome_checklist = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "palette-scopes")) {
+        cfg.palette_scopes = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "toasts")) {
+        cfg.toasts = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "tab-mute")) {
+        cfg.tab_mute = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "theme-follow-system")) {
+        cfg.theme_follow = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "focus-fade")) {
+        cfg.focus_fade = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "resize-mode")) {
+        cfg.resize_mode = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "prompt-jump")) {
+        cfg.prompt_jump = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "webhook-enabled")) {
+        cfg.webhook_enabled = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "webhook-needs")) {
+        cfg.webhook_needs = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "webhook-done")) {
+        cfg.webhook_done = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "tab-follow-title")) {
+        cfg.tab_follow_title = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "status-branch")) {
+        cfg.status_branch = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "status-usage")) {
+        cfg.status_usage = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "status-battery")) {
+        cfg.status_battery = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "status-time")) {
+        cfg.status_time = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "command-chip")) {
+        cfg.command_chip = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "pane-dim")) {
+        const n = std.fmt.parseInt(u32, value, 10) catch return "expected a percent from 30 to 100";
+        if (n < 30 or n > 100) return "must be between 30 and 100";
+        cfg.pane_dim = n;
+    } else if (eql(u8, key, "command-banner-secs")) {
+        const n = std.fmt.parseInt(u32, value, 10) catch return "expected a number of seconds, 0 for never";
+        if (n > 3600) return "must be at most 3600";
+        cfg.command_banner_secs = n;
+    } else if (eql(u8, key, "theme-light") or eql(u8, key, "theme-dark")) {
+        if (value.len > 64 or std.mem.indexOfAny(u8, value, "\n\r\x00") != null) return "expected a theme name";
+        const v = a.dupe(u8, value) catch return "out of memory";
+        if (eql(u8, key, "theme-light")) cfg.theme_light = v else cfg.theme_dark = v;
+    } else if (eql(u8, key, "webhook-url")) {
+        if (value.len > 0 and !webhook.validUrl(value)) return "expected an https URL with a host and no user info";
+        cfg.webhook_url = a.dupe(u8, value) catch return "out of memory";
     } else if (eql(u8, key, "sidebar-theme")) {
         cfg.sidebar_theme = std.meta.stringToEnum(SidebarTheme, value) orelse return "expected terminal or system";
     } else if (eql(u8, key, "tab-title")) {
@@ -389,6 +535,31 @@ fn applyAgentKey(cfg: *Config, a: std.mem.Allocator, key: []const u8, value: []c
         if (value.len > 16) return "expected one emoji";
         const v = a.dupe(u8, value) catch return "out of memory";
         if (eql(u8, key, "agent-icon-claude")) cfg.agent_icon_claude = v else cfg.agent_icon_kiro = v;
+    } else if (eql(u8, key, "claude-logins")) {
+        if (value.len > 700) return "too long";
+        cfg.claude_logins = a.dupe(u8, value) catch return "out of memory";
+    } else if (eql(u8, key, "claude-logins-shell")) {
+        cfg.claude_logins_shell = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "claude-multi")) {
+        cfg.claude_multi = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "claude-multi-card")) {
+        cfg.claude_multi_card = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "new-claude-as")) {
+        cfg.new_claude_as = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "account-chip")) {
+        cfg.account_chip = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "borrowed-badge")) {
+        cfg.borrowed_badge = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "account-rings-all")) {
+        cfg.account_rings_all = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "welcome-card")) {
+        cfg.welcome_card = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "welcome-animation")) {
+        cfg.welcome_animation = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "permissions-guide")) {
+        cfg.permissions_guide = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "permissions-health")) {
+        cfg.permissions_health = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "agent-path")) {
         cfg.agent_path = a.dupe(u8, value) catch return "out of memory";
     } else if (eql(u8, key, "agent-restore")) {
@@ -631,6 +802,17 @@ test "removed artifact keys are accepted and ignored" {
     try std.testing.expectEqual(@as(usize, 0), c.diags.len);
 }
 
+test "UI build keys: defaults and values" {
+    const gpa = std.testing.allocator;
+    var d = try parse(gpa, "");
+    defer d.deinit();
+    try std.testing.expect(d.sidebar_compact and d.sidebar_state_bar and d.sidebar_light_pill and d.pane_caption_state and d.agent_bar_merged and d.palette_state and d.status_bar);
+    var c = try parse(gpa, "status-bar = false\nsidebar-compact = false\n");
+    defer c.deinit();
+    try std.testing.expect(!c.status_bar and !c.sidebar_compact);
+    try std.testing.expectEqual(@as(usize, 0), c.diags.len);
+}
+
 test "agent and history keys: defaults, values, and refusal of words that would break a shell line" {
     const gpa = std.testing.allocator;
     var d = try parse(gpa, "");
@@ -759,4 +941,22 @@ test "verbose-logging key: off by default, parses a boolean" {
     var c = try parse(gpa, "verbose-logging = true\n");
     defer c.deinit();
     try std.testing.expect(c.verbose_logging);
+}
+
+test "round 2 settings: anything that sends data or opens something is off by default, and the webhook takes https only" {
+    var d = try parse(std.testing.allocator, "");
+    defer d.deinit();
+    try std.testing.expect(!d.webhook_enabled and !d.quick_terminal and !d.theme_follow);
+    try std.testing.expect(!d.status_branch and !d.status_usage and !d.status_battery and !d.status_time);
+    try std.testing.expectEqualStrings("", d.webhook_url);
+    var ok = try parse(std.testing.allocator, "webhook-url = https://ntfy.sh/topic\npane-dim = 55\ncommand-banner-secs = 0\n");
+    defer ok.deinit();
+    try std.testing.expectEqual(@as(usize, 0), ok.diags.len);
+    try std.testing.expectEqualStrings("https://ntfy.sh/topic", ok.webhook_url);
+    try std.testing.expectEqual(@as(u32, 55), ok.pane_dim);
+    var bad = try parse(std.testing.allocator, "webhook-url = http://ntfy.sh/topic\npane-dim = 10\n");
+    defer bad.deinit();
+    try std.testing.expectEqual(@as(usize, 2), bad.diags.len);
+    try std.testing.expectEqualStrings("", bad.webhook_url);
+    try std.testing.expectEqual(@as(u32, 70), bad.pane_dim);
 }

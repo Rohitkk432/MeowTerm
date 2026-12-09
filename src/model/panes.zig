@@ -765,6 +765,34 @@ pub const Tree = struct {
         };
     }
 
+    /// Resize mode (round 2, 3l-A): moves the divider of the nearest split of direction `dir` that holds `target` by
+    /// `delta` of its length (positive: right or down). False when no split of that direction holds the pane.
+    pub fn resizeBy(self: *Tree, target: Id, dir: Dir, delta: f32) bool {
+        return resizeNode(self.root, target, dir, delta);
+    }
+
+    fn holds(n: *const Node, id: Id) bool {
+        return switch (n.*) {
+            .leaf => |p| p.id == id,
+            .split => |s| holds(s.a, id) or holds(s.b, id),
+            .section => |sec| holds(sec.child, id),
+        };
+    }
+
+    fn resizeNode(n: *Node, target: Id, dir: Dir, delta: f32) bool {
+        switch (n.*) {
+            .split => |*s| {
+                const in_a = holds(s.a, target);
+                if (!in_a and !holds(s.b, target)) return false;
+                if (resizeNode(if (in_a) s.a else s.b, target, dir, delta)) return true;
+                if (s.dir != dir) return false;
+                setRatio(n, s.ratio + delta);
+                return true;
+            },
+            else => return false,
+        }
+    }
+
     /// Sets a ratio without the 10 percent floor of `setRatio`, so a tile can shrink to a chip.
     pub fn setRatioFree(node: *Node, ratio: f64) void {
         switch (node.*) {
@@ -1036,4 +1064,22 @@ test "a slot opened in a pulled room sits between the old sides" {
     defer ids.deinit(gpa);
     try t.leaves(&ids);
     try std.testing.expectEqualSlices(Id, &.{ 1, 3, 2 }, ids.items);
+}
+
+test "resize mode moves the nearest divider of the arrow's direction" {
+    const gpa = std.testing.allocator;
+    var t = try Tree.init(gpa, .{ .id = 1 });
+    defer t.deinit();
+    try t.split(1, .horizontal, .{ .id = 2 });
+    try t.split(2, .vertical, .{ .id = 3 });
+    // Pane 2 sits in the right half, above pane 3: left and right move the outer divider, up and down the inner one.
+    try std.testing.expect(t.resizeBy(2, .horizontal, 0.1));
+    try std.testing.expectApproxEqAbs(@as(f32, 0.6), t.root.split.ratio, 0.001);
+    try std.testing.expect(t.resizeBy(2, .vertical, -0.1));
+    try std.testing.expectApproxEqAbs(@as(f32, 0.4), t.root.split.b.split.ratio, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.6), t.root.split.ratio, 0.001);
+    // Pane 1 has no vertical split around it, and the ratio never passes the floor.
+    try std.testing.expect(!t.resizeBy(1, .vertical, 0.1));
+    for (0..20) |_| _ = t.resizeBy(1, .horizontal, 0.1);
+    try std.testing.expect(t.root.split.ratio <= 1 - min_ratio + 0.001);
 }

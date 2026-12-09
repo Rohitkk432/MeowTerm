@@ -26,6 +26,8 @@ pub var on_change: ?*const fn () void = null;
 pub const Info = struct {
     branch: []const u8,
     dirty: bool,
+    ahead: u32 = 0,
+    behind: u32 = 0,
     pr: u32 = 0,
     pr_title: []const u8 = "",
     ci: gs.Ci = .none,
@@ -37,6 +39,8 @@ const Entry = struct {
     branch: [96]u8 = undefined,
     blen: u8 = 0,
     dirty: bool = false,
+    ahead: u32 = 0,
+    behind: u32 = 0,
     pr: u32 = 0,
     ptitle: [100]u8 = undefined,
     tlen: u8 = 0,
@@ -57,7 +61,7 @@ fn find(folder: []const u8) ?*Entry {
 pub fn lookup(folder: []const u8) ?Info {
     const e = find(folder) orelse return null;
     if (e.repo != true) return null;
-    return .{ .branch = e.branch[0..e.blen], .dirty = e.dirty, .pr = e.pr, .pr_title = e.ptitle[0..e.tlen], .ci = e.ci };
+    return .{ .branch = e.branch[0..e.blen], .dirty = e.dirty, .ahead = e.ahead, .behind = e.behind, .pr = e.pr, .pr_title = e.ptitle[0..e.tlen], .ci = e.ci };
 }
 
 // Jobs
@@ -147,6 +151,8 @@ const Result = struct {
     branch: [96]u8 = undefined,
     blen: u8 = 0,
     dirty: bool = false,
+    ahead: u32 = 0,
+    behind: u32 = 0,
     with_pr: bool = false,
     pr: u32 = 0,
     ptitle: [100]u8 = undefined,
@@ -178,6 +184,8 @@ fn run(j: *Job) void {
         if (fsutil.runShell(a, cmd, 256 * 1024)) |out| if (gs.parseStatus(out)) |st| {
             r.repo = true;
             r.dirty = st.dirty;
+            r.ahead = st.ahead;
+            r.behind = st.behind;
             r.blen = @intCast(@min(st.branch.len, r.branch.len));
             @memcpy(r.branch[0..r.blen], st.branch[0..r.blen]);
         };
@@ -211,6 +219,8 @@ fn delivered(ctx: ?*anyopaque) callconv(.c) void {
         e.blen = r.blen;
         @memcpy(e.branch[0..r.blen], r.branch[0..r.blen]);
         e.dirty = r.dirty;
+        e.ahead = r.ahead;
+        e.behind = r.behind;
         if (r.with_pr) {
             e.pr = r.pr;
             e.ci = r.ci;
@@ -223,7 +233,7 @@ fn delivered(ctx: ?*anyopaque) callconv(.c) void {
         e.pr = 0;
     }
     const now_info = lookup(r.folder);
-    const same = if (was) |w| (if (now_info) |n| std.mem.eql(u8, w.branch, n.branch) and w.dirty == n.dirty and w.pr == n.pr and w.ci == n.ci else false) else now_info == null;
+    const same = if (was) |w| (if (now_info) |n| std.mem.eql(u8, w.branch, n.branch) and w.dirty == n.dirty and w.ahead == n.ahead and w.behind == n.behind and w.pr == n.pr and w.ci == n.ci else false) else now_info == null;
     if (!same) if (on_change) |f| f();
 }
 

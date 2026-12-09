@@ -6,6 +6,7 @@ const c = @import("ghostty_c");
 const u = @import("../app/objc_util.zig");
 const runtime = @import("runtime.zig");
 const keys = @import("../ui/keys.zig");
+const keymode = @import("../ui/keymode.zig");
 const focus = @import("../ui/focus.zig");
 const window = @import("../ui/window.zig");
 const commands = @import("../ui/commands.zig");
@@ -447,10 +448,16 @@ fn sendKey(s: *Surface, action: c.ghostty_input_action_e, ev: objc.Object, trans
 
 /// Step 1 of key resolution: the MeowTerm table. True when it took the key.
 fn tableAction(self: u.Id, ev: objc.Object) bool {
+    // Resize mode takes the arrow keys, Esc and Return first.
+    if (keymode.active() and ev.getProperty(u64, "type") == 10) {
+        const kw: u64 = if (window.winOf(state(self))) |w| w.uid else 0;
+        if (keymode.key(ev.getProperty(u16, "keyCode"), kw)) return true;
+    }
     const ign = ev.msgSend(u.Id, "charactersIgnoringModifiers", .{});
     if (ign == null) return false;
     const action = keys.lookup(ev.getProperty(u64, "modifierFlags"), u.utf8(u.obj(ign))) orelse return false;
     if (keys.isEditorAction(action)) return false;
+    if ((action == .prompt_prev or action == .prompt_next) and !runtime.settings.prompt_jump) return false;
     u.log("keys: {s} from the MeowTerm table", .{@tagName(action)});
     switch (action) {
         .copy => binding(self, "copy_to_clipboard"),

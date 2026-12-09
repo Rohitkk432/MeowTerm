@@ -117,6 +117,14 @@ pub const Action = union(enum) {
     check_updates,
     // First-run welcome: appended so the older menu tag codes stay the same.
     open_agent_welcome,
+    // Usage window: appended so the older menu tag codes stay the same.
+    open_usage,
+    // Round 2 UI picks: appended so the older menu tag codes stay the same.
+    resize_mode,
+    prompt_prev,
+    prompt_next,
+    mute_tab,
+    install_agent_skill,
 };
 
 pub const MOD_SHIFT: u64 = 1 << 17;
@@ -191,6 +199,9 @@ const defaults = blk: {
         .{ .mods = MOD_CMD, .key = ".", .action = .stop_agent },
         .{ .mods = MOD_CMD, .key = "r", .action = .reload_agent },
         .{ .mods = MOD_CMD | MOD_ALT, .key = "a", .action = .stay_awake },
+        .{ .mods = MOD_CMD | MOD_ALT, .key = "r", .action = .resize_mode },
+        .{ .mods = MOD_CMD, .key = "\u{F700}", .action = .prompt_prev },
+        .{ .mods = MOD_CMD, .key = "\u{F701}", .action = .prompt_next },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = "u", .action = .jump_waiting },
         .{ .mods = MOD_CMD | MOD_ALT, .key = "u", .action = .open_agents_inbox },
         .{ .mods = MOD_CMD, .key = "k", .action = .command_palette },
@@ -412,6 +423,12 @@ pub fn actionTitle(a: Action, buf: []u8) []const u8 {
         .toggle_pin => "Pin or Unpin Tab",
         .open_notifications => "Notifications",
         .open_agents_inbox => "Agents Inbox",
+        .open_usage => "Usage\u{2026}",
+        .resize_mode => "Resize Panes",
+        .prompt_prev => "Jump to Previous Prompt",
+        .prompt_next => "Jump to Next Prompt",
+        .mute_tab => "Mute or Unmute Tab Notifications",
+        .install_agent_skill => "Install the MeowTerm Skill for Agents\u{2026}",
         .open_agent_welcome => "Welcome to Agents\u{2026}",
         .send_selection => "Send Selection to Agent",
         .save_preset => "Save Workspace as Preset",
@@ -575,6 +592,12 @@ pub fn parseAction(text: []const u8) ParseError!Action {
         .{ "toggle_pin", .toggle_pin },
         .{ "open_notifications", .open_notifications },
         .{ "open_agents_inbox", .open_agents_inbox },
+        .{ "open_usage", .open_usage },
+        .{ "resize_mode", .resize_mode },
+        .{ "prompt_prev", .prompt_prev },
+        .{ "prompt_next", .prompt_next },
+        .{ "mute_tab", .mute_tab },
+        .{ "install_agent_skill", .install_agent_skill },
         .{ "open_agent_welcome", .open_agent_welcome },
         .{ "send_selection", .send_selection },
         .{ "save_preset", .save_preset },

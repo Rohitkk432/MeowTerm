@@ -17,6 +17,10 @@ const keys = @import("keys.zig");
 const focus = @import("focus.zig");
 const overlay = @import("overlay.zig");
 const agents = @import("../agent/manager.zig");
+const notifications = @import("notifications.zig");
+const statusbar = @import("statusbar.zig");
+const cmdchip = @import("../model/cmdchip.zig");
+const ports_agent = @import("../agent/ports.zig");
 const program = @import("../agent/program.zig");
 const reporoot = @import("../agent/reporoot.zig");
 const gitwatch = @import("../agent/gitwatch.zig");
@@ -97,7 +101,6 @@ fn pulseTick(ctx: ?*anyopaque) callconv(.c) void {
     redraw(w);
 }
 
-
 extern fn CFAbsoluteTimeGetCurrent() f64;
 
 fn nowMs() i64 {
@@ -162,6 +165,7 @@ const T_FOLD = 9;
 const T_KEEP = 10;
 const T_EDIT_GROUP = 11;
 const T_PIN = 12;
+const T_MUTE = 13;
 const T_COLOR = 100; // +0..7, 99 default
 const T_ICON = 200; // +0..11, 199 none, 198 other
 const T_GCOLOR = 300;
@@ -199,7 +203,7 @@ fn projectOf(w: *Win, id: ws.Id) ?[]const u8 {
 /// The tabs that start a run of the same repository (automatic headings, a Settings option, off by default). A run never
 /// crosses a manual group, and a tab outside any repository has none.
 fn projectHeadings(w: *Win, out: []ws.Id) usize {
-    if (!runtime.settings.sidebar_projects or w.collapsed) return 0;
+    if (!(runtime.settings.sidebar_projects or runtime.settings.sidebar_compact) or w.collapsed) return 0;
     reporoot.on_change = onRepoChange;
     var n: usize = 0;
     var prev: ?[]const u8 = null;
@@ -540,7 +544,9 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     const st = &w.side_state;
     // Light themes with the Settings option: a pale sidebar, and the selected tab is one white pill with a hairline.
-    const light_pill = runtime.settings.sidebar_light_pill and pal.is_light;
+    const single_pill = runtime.settings.sidebar_light_pill;
+    const light_pill = single_pill and pal.is_light;
+    const state_bar = runtime.settings.sidebar_state_bar;
     fillRect(b, if (light_pill) pal.sidebar.mix(0.05, theme.Color.rgb(0, 0, 0)) else pal.sidebar, 1);
     defer {
         // 10 frames a second while an agent row works and the window can be seen (was 30: it cost a full redraw of the
@@ -620,14 +626,18 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 const needs = agent != null and agent.?.state == .needs_you;
                 // An agent idle past the Settings limit is faded; the selected tab never is.
                 if (agent) |ag| if (ag.dim and !active) draw.setAlpha(mo.alpha * look.alpha.dimmed);
-                if (light_pill) {
+                // 2e-B: no row background; the selected row is one pill (white on a light theme, a raised tint on a dark one).
+                if (single_pill) {
                     if (active) {
-                        fillRound(tab_rect, radius, theme.Color.rgb(0xff, 0xff, 0xff), 1);
+                        if (light_pill) fillRound(tab_rect, radius, theme.Color.rgb(0xff, 0xff, 0xff), 1) else fillRound(tab_rect, radius, pal.text, look.sidebar_pill.dark_fill);
                         draw.strokeRound(tab_rect, radius, pal.text, look.alpha.border, look.stroke.hairline);
-                    } else if (hovered) fillRound(tab_rect, radius, pal.text, 0.06 * dim);
+                    } else if (hovered) fillRound(tab_rect, radius, pal.text, look.sidebar_pill.hover * dim);
                 } else if (active) fillRound(tab_rect, radius, pal.accent, look.alpha.selected_focused) else if (hovered) fillRound(tab_rect, radius, pal.accent, look.alpha.tab_hover * dim);
                 // A detail row has a thin border, stronger on the selected tab. A row that waits for you has the amber ring and glow instead.
-                if (needs) draw.glowRing(tab_rect, radius, pal.warning, look.alpha.needs_glow, look.stroke.hairline, z(S.glow_blur)) else if (tall) draw.strokeRound(tab_rect, radius, pal.text, if (active) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
+                // 2b-B: with the state bar a row that waits has a 3 point bar at its left edge instead of the ring; the single pill has no outlines.
+                if (needs and state_bar) {
+                    fillRound(.{ .x = tab_rect.x + z(look.sidebar_pill.bar_inset_x), .y = tab_rect.y + z(look.sidebar_pill.bar_inset_y), .w = z(look.sidebar_pill.bar_w), .h = tab_rect.h - 2 * z(look.sidebar_pill.bar_inset_y) }, z(look.sidebar_pill.bar_w) / 2, pal.warning, 1);
+                } else if (needs) draw.glowRing(tab_rect, radius, pal.warning, look.alpha.needs_glow, look.stroke.hairline, z(S.glow_blur)) else if (tall and !single_pill) draw.strokeRound(tab_rect, radius, pal.text, if (active) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
                 // Text was just pasted into this agent's prompt: a teal ring for `flash_ms`; the manager asks for the redraw that removes it.
                 if (agents.flashing(w.uid, id, u.nowMs())) draw.strokeRound(tab_rect, radius, pal.accent, 1, look.stroke.outline);
                 // The keyboard has the sidebar (focus_sidebar): a ring on the row Up and Down move.
@@ -674,8 +684,24 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 const show_close = hovered or active or t.isDirty();
                 // The pinned block ends in a hairline.
                 if (t.pinned and !(i + 1 < rows.len and rows[i + 1] == .tab and (w.model.tab(rows[i + 1].tab) orelse t).pinned)) fillRect(.{ .x = rect.x + z(look.space.md), .y = ytop + h + geometry.rowGap() / 2, .w = rect.w - 2 * z(look.space.md), .h = look.stroke.hairline }, pal.text, look.alpha.border);
-                const name_right = close_cx - z(S.close_box) / 2 - z(look.space.xs);
-                const title = w.model.displayTitle(id);
+                var name_right = close_cx - z(S.close_box) / 2 - z(look.space.xs);
+                // Round 2: a muted tab shows a bell with a slash (3h-A), a finished command its exit chip (3s-A).
+                if (notifications.isMuted(w, id)) {
+                    draw.symbolAt("bell.slash", name_right - z(7), cy, z(11), look.weight.regular, pal.tertiary, 1);
+                    name_right -= z(20);
+                }
+                if (active) notifications.chips.clear(w.uid, id) else if (runtime.settings.command_chip) if (notifications.chips.get(w.uid, id)) |res| {
+                    var cb: [48]u8 = undefined;
+                    const ct = cmdchip.text(&cb, res.exit, res.secs);
+                    const cw = @min(draw.textWidth(ct, z(look.font.caption), .regular) + 2, (name_right - tab_rect.x) * 0.5);
+                    draw.textMid(ct, name_right - cw, cy, cw, z(look.font.caption), if (res.exit == 0) pal.tertiary else pal.danger, .regular);
+                    name_right -= cw + z(look.space.md);
+                };
+                var title = w.model.displayTitle(id);
+                // 3p-A: with the setting off an agent row keeps its folder's name, not the title the agent reports.
+                if (agent != null and !runtime.settings.tab_follow_title and t.user_title == null) if (w.model.activeCwd(id)) |cwd| {
+                    title = std.fs.path.basename(cwd);
+                };
                 const file_path = w.model.filePathOf(id);
                 // A file deleted on disk has a struck-through title.
                 const gone = if (file_path) |fp| fileGone(fp) else false;
@@ -699,7 +725,11 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                     const cue_gap = z(look.space.md);
                     const fs_c = z(look.font.caption);
                     switch (ag.state) {
-                        .needs_you => {
+                        .needs_you => if (state_bar) {
+                            const d = z(look.sidebar_pill.dot);
+                            fillDot(name_right - d / 2, line_cy, d, pal.warning);
+                            cue_w = d + cue_gap;
+                        } else {
                             const pw = draw.pillWidth("needs you", fs_c, z(S.pill_pad));
                             const pr = u.Rect{ .x = name_right - pw, .y = line_cy - z(S.pill_h) / 2, .w = pw, .h = z(S.pill_h) };
                             draw.pill(pr, "needs you", fs_c, pal.warning, look.alpha.needs_pill, pal.warning);
@@ -712,7 +742,15 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                             if (!reduce) st.pulse_wanted = true;
                             cue_w = dw + cue_gap;
                         },
-                        else => {},
+                        else => if (state_bar) {
+                            // Done (finished a turn lately): green. Idle: grey. One dot, no words.
+                            const d = z(look.sidebar_pill.dot);
+                            const done = if (agents.tabGroup(w, id)) |g| g == .done else false;
+                            if (ag.state == .idle) {
+                                fillDot(name_right - d / 2, line_cy, d, if (done) pal.success else pal.tertiary);
+                                cue_w = d + cue_gap;
+                            }
+                        },
                     }
                     // Compact rows have one line: the elapsed time stands where the second line would be.
                     var el_w: f64 = 0;
@@ -720,11 +758,51 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                         var eb: [12]u8 = undefined;
                         const el = state_mod.elapsedText(&eb, ag.secs);
                         el_w = draw.textWidth(el, fs_c, .regular) + cue_gap;
-                        draw.textMid(el, name_right - el_w + cue_gap, line_cy, el_w, fs_c, pal.tertiary, .regular);
+                        draw.textMid(el, name_right - cue_w - el_w + cue_gap, line_cy, el_w, fs_c, pal.tertiary, .regular);
                     }
-                    const room = @max(0, text_right - cue_w - el_w - name_x);
+                    // 3b-B: one small dot per working sub-agent after the name (five at most, then "+"); 3p-A: a pencil after the
+                    // name of a tab you renamed yourself, so you can tell it will not follow the agent's title.
+                    const subs: u32 = if (runtime.settings.subagent_dots) agents.subCount(w, id) else 0;
+                    const sd = z(5);
+                    const dots_n: u32 = @min(subs, 5);
+                    const dots_w: f64 = if (subs == 0) 0 else @as(f64, @floatFromInt(dots_n)) * (sd + z(3)) + (if (subs > 5) z(10) else 0) + z(4);
+                    const pencil = runtime.settings.tab_follow_title and t.user_title != null;
+                    const pencil_w: f64 = if (pencil) z(16) else 0;
+                    // C5: the login's name in a small chip for a Claude tab on an extra account.
+                    const chip_txt: ?[]const u8 = agents.accountChip(w, id);
+                    const chip_w: f64 = if (chip_txt) |c| @min(draw.textWidth(c, fs_c, .medium), z(70)) + z(10) + z(4) else 0;
+                    const extra_w = dots_w + pencil_w + chip_w;
+                    const room = @max(0, text_right - cue_w - el_w - extra_w - name_x);
                     const name_w = @min(draw.textWidth(title, z(look.font.body), .rounded), room);
-                    draw.textMid(title, name_x, line_cy, room, z(look.font.body), label_color, face);
+                    var ex = name_x + name_w + z(4);
+                    if (pencil and room > z(30)) {
+                        draw.symbolAt("pencil", ex + z(6), line_cy, z(10), look.weight.regular, pal.tertiary, 1);
+                        ex += pencil_w;
+                    }
+                    if (chip_txt) |c| if (room > z(40)) {
+                        const cw = chip_w - z(4);
+                        draw.pill(.{ .x = ex, .y = line_cy - z(S.pill_h) / 2, .w = cw, .h = z(S.pill_h) }, c, fs_c, pal.accent, 0.18, pal.accent);
+                        ex += chip_w;
+                    };
+                    if (subs > 0 and room > z(30)) {
+                        var di: u32 = 0;
+                        while (di < dots_n) : (di += 1) {
+                            fillDot(ex + sd / 2, line_cy, sd, agentbar.providerColor(ag.provider));
+                            ex += sd + z(3);
+                        }
+                        if (subs > 5) draw.textMid("+", ex, line_cy, z(10), z(look.font.caption), pal.tertiary, .regular);
+                    }
+                    // 2a-B: a one-line agent row ends in its folder, grey, when 60 points are left (the live tool is in the tooltip).
+                    var title_room = room;
+                    if (!tall and runtime.settings.sidebar_compact) if (w.model.activeCwd(id)) |cwd| {
+                        const tw = name_w + 2;
+                        if (room - tw > z(60)) {
+                            var pbuf2: [64]u8 = undefined;
+                            title_room = tw;
+                            draw.textCut(program.shortPath(&pbuf2, cwd, fsutil.home()), .head, name_x + tw + extra_w + z(look.space.md), line_cy, room - tw - z(look.space.md), z(look.font.label), pal.tertiary);
+                        }
+                    };
+                    draw.textMid(title, name_x, line_cy, title_room, z(look.font.body), label_color, face);
                     // The model's name follows the title in tertiary when there is room for it.
                     if (tall) if (ag.model) |mname| {
                         const mx = name_x + name_w + z(look.space.md);
@@ -765,8 +843,11 @@ fn onRepoChange() void {
     for (window.wins.items) |w| if (!w.dead) reload(w);
 }
 
-fn onGitChange() void {
-    for (window.wins.items) |w| if (!w.dead) redraw(w);
+pub fn onGitChange() void {
+    for (window.wins.items) |w| if (!w.dead) {
+        redraw(w);
+        statusbar.redraw(w);
+    };
 }
 
 /// The git suffix of a terminal row, drawn right to left from `right`: pull request, dot, branch.
@@ -968,7 +1049,30 @@ fn richTip(w: *Win, id: ws.Id) ?[]const u8 {
             info.state_line = a.b;
         };
     };
-    const out = tabtip.format(&rich_buf, info);
+    var out = tabtip.format(&rich_buf, info);
+    // Round 2: the listening ports of the tab in front (3a-B) and the sub-agents of an agent (3b-B).
+    if (runtime.settings.status_ports and id == w.model.active) {
+        const pl = ports_agent.of(w.uid, id);
+        if (pl.len > 0) {
+            var n = out.len;
+            for (pl) |p| {
+                const piece = std.fmt.bufPrint(rich_buf[n..], "\nlistening :{d}{s}{s}", .{ p.port, if (p.name_len > 0) " \u{b7} " else "", p.nameText() }) catch break;
+                n += piece.len;
+            }
+            out = rich_buf[0..n];
+        }
+    }
+    if (runtime.settings.subagent_dots) if (agents.entryOfTab(w, id)) |e| if (agents.subCount(w, id) > 0) {
+        var sub_rows: [5]subagents.Row = undefined;
+        const subs = agents.subAgentCached(e, &sub_rows);
+        var n = out.len;
+        for (subs) |r| {
+            var lb: [64]u8 = undefined;
+            const piece = std.fmt.bufPrint(rich_buf[n..], "\nsub-agent {s}", .{subagents.label(&lb, r, now)}) catch break;
+            n += piece.len;
+        }
+        out = rich_buf[0..n];
+    };
     rich = .{ .uid = w.uid, .tab = id, .at = now, .len = out.len };
     return out;
 }
@@ -1438,6 +1542,7 @@ fn buildItems(a: std.mem.Allocator, w: *Win, row: usize) ?[]const Item {
             const chat_like = !t.isBoard() and !(t.panes.root.* == .leaf and t.panes.root.leaf.kind == .file);
             out.append(a, .{ .title = "Rename…", .enabled = t.isBoard() or chat_like, .tag = T_RENAME }) catch return null;
             out.append(a, .{ .title = if (t.pinned) "Unpin Tab" else "Pin Tab", .tag = T_PIN, .key = "\u{2325}\u{2318}P" }) catch return null;
+            if (runtime.settings.tab_mute) out.append(a, .{ .title = if (notifications.isMuted(w, id)) "Unmute Notifications" else "Mute Notifications", .tag = T_MUTE }) catch return null;
             if (agents.entryOfTab(w, id)) |e| {
                 const subs = agents.subAgentList(a, e);
                 if (subs.len > 0) {
@@ -1581,6 +1686,7 @@ pub fn runMenu(w: *Win, tag: i64) void {
         T_RENAME => beginRenameTab(w, id),
         T_KEEP => w.model.keepOpen(id),
         T_PIN => return commands.togglePin(w, id),
+        T_MUTE => _ = notifications.toggleMute(w, id),
         T_EDIT_GROUP => return editGroup(w, id),
         T_SUB...T_SUB + 19 => return agents.openSubAgent(w, id, @intCast(tag - T_SUB)),
         T_RENAME_GROUP => beginRenameGroup(w, id),

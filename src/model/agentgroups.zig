@@ -74,6 +74,27 @@ pub fn statusText(buf: []u8, c: Counts, short: bool) []const u8 {
     return std.fmt.bufPrint(buf, "{d} working", .{c.working}) catch "";
 }
 
+/// The left count of the status bar: "1 agent working", "3 agents working"; empty for none.
+pub fn workingText(buf: []u8, n: usize) []const u8 {
+    if (n == 0) return "";
+    return std.fmt.bufPrint(buf, "{d} {s} working", .{ n, if (n == 1) "agent" else "agents" }) catch "";
+}
+
+/// The right block of the status bar: "1 needs you"; empty for none.
+pub fn needsText(buf: []u8, n: usize) []const u8 {
+    if (n == 0) return "";
+    return std.fmt.bufPrint(buf, "{d} needs you", .{n}) catch "";
+}
+
+test "status bar texts name the count and leave out zero" {
+    var b: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("", workingText(&b, 0));
+    try std.testing.expectEqualStrings("1 agent working", workingText(&b, 1));
+    try std.testing.expectEqualStrings("3 agents working", workingText(&b, 3));
+    try std.testing.expectEqualStrings("", needsText(&b, 0));
+    try std.testing.expectEqualStrings("2 needs you", needsText(&b, 2));
+}
+
 test "classify puts needs-you first, then working, done, idle" {
     try std.testing.expectEqual(Group.needs_you, classify(.{ .needs_you = true, .working = true, .finished_at = 0 }, 100));
     try std.testing.expectEqual(Group.working, classify(.{ .needs_you = false, .working = true, .finished_at = 0 }, 100));
