@@ -801,12 +801,12 @@ fn popUp(w: *Win, view: objc.Object, at: u.Point, items: []const overlay.Item) v
 const T_ACCT_MOVE: i64 = 5100;
 const T_ACCT_SWITCH: i64 = 5130;
 
-/// The name chip opens "Move Session to Account..." and "Switch Account" (settings account-move and account-switch).
+/// The name chip opens "Continue this chat with another account" and "Switch account for this tab" (settings account-move and account-switch).
 fn accountMenu(w: *Win, view: objc.Object, at: u.Point, e: *manager.Entry) void {
     var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer arena.deinit();
     var items: std.ArrayList(overlay.Item) = .empty;
-    acctmenu.append(arena.allocator(), &items, w, e.tab, T_ACCT_MOVE, T_ACCT_SWITCH) catch return;
+    acctmenu.append(arena.allocator(), &items, w, e.tab, T_ACCT_MOVE, T_ACCT_SWITCH, .agentbar) catch return;
     if (items.items.len == 0) return;
     menu_win = w;
     popUp(w, view, at, items.items);

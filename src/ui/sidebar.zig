@@ -642,8 +642,10 @@ fn drawCalmTab(w: *Win, id: ws.Id, rect: u.Rect, ytop: f64, h: f64, hovered: boo
     const renaming = if (w.side_state.editing) |e| (!e.is_group and e.id == id) else false;
     if (renaming and runtime.settings.inline_rename) {
         const box = u.Rect{ .x = name_x - z(6), .y = ytop + h * 0.34 - z(13), .w = @max(z(40), rect.x + rect.w - z(S.calm_pad) - name_x + z(6)), .h = z(26) };
-        fillRound(box, z(7), pal.surface, 1);
-        draw.strokeRound(box, z(7), pal.accent, 1, look.stroke.outline);
+        // P3 flat: radius 5 and a 1 px accent edge; classic keeps 7 and the 2 px outline.
+        const rr: f64 = if (look.popup.flat) look.popup.ctlR() else 7;
+        fillRound(box, z(rr), pal.surface, 1);
+        draw.strokeRound(box, z(rr), pal.accent, 1, if (look.popup.flat) look.stroke.hairline else look.stroke.outline);
     } else draw.textMid(title, name_x, ytop + h * 0.34, @max(0, right - name_x), z(look.font.body), tcol, face);
     // Second line.
     var cb: [48]u8 = undefined;
@@ -1700,6 +1702,9 @@ fn sub(a: std.mem.Allocator, n: usize) []Item {
     return a.alloc(Item, n) catch &.{};
 }
 
+/// Set while the strip builds a tab menu, so `buildItems` picks the strip's account switch.
+var menu_from_strip = false;
+
 fn buildItems(a: std.mem.Allocator, w: *Win, row: usize) ?[]const Item {
     const st = &w.side_state;
     var out: std.ArrayList(Item) = .empty;
@@ -1727,7 +1732,7 @@ fn buildItems(a: std.mem.Allocator, w: *Win, row: usize) ?[]const Item {
                     out.append(a, .{ .title = "Open Sub-agent Transcript", .children = kids }) catch return null;
                 }
             }
-            acctmenu.append(a, &out, w, id, T_MOVE, T_SWITCH) catch return null;
+            acctmenu.append(a, &out, w, id, T_MOVE, T_SWITCH, if (menu_from_strip) .tabstrip else .sidebar) catch return null;
             if (chat_like) {
                 const icons = sub(a, presets.len + 2);
                 for (presets, 0..) |e, i| icons[i] = .{ .title = e, .tag = T_ICON + @as(i64, @intCast(i)), .checked = if (t.icon) |cur| std.mem.eql(u8, cur, e) else false };
@@ -1828,6 +1833,9 @@ pub fn tabMenuAt(w: *Win, view: objc.Object, p: u.Point, row: usize) void {
     if (row >= w.rows.items.len or w.rows.items[row] != .tab) return;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
+    // The account entries have their own switch for the strip (acct-entry-tabstrip).
+    menu_from_strip = true;
+    defer menu_from_strip = false;
     const items = buildItems(arena.allocator(), w, row) orelse return;
     overlay.showMenu(w.ns, view, p, items, w, menuPicked);
 }

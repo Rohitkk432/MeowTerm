@@ -213,6 +213,8 @@ fn open(w: *Win, modal: bool) void {
         .state_detail = c.history_state_detail,
         .hover_actions = c.history_hover_actions,
     };
+    // P2B: the fifth hover button, "Open this chat with another account".
+    hl.acct_slot = c.history_hover_actions and c.agent_enabled_claude and c.account_move and c.acct_entry_history and manager.accountTargets().len >= 2;
     s.sort = switch (c.history_sort) {
         .updated => .updated,
         .created => .created,
@@ -1164,6 +1166,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 const ink = if (k == 0) p.accent else p.secondary;
                 draw.symbolAt(name, left + hl.iconW() * (@as(f64, @floatFromInt(k)) + 0.5), cy, z(look.font.caption), look.weight.regular, ink, 1);
             }
+            if (hl.acct_slot and sm.provider == .claude and !sm.running) draw.symbolAt("arrow.left.arrow.right", left + hl.iconW() * 4.5, cy, z(look.font.caption), look.weight.regular, p.secondary, 1);
         } else if (lit) {
             const left = listW(s) - hl.rowInset() - look.history.trailing_actions - 3 * hl.iconW();
             draw.symbolAt("pencil", left + hl.iconW() / 2, cy, z(look.font.caption), look.weight.regular, p.secondary, 1);
@@ -1223,6 +1226,7 @@ fn rowTip(s: *Ui, it: usize, p: u.Point) ?[]const u8 {
         .copy_id => return if (s.copied != null and s.copied.? == it) "Copied" else "Copy id",
         .open_folder => return "Open folder",
         .hide => return if (s.view == .archived) "Restore" else if (manager.sessions()[s.visible[it]].running) "Running chats cannot be hidden" else "Hide",
+        .acct => return if (manager.sessions()[s.visible[it]].provider == .claude) acctswitch_open_entry else null,
         .none => {},
     };
     // Only over the age column (as wide as the row draws it), not the empty space after it.
@@ -1378,6 +1382,65 @@ fn drawDetail(s: *Ui, b: u.Rect, sums: []const history.Summary, p: theme.Palette
         draw.strokeRound(r, look.radius.chip, p.text, look.alpha.border, look.stroke.hairline);
         draw.textMid(label, r.x + look.history.chip_pad, r.y + r.h / 2, r.w, z(look.font.caption), p.text, .regular);
     }
+    if (detailAcctOn(sm)) {
+        const r = detailAcctRect(x, hl.detailButtonsY(top), dw);
+        draw.fillRound(r, look.radius.chip, p.surface_hover, 0.6);
+        draw.strokeRound(r, look.radius.chip, p.text, look.alpha.border, look.stroke.hairline);
+        draw.textMid(acctswitch_open_entry ++ "  \u{25B8}", r.x + look.history.chip_pad, r.y + r.h / 2, r.w - look.history.chip_pad, z(look.font.caption), p.text, .regular);
+    }
+}
+
+const acctswitch_open_entry = @import("../agent/acctswitch.zig").open_entry;
+
+/// P2B: the detail pane's secondary action, under Copy resume command and Resume.
+fn detailAcctOn(sm: history.Summary) bool {
+    const c = &runtime.settings;
+    return c.agent_enabled_claude and c.acct_entry_history and manager.openAsOffered(sm);
+}
+
+fn detailAcctRect(x: f64, buttons_y: f64, dw: f64) u.Rect {
+    return .{ .x = x, .y = buttons_y + 30, .w = dw - 8, .h = 24 };
+}
+
+// The login sub-list (hover button and detail action), then the confirm card of manager.openChatAs.
+
+const PickCopy = struct {
+    id: [96]u8 = undefined,
+    folder: [600]u8 = undefined,
+    sm: history.Summary = undefined,
+    uid: u64 = 0,
+    names: [9][24]u8 = undefined,
+};
+var pick_copy: PickCopy = .{};
+
+/// Remembers the chat (the list may refresh before a login is picked) and shows one entry per login. The chat's own login is
+/// ticked and cannot be picked.
+fn acctMenu(s: *Ui, w: *Win, view: objc.Object, at: u.Point, sm: history.Summary) void {
+    _ = s;
+    if (sm.id.len > pick_copy.id.len or sm.folder.len > pick_copy.folder.len) return;
+    @memcpy(pick_copy.id[0..sm.id.len], sm.id);
+    @memcpy(pick_copy.folder[0..sm.folder.len], sm.folder);
+    pick_copy.sm = sm;
+    pick_copy.sm.id = pick_copy.id[0..sm.id.len];
+    pick_copy.sm.folder = pick_copy.folder[0..sm.folder.len];
+    pick_copy.uid = w.uid;
+    const ts = manager.accountTargets();
+    var items: [9]overlay.Item = undefined;
+    const n = @min(ts.len, items.len);
+    for (ts[0..n], 0..) |*t, k| {
+        const nm = t.nameText();
+        @memcpy(pick_copy.names[k][0..nm.len], nm);
+        const cur = std.mem.eql(u8, std.mem.trimEnd(u8, manager.loginDirOf(sm.account) orelse "", "/"), std.mem.trimEnd(u8, t.dir[0..t.dir_len], "/"));
+        items[k] = .{ .title = pick_copy.names[k][0..nm.len], .tag = @intCast(k), .checked = cur, .enabled = !cur };
+    }
+    overlay.showMenu(w.ns, view, at, items[0..n], null, acctPicked);
+}
+
+fn acctPicked(_: ?*anyopaque, tag: i64) void {
+    const w = window.byUid(pick_copy.uid) orelse return;
+    if (tag < 0) return;
+    overlay.closePopover(w.ns);
+    manager.openChatAs(w, pick_copy.sm, @intCast(tag));
 }
 
 // Mouse
@@ -1497,6 +1560,10 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
                 // A running chat cannot be hidden; the button's tooltip says so (the panel has no line for notes).
                 _ = manager.setArchived(sm, s.view != .archived);
                 return refresh(s);
+            },
+            .acct => {
+                if (sm.provider == .claude) acctMenu(s, w, s.content, p, sm);
+                return;
             },
             .none => {},
         };
@@ -1995,6 +2062,13 @@ fn detailClick(s: *Ui, w: *Win, p: u.Point) bool {
     const sm = detailSel(s) orelse return false;
     const x = s.size.w - paneW(s) - hl.pad() / 2;
     const y = hl.detailButtonsY(paneTop(s));
+    if (detailAcctOn(sm)) {
+        const r = detailAcctRect(x, y, paneW(s));
+        if (p.x >= r.x and p.x < r.x + r.w and p.y >= r.y and p.y < r.y + r.h) {
+            acctMenu(s, w, s.content, p, sm);
+            return true;
+        }
+    }
     if (p.y < y or p.y > y + 24) return false;
     if (p.x >= x and p.x < x + 144) {
         const text = control.copyResume(gpa, sm.provider, sm.folder, sm.id, manager.loginDirOf(sm.account)) catch return true;

@@ -14,6 +14,7 @@ pub const CloseConfirm = enum { ghostty, always, never };
 pub const SidebarTheme = enum { terminal, system };
 pub const WindowBinding = enum { folder, plain };
 pub const AgentLaunch = enum { buttons, menu };
+pub const PopupStyle = enum { flat, classic };
 pub const AgentRestore = enum { ask, resume_, off };
 pub const HistoryScope = enum { folder, all };
 /// When a split pane shows a caption strip: never, only in a tab with two or more panes, or always.
@@ -245,9 +246,24 @@ pub const Config = struct {
     account_rings_all: bool = false,
     /// Extra Claude logins on every surface (status bar, palette, inbox, Settings list even without claude-multi). Shows only.
     account_everywhere: bool = true,
-    /// "Move session to account..." and "Switch account" on the tab, row and agent bar menus. Both act, so both are off by default.
-    account_move: bool = false,
-    account_switch: bool = false,
+    /// "Continue this chat with another account" and "Switch account for this tab" on the sidebar, tab strip and agent bar menus.
+    /// Default on since the Plugins build (P2A); a value written to the file wins.
+    account_move: bool = true,
+    account_switch: bool = true,
+    /// P2B: which menus carry the two entries (and the History row and detail pane). Each its own switch.
+    acct_entry_sidebar: bool = true,
+    acct_entry_tabstrip: bool = true,
+    acct_entry_agentbar: bool = true,
+    acct_entry_history: bool = true,
+    /// Settings > Plugins: the tab (off: the old claude-multi card under Agents), the settings sheet, the three groups and the
+    /// "not in this build" chip with its next step. `plugins_hidden` is a comma list of plugin ids hidden from the list.
+    plugins_tab: bool = true,
+    plugin_sheet: bool = true,
+    plugin_groups: bool = true,
+    plugin_missing_chip: bool = true,
+    plugins_hidden: []const u8 = "",
+    /// P3: `flat` (1 px hairline, small radii) or `classic` (the earlier rounded look) for menus, cards, popovers, toasts, tooltips and the rename field.
+    popup_style: PopupStyle = .flat,
     /// The one-card Welcome (ui/onboarding.zig) and its parts. Off: the older first-run dialog.
     welcome_card: bool = true,
     welcome_animation: bool = true,
@@ -648,6 +664,27 @@ fn applyAgentKey(cfg: *Config, a: std.mem.Allocator, key: []const u8, value: []c
         cfg.account_move = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "account-switch")) {
         cfg.account_switch = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "acct-entry-sidebar")) {
+        cfg.acct_entry_sidebar = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "acct-entry-tabstrip")) {
+        cfg.acct_entry_tabstrip = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "acct-entry-agentbar")) {
+        cfg.acct_entry_agentbar = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "acct-entry-history")) {
+        cfg.acct_entry_history = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "plugins-tab")) {
+        cfg.plugins_tab = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "plugin-sheet")) {
+        cfg.plugin_sheet = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "plugin-groups")) {
+        cfg.plugin_groups = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "plugin-missing-chip")) {
+        cfg.plugin_missing_chip = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "plugins-hidden")) {
+        if (value.len > 200) return "too long";
+        cfg.plugins_hidden = a.dupe(u8, value) catch return "out of memory";
+    } else if (eql(u8, key, "popup-style")) {
+        cfg.popup_style = std.meta.stringToEnum(PopupStyle, value) orelse return "expected flat or classic";
     } else if (eql(u8, key, "account-chip")) {
         cfg.account_chip = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "borrowed-badge")) {
@@ -1085,4 +1122,29 @@ test "round 2 settings: anything that sends data or opens something is off by de
     try std.testing.expectEqual(@as(usize, 2), bad.diags.len);
     try std.testing.expectEqualStrings("", bad.webhook_url);
     try std.testing.expectEqual(@as(u32, 70), bad.pane_dim);
+}
+
+test "plugins and popup keys: defaults on, flat popups, and explicit values win" {
+    const gpa = std.testing.allocator;
+    var d = try parse(gpa, "");
+    defer d.deinit();
+    try std.testing.expect(d.account_move and d.account_switch);
+    try std.testing.expect(d.acct_entry_sidebar and d.acct_entry_tabstrip and d.acct_entry_agentbar and d.acct_entry_history);
+    try std.testing.expect(d.plugins_tab and d.plugin_sheet and d.plugin_groups and d.plugin_missing_chip);
+    try std.testing.expectEqual(PopupStyle.flat, d.popup_style);
+    try std.testing.expectEqualStrings("", d.plugins_hidden);
+    var c = try parse(gpa,
+        \\account-move = false
+        \\popup-style = classic
+        \\plugins-hidden = claude-multi
+        \\acct-entry-history = false
+    );
+    defer c.deinit();
+    try std.testing.expectEqual(@as(usize, 0), c.diags.len);
+    try std.testing.expect(!c.account_move and c.account_switch and !c.acct_entry_history);
+    try std.testing.expectEqual(PopupStyle.classic, c.popup_style);
+    try std.testing.expectEqualStrings("claude-multi", c.plugins_hidden);
+    var bad = try parse(gpa, "popup-style = round");
+    defer bad.deinit();
+    try std.testing.expectEqual(@as(usize, 1), bad.diags.len);
 }

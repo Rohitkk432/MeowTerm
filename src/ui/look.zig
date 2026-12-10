@@ -226,6 +226,44 @@ pub const shadow = struct {
     pub const e1_dy: f64 = 10;
 };
 
+/// P3: the popup family (context menu, confirm card, popover, usage card, toast, rename field, tooltip, popup buttons).
+/// `flat` (the default, setting `popup-style`): a 1 px edge at 14 percent of the text colour, small corners, and a shadow
+/// that carries the edge. `classic` is the earlier look (14 / 18 / 10 corners, the 18 percent edge, the 24 pt shadow).
+/// Set once per config load (`ghostty/runtime.zig`); the draw code reads it, so a change shows on the next draw.
+pub const popup = struct {
+    pub var flat: bool = true;
+    /// Context menu.
+    pub fn menuR() f64 {
+        return if (flat) 6 else radius.panel;
+    }
+    /// Dialog, popover, usage card, toast.
+    pub fn cardR() f64 {
+        return if (flat) 8 else radius.card;
+    }
+    /// Buttons, fields, tooltip, menu item hover.
+    pub fn ctlR() f64 {
+        return if (flat) 5 else radius.control;
+    }
+    /// The edge: the text colour at this share.
+    pub fn edge() f64 {
+        return if (flat) 0.14 else alpha.border_focused;
+    }
+    /// The same for a fixed white edge on the dark cards (usage card, toast).
+    pub fn whiteEdge(classic: f64) f64 {
+        return if (flat) 0.14 else classic;
+    }
+    pub fn shadowRadius() f64 {
+        return if (flat) 6 else shadow.e1_radius;
+    }
+    pub fn shadowDy() f64 {
+        return if (flat) 4 else shadow.e1_dy;
+    }
+    pub fn shadowOpacity(light: bool) f32 {
+        if (flat) return if (light) 0.14 else 0.28;
+        return @floatCast(if (light) shadow.e1_light else shadow.e1_dark);
+    }
+};
+
 /// The single selection pill, the state dot and the needs-you bar of the sidebar (UI build 2b-B, 2e-B).
 pub const sidebar_pill = struct {
     /// Fill of the selected row on a dark theme, as the share of the text colour.
@@ -875,4 +913,21 @@ test "z scales a size by the zoom" {
     try std.testing.expectEqual(@as(f64, 32), z(sidebar.row_h));
     scale = 1.5;
     try std.testing.expectEqual(@as(f64, 48), z(sidebar.row_h));
+}
+
+test "popup tokens: flat is the small-radius family, classic is the earlier one" {
+    const was = popup.flat;
+    defer popup.flat = was;
+    popup.flat = true;
+    try std.testing.expectEqual(@as(f64, 6), popup.menuR());
+    try std.testing.expectEqual(@as(f64, 8), popup.cardR());
+    try std.testing.expectEqual(@as(f64, 5), popup.ctlR());
+    try std.testing.expectEqual(@as(f64, 0.14), popup.edge());
+    try std.testing.expectEqual(@as(f32, 0.28), popup.shadowOpacity(false));
+    popup.flat = false;
+    try std.testing.expectEqual(radius.panel, popup.menuR());
+    try std.testing.expectEqual(radius.card, popup.cardR());
+    try std.testing.expectEqual(radius.control, popup.ctlR());
+    try std.testing.expectEqual(alpha.border_focused, popup.edge());
+    try std.testing.expectEqual(@as(f64, 10), popup.shadowDy());
 }

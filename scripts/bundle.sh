@@ -42,12 +42,34 @@ done
 for n in claude kiro codex; do
   [ -f "$ROOT/assets/logos/$n.svg" ] && cp "$ROOT/assets/logos/$n.svg" "$S/Contents/Resources/logo-$n.svg"
 done
-# claude-multi (C1): copied into Resources when a binary is given (CLAUDE_MULTI_BIN) or sits at assets/vendor/claude-multi.
-# Skipped without a message when there is none; the app then shows no Install button. Redistribution of the binary needs the
-# author's OK (no licence or source was found for it), so nothing is added to the repository.
-CM=${CLAUDE_MULTI_BIN:-$ROOT/assets/vendor/claude-multi}
-if [ -f "$CM" ]; then
-  cp "$CM" "$S/Contents/Resources/claude-multi" && chmod 755 "$S/Contents/Resources/claude-multi" || true
+# claude-multi (Settings > Plugins, built in): copied into Resources/claude-multi for every build. Source, first that exists:
+# assets/vendor/claude-multi (tracked), $CLAUDE_MULTI_BIN, then ~/.local/bin/claude-multi. It must be a regular file (not a
+# link) with an arm64 slice (thin or universal). Anything else is skipped with a warning, so the build still works and the app
+# shows "Not included in this build". REQUIRE_CLAUDE_MULTI=1 (a release build) turns the warning into a failure.
+CM=""
+CM_WHY=""
+# A release build (REQUIRE_CLAUDE_MULTI=1) never takes the home fallback: only the tracked file or CLAUDE_MULTI_BIN.
+HOME_CM="$HOME/.local/bin/claude-multi"
+[ "${REQUIRE_CLAUDE_MULTI:-}" = "1" ] && HOME_CM=""
+for cand in "$ROOT/assets/vendor/claude-multi" "${CLAUDE_MULTI_BIN:-}" "$HOME_CM"; do
+  [ -n "$cand" ] || continue
+  [ -e "$cand" ] || [ -L "$cand" ] || continue
+  if [ -L "$cand" ]; then CM_WHY="$cand is a symlink"; continue; fi
+  if [ ! -f "$cand" ]; then CM_WHY="$cand is not a regular file"; continue; fi
+  if ! lipo -archs "$cand" 2>/dev/null | grep -qw arm64; then CM_WHY="$cand has no arm64 slice"; continue; fi
+  CM=$cand
+  break
+done
+if [ -n "$CM" ]; then
+  cp "$CM" "$S/Contents/Resources/claude-multi"
+  chmod 755 "$S/Contents/Resources/claude-multi"
+  # The program is signed with the same (ad hoc) identity as the app; the bundle signature below covers it as a resource.
+  # shortcut: ad hoc signature only. A Developer ID release must sign this nested binary with the release identity and hardened runtime.
+  codesign --force --sign - "$S/Contents/Resources/claude-multi" 2>/dev/null || true
+  echo "bundle: claude-multi from $CM ($(lipo -archs "$CM"), sha256 $(shasum -a 256 "$CM" | cut -c1-16)...)"
+else
+  echo "bundle: WARNING: no claude-multi binary bundled${CM_WHY:+ ($CM_WHY)}. Put one at assets/vendor/claude-multi or set CLAUDE_MULTI_BIN. The app will show 'Not included in this build'." >&2
+  if [ "${REQUIRE_CLAUDE_MULTI:-}" = "1" ]; then echo "bundle: REQUIRE_CLAUDE_MULTI=1, stopping." >&2; exit 1; fi
 fi
 # mermaid.js for the diagram renderer (assets/vendor, with its licence).
 for f in mermaid.min.js mermaid-LICENSE.txt; do
@@ -66,7 +88,7 @@ $ICONKEY
 <key>CFBundleExecutable</key><string>meowterm</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>${MEOWTERM_BUILD:-1}</string>
-<key>CFBundleShortVersionString</key><string>${MEOWTERM_VERSION:-0.7.0}</string>
+<key>CFBundleShortVersionString</key><string>${MEOWTERM_VERSION:-0.7.1}</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>

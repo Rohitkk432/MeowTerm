@@ -228,21 +228,29 @@ pub fn detailButtonsY(top: f64) f64 {
 }
 
 /// H7: the buttons of a hovered row, left to right.
-pub const HoverAction = enum { none, go, copy_id, open_folder, hide };
+pub const HoverAction = enum { none, go, copy_id, open_folder, hide, acct };
 pub const hover_actions = 4;
+/// P2B: a fifth button at the row end, "Open this chat with another account". The panel sets it before it draws, from the
+/// `acct-entry-history` setting and the number of logins; it takes room from the row's text on every row alike.
+pub var acct_slot: bool = false;
+
+pub fn hoverCount() usize {
+    return if (acct_slot) hover_actions + 1 else hover_actions;
+}
 
 pub fn hoverLeft(list_w: f64) f64 {
-    return list_w - rowInset() - look.history.trailing_actions - hover_actions * iconW();
+    return list_w - rowInset() - look.history.trailing_actions - @as(f64, @floatFromInt(hoverCount())) * iconW();
 }
 
 pub fn hoverActionAt(x: f64, list_w: f64) HoverAction {
     const left = hoverLeft(list_w);
-    if (x < left or x >= left + hover_actions * iconW()) return .none;
+    if (x < left or x >= left + @as(f64, @floatFromInt(hoverCount())) * iconW()) return .none;
     return switch (@as(usize, @intFromFloat(@floor((x - left) / iconW())))) {
         0 => .go,
         1 => .copy_id,
         2 => .open_folder,
-        else => .hide,
+        3 => .hide,
+        else => .acct,
     };
 }
 
@@ -453,6 +461,14 @@ test "H7: four hover buttons end 4 inside the row's right edge" {
     try std.testing.expectEqual(HoverAction.open_folder, hoverActionAt(left + 2 * iconW() + 1, w));
     try std.testing.expectEqual(HoverAction.hide, hoverActionAt(left + 4 * iconW() - 1, w));
     try std.testing.expectEqual(HoverAction.none, hoverActionAt(left + 4 * iconW() + 1, w));
+    // With the account button the row has a fifth slot at its end.
+    acct_slot = true;
+    defer acct_slot = false;
+    const left5 = hoverLeft(w);
+    try std.testing.expect(left5 < left);
+    try std.testing.expectEqual(HoverAction.hide, hoverActionAt(left5 + 3 * iconW() + 1, w));
+    try std.testing.expectEqual(HoverAction.acct, hoverActionAt(left5 + 4 * iconW() + 1, w));
+    try std.testing.expectEqual(HoverAction.none, hoverActionAt(left5 + 5 * iconW() + 1, w));
 }
 
 test "the detail buttons sit under the six rows" {

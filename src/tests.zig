@@ -1,5 +1,6 @@
 test {
     _ = @import("model/modegate.zig");
+    _ = @import("model/plugins.zig");
     _ = @import("model/semver.zig");
     _ = @import("model/tableintern.zig");
     _ = @import("app/perms.zig");

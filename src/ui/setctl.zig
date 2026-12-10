@@ -209,7 +209,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 draw.textMid(st.labels[0], (b.w - tw) / 2, b.h / 2, tw + 4, font_size, p.tertiary, .medium);
                 return;
             }
-            draw.button(b, st.labels[0], font_size, look.radius.control, st.btn, st.hover == 0 or st.pressed, p);
+            draw.button(b, st.labels[0], font_size, look.popup.ctlR(), st.btn, st.hover == 0 or st.pressed, p);
         },
     }
 }
@@ -330,8 +330,8 @@ fn mouseExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
 fn fieldDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const p = wnd.palette;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
-    draw.fillRound(b, look.radius.control, p.surface_raised, 1);
-    draw.strokeRound(b, look.radius.control, p.text, look.alpha.border, look.stroke.hairline);
+    draw.fillRound(b, look.popup.ctlR(), p.surface_raised, 1);
+    draw.strokeRound(b, look.popup.ctlR(), p.text, look.alpha.border, look.stroke.hairline);
 }
 
 /// A rounded field holding an NSTextField. The text field is returned through `inner` (read its `stringValue`,

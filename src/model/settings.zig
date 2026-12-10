@@ -14,6 +14,8 @@ pub const Page = enum {
     text,
     /// One card per agent, then the agent bar, restart and History.
     agents,
+    /// Built-in and added plugins: list at the left, detail at the right (model/plugins.zig).
+    plugins,
     notifications,
     /// What macOS lets MeowTerm do, one row per permission it uses (app/perms.zig).
     permissions,
@@ -31,6 +33,7 @@ pub const Page = enum {
             .tabs => "Tabs & Sidebar",
             .text => "Text",
             .agents => "Agents",
+            .plugins => "Plugins",
             .notifications => "Notifications",
             .permissions => "Permissions",
             .shortcuts => "Shortcuts",
@@ -48,6 +51,7 @@ pub const Page = enum {
             .tabs => "Where tabs live and how a new one opens.",
             .text => "Size of the whole interface and the terminal font.",
             .agents => "Switch Claude, Codex and Kiro on or off, set how each starts, and the bar and History they share.",
+            .plugins => "Add-ons that ship with MeowTerm or that you install. Each one has its own switch and settings.",
             .notifications => "Sounds and Dock bounces while MeowTerm is in the background.",
             .permissions => "What macOS lets MeowTerm do, and a button for each one that is not on.",
             .shortcuts => "Every key MeowTerm knows, and where it comes from.",
@@ -65,6 +69,7 @@ pub const Page = enum {
             .tabs => "sidebar.left",
             .text => "textformat.size",
             .agents => "sparkles",
+            .plugins => "puzzlepiece.extension",
             .notifications => "bell",
             .permissions => "hand.raised",
             .shortcuts => "keyboard",
@@ -82,6 +87,7 @@ pub const Page = enum {
             .tabs => 0x0A84FF,
             .text => 0xFF9F0A,
             .agents => 0xFF375F,
+            .plugins => 0x7AA2FF,
             .notifications => 0xFF453A,
             .permissions => 0x30D158,
             .shortcuts => 0x636366,
@@ -179,6 +185,9 @@ pub fn cardNote(card: []const u8) []const u8 {
         .{ "In-app cards", "Cards inside the window for events in other tabs." },
         .{ "Phone webhook", "Sends a short line to a URL you choose. Nothing is sent while it is off." },
         .{ "Notifications centre", "The list behind the bell in the title row." },
+        .{ "claude-multi", "Settings of the claude-multi plugin: which surfaces show other logins and where a chat can move to another one." },
+        .{ "Plugins page", "How this page itself looks. Each part switches off on its own." },
+        .{ "Popups", "The look of every small floating surface." },
         .{ "Updates", "Checked on GitHub. An update installs only when its checksum and signature are right." },
     };
     for (pairs) |pr| if (eql(u8, pr[0], card)) return pr[1];
@@ -318,6 +327,7 @@ pub const items = [_]Item{
     .{ .page = .updates, .card = "Updates", .title = "Check every", .key = "update-interval", .kind = .{ .popup = .{ .values = &.{ "1", "6", "12", "24" }, .labels = &.{ "Hour", "6 hours", "12 hours", "Day" } } }, .default = "6" },
     .{ .page = .updates, .card = "Updates", .title = "Include pre-releases", .note = "Beta and release-candidate builds. Off offers only finished releases.", .key = "update-prereleases", .kind = .toggle, .default = "false" },
     .{ .page = .updates, .card = "Updates", .title = "Check now", .note = "Asks GitHub for the newest release.", .key = "update-check", .kind = .{ .action = "Check Now" }, .default = "" },
+    .{ .page = .general, .card = "Popups", .title = "Popup style", .note = "Menus, cards, popovers, toasts, tooltips and the rename field. Flat: 1 px edge, small corners. Classic: the earlier rounded look.", .key = "popup-style", .kind = .{ .popup = .{ .values = &.{ "flat", "classic" }, .labels = &.{ "Flat", "Classic" }, .seg = true } }, .default = "flat" },
     .{ .page = .general, .advanced = true, .card = "Log", .title = "Verbose logging", .note = "Adds debug lines to the log. Info, warnings and errors are always written.", .key = "verbose-logging", .kind = .toggle, .default = "false" },
     .{ .page = .general, .advanced = true, .card = "Log", .title = "Log folder", .note = "~/Library/Logs/MeowTerm/meowterm.log. It rotates at 2 MB and keeps three files.", .key = "open-log-folder", .kind = .{ .action = "Open log folder" }, .default = "" },
     // Agents: one card per agent (toggle first, then its own defaults), then what is shared.
@@ -332,15 +342,23 @@ pub const items = [_]Item{
     .{ .page = .agents, .card = "Claude", .title = "Usage ring", .note = "Session and weekly limits, asked of Claude every 3 minutes.", .key = "agent-usage-claude", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
     .{ .page = .agents, .card = "Claude", .title = "Add Claude login", .note = "Folders of other Claude logins, separated by a colon, such as ~/.claude-friend. Each gets its own usage and History label. Read only.", .key = "claude-logins", .kind = .text, .default = "", .needs = "agent-enabled-claude" },
     .{ .page = .agents, .card = "Claude", .title = "Find logins in ~/.zshrc", .note = "Reads shell functions and aliases that set CLAUDE_CONFIG_DIR, as text. Nothing else on the disk is searched.", .key = "claude-logins-shell", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
-    .{ .page = .agents, .card = "Claude", .title = "Use claude-multi", .note = "Finds borrowed logins with claude-multi list --json when the tool is installed, and starts them with claude-multi NAME. Off: only the shell-file scan above.", .key = "claude-multi", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
-    .{ .page = .agents, .card = "Claude", .title = "claude-multi card", .note = "A quiet card with the install offer, shown only while claude-multi is not installed.", .key = "claude-multi-card", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
-    .{ .page = .agents, .card = "Claude", .title = "New Claude tab as...", .note = "A submenu on the New Tab menu that starts a tab on one borrowed login.", .key = "new-claude-as", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
-    .{ .page = .agents, .card = "Claude", .title = "Account name chip", .note = "A small chip with the login name on sidebar rows, the agent bar and History for logins other than the main one.", .key = "account-chip", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
-    .{ .page = .agents, .card = "Claude", .title = "Borrowed badge", .note = "A badge with the rules of a borrowed login, next to its name chip.", .key = "borrowed-badge", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
-    .{ .page = .agents, .card = "Claude", .title = "One ring per account", .note = "Off: the usage notch shows your own Claude, and the other logins appear in its hover card. On: one ring each.", .key = "account-rings-all", .kind = .toggle, .default = "false", .needs = "agent-enabled-claude" },
-    .{ .page = .agents, .card = "Claude", .title = "Show logins everywhere", .note = "The login name beside the usage in the status bar, and on palette and inbox rows. Also lists your extra logins here when claude-multi is off or missing. Only shows things.", .key = "account-everywhere", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
-    .{ .page = .agents, .card = "Claude", .title = "Move session to account...", .note = "On the tab, row and agent bar menus. After you confirm, it ends that tab's Claude when idle and resumes the same session under another login. Acts, so off by default.", .key = "account-move", .kind = .toggle, .default = "false", .needs = "agent-enabled-claude" },
-    .{ .page = .agents, .card = "Claude", .title = "Switch account", .note = "On the same menus for a tab that is signed out or has no session yet: opens a new tab on the chosen login. Acts, so off by default.", .key = "account-switch", .kind = .toggle, .default = "false", .needs = "agent-enabled-claude" },
+    .{ .page = .plugins, .card = "claude-multi", .title = "Use claude-multi", .note = "Finds borrowed logins with claude-multi list --json when the tool is installed, and starts them with claude-multi NAME. Off: only the shell-file scan above.", .key = "claude-multi", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .plugins, .card = "claude-multi", .title = "claude-multi card", .note = "A quiet card with the install offer, shown only while claude-multi is not installed.", .key = "claude-multi-card", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .plugins, .card = "claude-multi", .title = "New Claude tab as...", .note = "A submenu on the New Tab menu that starts a tab on one borrowed login.", .key = "new-claude-as", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .plugins, .card = "claude-multi", .title = "Account name chip", .note = "A small chip with the login name on sidebar rows, the agent bar and History for logins other than the main one.", .key = "account-chip", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .plugins, .card = "claude-multi", .title = "Borrowed badge", .note = "A badge with the rules of a borrowed login, next to its name chip.", .key = "borrowed-badge", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .plugins, .card = "claude-multi", .title = "One ring per account", .note = "Off: the usage notch shows your own Claude, and the other logins appear in its hover card. On: one ring each.", .key = "account-rings-all", .kind = .toggle, .default = "false", .needs = "agent-enabled-claude" },
+    .{ .page = .plugins, .card = "claude-multi", .title = "Show logins everywhere", .note = "The login name beside the usage in the status bar, and on palette and inbox rows. Also lists your extra logins here when claude-multi is off or missing. Only shows things.", .key = "account-everywhere", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .plugins, .card = "claude-multi", .title = "Move session to account...", .note = "On the tab, row and agent bar menus. After you confirm, it ends that tab's Claude when idle and resumes the same session under another login. Acts, but only after a confirm card and only while the agent is idle.", .key = "account-move", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .plugins, .card = "claude-multi", .title = "Switch account", .note = "On the same menus for a tab that is signed out or has no session yet: opens a new tab on the chosen login. Acts, but only after you pick a login.", .key = "account-switch", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .plugins, .card = "claude-multi", .title = "Entry: sidebar rows", .note = "Continue and Switch entries in the menu of a sidebar row.", .key = "acct-entry-sidebar", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .plugins, .card = "claude-multi", .title = "Entry: tab strip", .note = "The same entries in the tab strip menu.", .key = "acct-entry-tabstrip", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .plugins, .card = "claude-multi", .title = "Entry: agent bar chip", .note = "The same entries in the menu of the login chip on the agent bar.", .key = "acct-entry-agentbar", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .plugins, .card = "claude-multi", .title = "Entry: History", .note = "Open this chat with another account: a hover button on a History row and an action in the detail pane.", .key = "acct-entry-history", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .plugins, .advanced = true, .card = "Plugins page", .title = "Settings sheet", .note = "Per-plugin settings open in a sheet. Off: they sit inside the detail pane.", .key = "plugin-sheet", .kind = .toggle, .default = "true" },
+    .{ .page = .plugins, .advanced = true, .card = "Plugins page", .title = "Three groups", .note = "Built in, Available and Installed headings in the list. Off: one flat list.", .key = "plugin-groups", .kind = .toggle, .default = "true" },
+    .{ .page = .plugins, .advanced = true, .card = "Plugins page", .title = "Not-in-this-build card", .note = "A chip and next steps when this build has no copy of a plugin. Off: the earlier card with only Hide.", .key = "plugin-missing-chip", .kind = .toggle, .default = "true" },
+    .{ .page = .agents, .card = "Claude", .title = "Plugins tab", .note = "claude-multi lives in Settings > Plugins. Off: its card comes back here, under Claude.", .key = "plugins-tab", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
     .{ .page = .agents, .card = "Codex", .title = "Use Codex", .note = "Off by default. On adds Codex's launch button, History filter and ring.", .key = "agent-enabled-codex", .kind = .toggle, .default = "false" },
     .{ .page = .agents, .card = "Codex", .title = "Status", .key = "info-codex", .kind = .info, .default = "" },
     .{ .page = .agents, .card = "Codex", .title = "Account", .note = "Sign in runs codex login in a new tab.", .key = "account-codex", .kind = .{ .action = "Manage\u{2026}" }, .default = "", .needs = "agent-enabled-codex" },
@@ -525,6 +543,15 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "account-everywhere")) return boolStr(cfg.account_everywhere);
     if (eql(u8, key, "account-move")) return boolStr(cfg.account_move);
     if (eql(u8, key, "account-switch")) return boolStr(cfg.account_switch);
+    if (eql(u8, key, "acct-entry-sidebar")) return boolStr(cfg.acct_entry_sidebar);
+    if (eql(u8, key, "acct-entry-tabstrip")) return boolStr(cfg.acct_entry_tabstrip);
+    if (eql(u8, key, "acct-entry-agentbar")) return boolStr(cfg.acct_entry_agentbar);
+    if (eql(u8, key, "acct-entry-history")) return boolStr(cfg.acct_entry_history);
+    if (eql(u8, key, "plugins-tab")) return boolStr(cfg.plugins_tab);
+    if (eql(u8, key, "plugin-sheet")) return boolStr(cfg.plugin_sheet);
+    if (eql(u8, key, "plugin-groups")) return boolStr(cfg.plugin_groups);
+    if (eql(u8, key, "plugin-missing-chip")) return boolStr(cfg.plugin_missing_chip);
+    if (eql(u8, key, "popup-style")) return @tagName(cfg.popup_style);
     if (eql(u8, key, "account-chip")) return boolStr(cfg.account_chip);
     if (eql(u8, key, "borrowed-badge")) return boolStr(cfg.borrowed_badge);
     if (eql(u8, key, "account-rings-all")) return boolStr(cfg.account_rings_all);

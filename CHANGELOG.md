@@ -2,6 +2,21 @@
 
 All notable changes to MeowTerm are recorded here. The version is set in `build.zig.zon`.
 
+## 0.7.1
+
+Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install this update from Settings > Updates.
+
+### Added
+
+- Settings > Plugins tab: a list with a detail pane, a settings sheet per plugin, and Hide, with a Show hidden plugins link to bring them back.
+- `claude-multi` is a built-in plugin. Its install card shows the exact path it will copy to before you confirm.
+- "Continue this chat with another account" and "Open this chat with another account" entries in the sidebar row menu, tab strip menu, agent bar chip menu, and in History (row hover action and detail pane). On by default, each with its own setting.
+- A flat popup family with less rounded corners for menus, cards and popovers. The Popup style setting (`popup-style`) switches back to the classic look.
+
+### Notes
+
+- This DMG includes the `claude-multi` binary (universal, arm64 and x86_64). It is copied to `~/.local/bin` only after you confirm in Settings > Plugins.
+
 ## 0.7.0
 
 Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install this update from Settings > Updates.

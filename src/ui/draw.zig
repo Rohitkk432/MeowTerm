@@ -132,7 +132,7 @@ pub fn styleInlineField(field: objc.Object, p: theme.Palette, size: f64, inset: 
     field.msgSend(void, "setFont:", .{roundedFont(size, 0.3).value});
     field.msgSend(void, "setWantsLayer:", .{true});
     const l = field.getProperty(objc.Object, "layer");
-    l.msgSend(void, "setCornerRadius:", .{@as(f64, 6)});
+    l.msgSend(void, "setCornerRadius:", .{if (look.popup.flat) look.popup.ctlR() else @as(f64, 6)});
     l.msgSend(void, "setBackgroundColor:", .{col(p.surface_raised, 1).getProperty(?*anyopaque, "CGColor")});
 }
 

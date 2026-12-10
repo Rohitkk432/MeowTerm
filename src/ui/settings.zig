@@ -35,6 +35,7 @@ const applog = @import("../app/log.zig");
 const trustfile = @import("../agent/trustfile.zig");
 const perms = @import("../app/perms.zig");
 const multiui = @import("multiui.zig");
+const pluginsui = @import("pluginsui.zig");
 const onboard = @import("../agent/onboard.zig");
 const multi = @import("../agent/multi.zig");
 const trustflow = @import("trustflow.zig");
@@ -43,6 +44,16 @@ const gpa = std.heap.c_allocator;
 
 var win: ?objc.Object = null;
 var root: objc.Object = undefined;
+
+/// The settings window and its content view, for the Plugins sheet (ui/pluginsui.zig).
+pub fn windowObj() ?objc.Object {
+    return win;
+}
+
+pub fn rootView() objc.Object {
+    return root;
+}
+
 var list_view: objc.Object = undefined;
 var bar_view: objc.Object = undefined;
 var save_btn: objc.Object = undefined;
@@ -101,7 +112,7 @@ fn isFlipped(_: u.Id, _: u.Sel) callconv(.c) bool {
     return true;
 }
 
-fn flipView(frame: u.Rect) objc.Object {
+pub fn flipView(frame: u.Rect) objc.Object {
     // Autoreleased: every caller adds the view to a superview at once, which keeps it (a view never added is freed).
     return flip_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{frame}).msgSend(objc.Object, "autorelease", .{});
 }
@@ -179,6 +190,8 @@ fn listDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         const c = pal.text;
         drawTile(p, row.x + 8 + tile_list / 2, y + L.list_row_h / 2, tile_list);
         draw.textMid(p.title(), row.x + 8 + tile_list + 10, y + L.list_row_h / 2, row.w - tile_list - 26, look.font.body, c, .regular);
+        // Plugins is the newest page: a small accent "new" after its name.
+        if (p == .plugins) draw.textMid("new", row.x + 8 + tile_list + 10 + draw.textWidth("Plugins", look.font.body, .regular) + 6, y + L.list_row_h / 2, 40, look.font.caption, pal.accent, .semibold);
     }
 }
 
@@ -278,7 +291,7 @@ fn font(size: f64, w: f64) objc.Object {
     return u.cls("NSFont").msgSend(objc.Object, "systemFontOfSize:weight:", .{ size, w });
 }
 
-fn label(parent: objc.Object, s: []const u8, x: f64, y: f64, w: f64, size: f64, wt: f64, c: theme.Color) objc.Object {
+pub fn label(parent: objc.Object, s: []const u8, x: f64, y: f64, w: f64, size: f64, wt: f64, c: theme.Color) objc.Object {
     const t = u.cls("NSTextField").msgSend(objc.Object, "labelWithString:", .{u.strn(s).value});
     t.msgSend(void, "setFont:", .{font(size, wt).value});
     t.msgSend(void, "setTextColor:", .{draw.col(c, 1).value});
@@ -288,12 +301,12 @@ fn label(parent: objc.Object, s: []const u8, x: f64, y: f64, w: f64, size: f64, 
     return t;
 }
 
-fn cgColor(c: theme.Color, a: f64) ?*anyopaque {
+pub fn cgColor(c: theme.Color, a: f64) ?*anyopaque {
     return draw.col(c, a).getProperty(?*anyopaque, "CGColor");
 }
 
 /// A card: surface fill, hairline border, radius 12.
-fn card(parent: objc.Object, frame: u.Rect) objc.Object {
+pub fn card(parent: objc.Object, frame: u.Rect) objc.Object {
     const pal = wnd.palette;
     const v = flipView(frame);
     v.msgSend(void, "setWantsLayer:", .{true});
@@ -340,7 +353,7 @@ fn rowHeight(note: []const u8) f64 {
 }
 
 /// Title and note at the left of a row, a hairline under it unless it is the last.
-fn rowText(cd: objc.Object, cw: f64, y: f64, h: f64, title: []const u8, note: []const u8, last: bool, ctl_w: f64) void {
+pub fn rowText(cd: objc.Object, cw: f64, y: f64, h: f64, title: []const u8, note: []const u8, last: bool, ctl_w: f64) void {
     const pal = wnd.palette;
     const room = cw - 2 * L.row_pad_x - ctl_w - L.row_gap;
     if (note.len > 0) {
@@ -506,7 +519,7 @@ fn textCard(doc: objc.Object, y: f64, width: f64, rows: []const [2][]const u8) f
 }
 
 /// The page's tile, title and one-line summary.
-fn header(doc: objc.Object, p: Page, width: f64) f64 {
+pub fn header(doc: objc.Object, p: Page, width: f64) f64 {
     const pal = wnd.palette;
     const tv = tile_class().msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = L.detail_pad, .y = L.detail_pad - 2, .w = tile_head, .h = tile_head }}).msgSend(objc.Object, "autorelease", .{});
     tv.setInstanceVariable("mt_page", objc.Object.fromId(@as(u.Id, @ptrFromInt(model.pageTag(p)))));
@@ -711,7 +724,7 @@ fn buildAgents(doc: objc.Object, y_in: f64, width: f64, plain: []const model.Ite
 /// The extra logins changed (claude-multi listed again, or a sign-in state changed): build the Agents page again when it shows.
 pub fn accountsChanged() void {
     const w = win orelse return;
-    if (current != .agents or !w.getProperty(bool, "isVisible")) return;
+    if ((current != .agents and current != .plugins) or !w.getProperty(bool, "isVisible")) return;
     queueRebuild();
 }
 
@@ -722,6 +735,15 @@ var acct_name_len: [acct_max]u8 = @splat(0);
 fn buildClaudeMulti(doc: objc.Object, y_in: f64, width: f64) f64 {
     const c = &runtime.settings;
     if (!c.agent_enabled_claude) return y_in;
+    // The claude-multi card lives in Settings > Plugins; here stays one line that points there (setting plugins-tab).
+    if (c.plugins_tab) {
+        const after = if (c.claude_multi) y_in else buildLoginsCard(doc, y_in, width);
+        const cd = card(doc, .{ .x = L.detail_pad, .y = after, .w = width, .h = L.row_h });
+        rowText(cd, width, 0, L.row_h, "claude-multi and extra logins are in Settings > Plugins", "", true, 120);
+        const go = setctl.button(.{ .x = width - L.row_pad_x - 120, .y = (L.row_h - 24) / 2, .w = 120, .h = 24 }, "Open Plugins", .normal, null, cbOpenPlugins);
+        cd.msgSend(void, "addSubview:", .{go.value});
+        return after + L.row_h + L.detail_gap;
+    }
     const bin = agents.multiBin();
     // "Show logins everywhere": extra logins found without claude-multi (a shell function, the setting) stay listed here.
     if (!c.claude_multi) return buildLoginsCard(doc, y_in, width);
@@ -811,6 +833,10 @@ fn buildMultiAccounts(doc: objc.Object, y_in: f64, width: f64, bin: ?[]const u8)
         cd.msgSend(void, "addSubview:", .{open.value});
     }
     return y_in + total + L.detail_gap;
+}
+
+fn cbOpenPlugins(_: ?*anyopaque, _: f64, _: bool) void {
+    select(.plugins);
 }
 
 fn cbMultiHide(_: ?*anyopaque, _: f64, _: bool) void {
@@ -907,6 +933,23 @@ fn buildItemsPage(p: Page, doc: objc.Object, width: f64) f64 {
     if (na == 0) return y;
     y = disclosure(doc, y, width, na);
     if (adv_open[@intFromEnum(p)]) y = cardsOf(doc, y, width, adv[0..na]);
+    return y;
+}
+
+/// The Plugins page: the list and the detail (ui/pluginsui.zig), then the page's own switches in a collapsed Advanced group.
+fn buildPlugins(doc: objc.Object, width: f64) f64 {
+    var y = header(doc, .plugins, width);
+    y = pluginsui.build(doc, y, width);
+    var buf: [96]model.Item = undefined;
+    var adv: [8]model.Item = undefined;
+    var na: usize = 0;
+    for (model.itemsOf(.plugins, &buf)) |it| if (it.advanced and na < adv.len) {
+        adv[na] = it;
+        na += 1;
+    };
+    if (na == 0) return y;
+    y = disclosure(doc, y, width, na);
+    if (adv_open[@intFromEnum(Page.plugins)]) y = cardsOf(doc, y, width, adv[0..na]);
     return y;
 }
 
@@ -1456,6 +1499,7 @@ fn buildPage(p: Page) objc.Object {
         .updates => buildUpdates(doc, width),
         .resources => buildResources(doc, width),
         .permissions => buildPermissions(doc, width),
+        .plugins => buildPlugins(doc, width),
         else => buildItemsPage(p, doc, width),
     };
     fillScroll(sv, doc, end);
@@ -1592,6 +1636,8 @@ fn select(p: Page) void {
     }
     list_view.msgSend(void, "setNeedsDisplay:", .{true});
     updateBar();
+    // A rebuilt page was added above the Plugins sheet and its scrim: put them back on top.
+    if (pluginsui.sheetOpen()) pluginsui.raiseSheet();
     // The page was added above the overlay layer: bring the layer (a dialog, menu, tip or the update popover) back in front.
     if (win) |w| overlay.raiseHost(w);
 }
@@ -1865,6 +1911,7 @@ fn restoreConfirmed(_: ?*anyopaque) void {
 }
 
 fn windowWillClose(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    pluginsui.closeSheet();
     if (win) |w| overlay.forget(w);
     themes.windowClosed();
 }
@@ -1896,7 +1943,7 @@ fn rebuildCurrent() void {
 /// the front) build the page once.
 var rebuild_queued = false;
 
-fn queueRebuild() void {
+pub fn queueRebuild() void {
     if (rebuild_queued) return;
     rebuild_queued = true;
     u.onMain(null, rebuildCb);

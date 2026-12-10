@@ -142,8 +142,8 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     for (items, 0..) |it, i| {
         const y = @as(f64, @floatFromInt(i)) * (z(card_h) + z(card_gap));
         const r = u.Rect{ .x = 0, .y = y, .w = z(card_w), .h = z(card_h) };
-        draw.fillRound(r, z(look.radius.card), fill, 0.97);
-        draw.strokeRound(r, z(look.radius.card), white, 0.12, look.stroke.hairline);
+        draw.fillRound(r, z(look.popup.cardR()), fill, 0.97);
+        draw.strokeRound(r, z(look.popup.cardR()), white, look.popup.whiteEdge(0.12), look.stroke.hairline);
         const tint = if (it.kind == .needs_you) p.warning else p.success;
         draw.fillDot(r.x + z(16), y + z(card_h) / 2, z(8), tint);
         const tx = r.x + z(30);
@@ -151,7 +151,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         draw.textMid(it.titleText(), tx, y + z(19), tw, fs, white, .rounded_semibold);
         draw.textMid(if (it.kind == .needs_you) "needs you" else "finished", tx, y + z(36), tw, z(look.font.label), tint, .regular);
         const jr = jumpRect(y);
-        draw.fillRound(jr, z(6), white, 0.14);
+        draw.fillRound(jr, z(if (look.popup.flat) look.popup.ctlR() else 6), white, 0.14);
         draw.textMid("Jump", jr.x + z(10), jr.y + jr.h / 2, jr.w - z(12), z(look.font.label), white, .regular);
     }
     const hidden = q.hidden(w.uid);

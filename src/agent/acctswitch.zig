@@ -62,14 +62,77 @@ pub fn moveNotice(v: Move) []const u8 {
     };
 }
 
-/// The question asked before the restart. Names both accounts and says what happens to the session.
-pub fn confirmBody(buf: []u8, from: []const u8, to: []const u8) []const u8 {
-    return std.fmt.bufPrint(buf, "This ends Claude in this tab and resumes the same session under {s} (now {s}). Both accounts read the same session history through the projects folder, so the conversation continues. Usage counts against {s} from now on.", .{ to, from, to }) catch "Move this session to the other account?";
+/// P2C: the wording of the two actions. "Continue" (menus) restarts the same tab under the other login; "Open" (History)
+/// starts a new tab and leaves the original one as it is.
+pub const continue_entry = "Continue this chat with another account";
+pub const switch_entry = "Switch account for this tab";
+pub const open_entry = "Open this chat with another account";
+pub const idle_note = "Available when the agent is idle";
+
+/// A login in the sub-list while the agent is working: it is named and disabled.
+pub fn afterTurnLabel(buf: []u8, name: []const u8) []const u8 {
+    return std.fmt.bufPrint(buf, "{s} \u{2013} after this turn", .{name}) catch name;
 }
 
-/// A shorter title for the dialog.
-pub fn confirmTitle(buf: []u8, from: []const u8, to: []const u8) []const u8 {
-    return std.fmt.bufPrint(buf, "Move from {s} to {s}?", .{ from, to }) catch "Move this session?";
+/// The question asked before the restart. Names both accounts and says what happens to the session.
+pub fn confirmBody(buf: []u8, from_raw: []const u8, to_raw: []const u8) []const u8 {
+    const from = inSentence(from_raw);
+    const to = inSentence(to_raw);
+    return std.fmt.bufPrint(buf, "This chat continues under {s} instead of {s}. Output already on screen stays.\n\nMeowTerm restarts the agent in this tab with claude --resume under {s}. This happens only while the agent is idle.", .{ to, from, to }) catch "Continue this chat under the other account?";
+}
+
+pub fn confirmTitle(_: []u8, _: []const u8, _: []const u8) []const u8 {
+    return continue_entry ++ "?";
+}
+
+/// The primary button names the target login.
+pub fn confirmButton(buf: []u8, to: []const u8) []const u8 {
+    return std.fmt.bufPrint(buf, "Continue as {s}", .{inSentence(to)}) catch "Continue";
+}
+
+pub const own_login_label = "your own login";
+
+/// The menu target "Your own login" reads "your own login" inside a sentence (P1-12).
+pub fn inSentence(name: []const u8) []const u8 {
+    return if (std.mem.eql(u8, name, "Your own login")) own_login_label else name;
+}
+
+/// History "Open this chat with another account": Claude chats only, and never while the chat runs in another tab
+/// (a second `claude --resume` on the same session id would write the same transcript, P1-2).
+pub fn openAsAllowed(is_claude: bool, running: bool, move_on: bool, history_on: bool) bool {
+    return is_claude and !running and move_on and history_on;
+}
+
+/// History: the same chat in a new tab under another login.
+pub fn openBody(buf: []u8, from_raw: []const u8, to_raw: []const u8) []const u8 {
+    const from = inSentence(from_raw);
+    const to = inSentence(to_raw);
+    return std.fmt.bufPrint(buf, "A new tab opens with this chat under {s} (now: {s}). The original tab is not changed.\n\nThe new tab runs claude --resume under {s}.", .{ to, from, to }) catch "Open this chat under the other account?";
+}
+
+pub fn openTitle() []const u8 {
+    return open_entry ++ "?";
+}
+
+pub fn openButton(buf: []u8, to: []const u8) []const u8 {
+    return std.fmt.bufPrint(buf, "Open as {s}", .{inSentence(to)}) catch "Open";
+}
+
+/// Which surface a menu entry sits on; each has its own setting (`acct-entry-*`).
+pub const Surface = enum { sidebar, tabstrip, agentbar, history };
+
+pub fn surfaceOn(c: anytype, s: Surface) bool {
+    return switch (s) {
+        .sidebar => c.acct_entry_sidebar,
+        .tabstrip => c.acct_entry_tabstrip,
+        .agentbar => c.acct_entry_agentbar,
+        .history => c.acct_entry_history,
+    };
+}
+
+/// Entries are drawn only with at least two logins (yours and one more).
+pub fn entriesOffered(logins: usize) bool {
+    return logins >= 2;
 }
 
 test "moveVerdict orders its checks" {
@@ -97,11 +160,40 @@ test "move and switch are offered on opposite tabs" {
     try std.testing.expect(!moveOffered(kiro) and !switchOffered(kiro));
 }
 
-test "confirm text names the target and carries no path" {
+test "confirm text names both logins and the restart" {
     var b: [400]u8 = undefined;
-    const body = confirmBody(&b, "Claude", "friend");
-    try std.testing.expect(std.mem.indexOf(u8, body, "friend") != null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "projects folder") != null);
-    var t: [80]u8 = undefined;
-    try std.testing.expectEqualStrings("Move from your own login to friend?", confirmTitle(&t, "your own login", "friend"));
+    const body = confirmBody(&b, "friend", "manas");
+    try std.testing.expect(std.mem.indexOf(u8, body, "under manas instead of friend") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "claude --resume") != null);
+    var t: [8]u8 = undefined;
+    try std.testing.expectEqualStrings("Continue this chat with another account?", confirmTitle(&t, "a", "b"));
+    var bb: [40]u8 = undefined;
+    try std.testing.expectEqualStrings("Continue as manas", confirmButton(&bb, "manas"));
+    var ob: [300]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, openBody(&ob, "friend", "manas"), "original tab is not changed") != null);
+    try std.testing.expectEqualStrings("Open as manas", openButton(&bb, "manas"));
+    try std.testing.expectEqualStrings("manas \u{2013} after this turn", afterTurnLabel(&bb, "manas"));
+}
+
+test "own login reads lowercase inside a sentence" {
+    var b: [400]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, confirmBody(&b, "friend", "Your own login"), "under your own login instead of friend") != null);
+    var bb: [60]u8 = undefined;
+    try std.testing.expectEqualStrings("Continue as your own login", confirmButton(&bb, "Your own login"));
+    try std.testing.expectEqualStrings("manas", inSentence("manas"));
+}
+
+test "history open-as is not offered for a running chat" {
+    try std.testing.expect(openAsAllowed(true, false, true, true));
+    try std.testing.expect(!openAsAllowed(true, true, true, true));
+    try std.testing.expect(!openAsAllowed(false, false, true, true));
+    try std.testing.expect(!openAsAllowed(true, false, false, true));
+    try std.testing.expect(!openAsAllowed(true, false, true, false));
+}
+
+test "entries need two logins and each surface has its own switch" {
+    const C = struct { acct_entry_sidebar: bool, acct_entry_tabstrip: bool, acct_entry_agentbar: bool, acct_entry_history: bool };
+    const c = C{ .acct_entry_sidebar = true, .acct_entry_tabstrip = false, .acct_entry_agentbar = true, .acct_entry_history = false };
+    try std.testing.expect(surfaceOn(c, .sidebar) and !surfaceOn(c, .tabstrip) and surfaceOn(c, .agentbar) and !surfaceOn(c, .history));
+    try std.testing.expect(!entriesOffered(1) and entriesOffered(2));
 }

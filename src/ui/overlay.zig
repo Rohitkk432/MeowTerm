@@ -299,16 +299,16 @@ fn floatShadow(v: objc.Object) void {
     v.msgSend(void, "setWantsLayer:", .{true});
     const layer = v.getProperty(objc.Object, "layer");
     layer.msgSend(void, "setMasksToBounds:", .{false});
-    layer.msgSend(void, "setShadowOpacity:", .{@as(f32, if (pal().is_light) 0.14 else 0.38)});
-    layer.msgSend(void, "setShadowRadius:", .{@as(f64, 12)});
-    layer.msgSend(void, "setShadowOffset:", .{u.Size{ .w = 0, .h = -10 }});
+    layer.msgSend(void, "setShadowOpacity:", .{look.popup.shadowOpacity(pal().is_light)});
+    layer.msgSend(void, "setShadowRadius:", .{look.popup.shadowRadius()});
+    layer.msgSend(void, "setShadowOffset:", .{u.Size{ .w = 0, .h = -look.popup.shadowDy() }});
     layer.msgSend(void, "setShadowColor:", .{u.nsColor(0, 0, 0, 1).getProperty(?*anyopaque, "CGColor")});
 }
 
 fn panelBackground(r: u.Rect, radius: f64) void {
     const p = pal();
     draw.fillRound(r, radius, p.surface_raised, 1);
-    draw.strokeRound(r, radius, p.text, look.alpha.border_focused, look.stroke.hairline);
+    draw.strokeRound(r, radius, p.text, look.popup.edge(), look.stroke.hairline);
 }
 
 /// The view keeps its own reference to the area it is given, so a caller that never takes the area off again uses this.
@@ -569,8 +569,9 @@ fn tipDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const h = hostOf(self) orelse return;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     const p = pal();
-    draw.fillRound(b, look.radius.chip, p.surface_raised, 1);
-    draw.strokeRound(b, look.radius.chip, p.text, look.alpha.border_focused, look.stroke.hairline);
+    const tip_r = if (look.popup.flat) look.popup.ctlR() else look.radius.chip;
+    draw.fillRound(b, tip_r, p.surface_raised, 1);
+    draw.strokeRound(b, tip_r, p.text, look.popup.edge(), look.stroke.hairline);
     const text = h.tip_text[0..h.tip_len];
     const line_h = look.z(look.font.caption + look.tooltip.line_extra);
     var y = lay.tip_pad_y + line_h / 2;
@@ -694,8 +695,8 @@ fn cardDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const body = h.card_body;
     // Near black on every theme, like the notch: a fixed object.
     const fill = theme.Color.rgb(0x0a, 0x0c, 0x0f);
-    draw.fillRound(body, look.z(look.radius.card), fill, 0.98);
-    draw.strokeRound(body, look.z(look.radius.card), theme.Color.rgb(0xff, 0xff, 0xff), 0.10, look.stroke.hairline);
+    draw.fillRound(body, look.z(look.popup.cardR()), fill, 0.98);
+    draw.strokeRound(body, look.z(look.popup.cardR()), theme.Color.rgb(0xff, 0xff, 0xff), look.popup.whiteEdge(0.10), look.stroke.hairline);
     // The pointer: a small triangle on the side facing the anchor.
     const ax = h.card_arrow_x;
     const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPath", .{});
@@ -890,9 +891,9 @@ fn menuBody(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const m = menuOf(self) orelse return;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     const p = pal();
-    panelBackground(b, look.radius.panel);
+    panelBackground(b, look.popup.menuR());
     draw.saveState();
-    draw.clipRound(b, look.radius.panel);
+    draw.clipRound(b, look.popup.menuR());
     defer draw.restoreState();
     const items = menuItems(m);
     const gutter = m.depth > 0 or blk: {
@@ -903,7 +904,7 @@ fn menuBody(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const x0 = lay.menu_pad;
     const w = b.w - 2 * lay.menu_pad;
     if (m.depth > 0) {
-        if (m.back_selected) draw.fillRound(.{ .x = x0, .y = y, .w = w, .h = lay.menu_row }, look.radius.control, p.accent, look.alpha.row_hover_window);
+        if (m.back_selected) draw.fillRound(.{ .x = x0, .y = y, .w = w, .h = lay.menu_row }, look.popup.ctlR(), p.accent, look.alpha.row_hover_window);
         draw.symbolAt("chevron.left", x0 + look.space.sm + 7, y + lay.menu_row / 2, look.z(look.font.caption), look.weight.medium, p.secondary, 1);
         draw.textMid("Back", x0 + look.space.sm + 20, y + lay.menu_row / 2, w - 40, look.z(look.font.label), p.secondary, .regular);
         y += lay.menu_row;
@@ -914,7 +915,7 @@ fn menuBody(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             y += lay.rule_h;
             continue;
         }
-        if (m.selected == i) draw.fillRound(.{ .x = x0, .y = y, .w = w, .h = lay.menu_row }, look.radius.control, p.accent, look.alpha.row_hover_window);
+        if (m.selected == i) draw.fillRound(.{ .x = x0, .y = y, .w = w, .h = lay.menu_row }, look.popup.ctlR(), p.accent, look.alpha.row_hover_window);
         const color = if (!it.enabled) p.tertiary else if (it.destructive) p.danger else it.tint orelse p.text;
         const cy = y + lay.menu_row / 2;
         var tx = x0 + look.space.sm;
@@ -1281,7 +1282,7 @@ fn dialogDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const d = dialogOf(self) orelse return;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     const p = pal();
-    panelBackground(b, look.radius.card);
+    panelBackground(b, look.popup.cardR());
     const inner = b.w - 2 * lay.confirm_pad;
     draw.textMid(d.title, lay.confirm_pad, lay.confirm_pad + dialogTitleH() / 2, inner, look.z(look.font.title2), p.text, .rounded_semibold);
     draw.textWrapped(d.body, .{ .x = lay.confirm_pad, .y = d.body_y, .w = inner, .h = d.body_h + 4 }, look.z(look.font.label), p.secondary, .regular);
@@ -1330,7 +1331,7 @@ fn dialogDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             .danger => .danger,
             .normal => .normal,
         };
-        draw.button(rect, d.buttons[i].label, look.z(look.font.body), look.radius.control, kind, hot, p);
+        draw.button(rect, d.buttons[i].label, look.z(look.font.body), look.popup.ctlR(), kind, hot, p);
     }
 }
 
@@ -1456,7 +1457,7 @@ pub fn showPopover(ns: objc.Object, content: objc.Object, rect: lay.Rect, modal:
 }
 
 fn chromeDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
-    panelBackground(u.obj(self).getProperty(u.Rect, "bounds"), look.radius.card);
+    panelBackground(u.obj(self).getProperty(u.Rect, "bounds"), look.popup.cardR());
 }
 
 pub fn closePopover(ns: objc.Object) void {
@@ -1537,8 +1538,8 @@ fn popbtnDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const st = popbtnOf(self) orelse return;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     const p = pal();
-    draw.fillRound(b, look.radius.control, if (st.hover) p.surface_hover else p.surface_raised, 1);
-    draw.strokeRound(b, look.radius.control, p.text, look.alpha.border, look.stroke.hairline);
+    draw.fillRound(b, look.popup.ctlR(), if (st.hover) p.surface_hover else p.surface_raised, 1);
+    draw.strokeRound(b, look.popup.ctlR(), p.text, look.alpha.border, look.stroke.hairline);
     const label = if (st.selected < st.labels.len) st.labels[st.selected] else "";
     draw.textMid(label, look.space.lg, b.h / 2, b.w - 2 * look.space.lg - 14, look.z(look.font.label), p.text, .regular);
     draw.symbolAt("chevron.up.chevron.down", b.w - look.space.lg - 3, b.h / 2, look.z(look.font.caption - 1), look.weight.medium, p.secondary, 1);

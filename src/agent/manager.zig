@@ -2438,15 +2438,23 @@ pub fn openSession(w: *Win, s: history.Summary) void {
 }
 
 fn openSessionIn(w: *Win, s: history.Summary) ?ws.Created {
-    for (entries.items) |e| {
-        if (e.uid != w.uid) continue;
-        const r = e.reading() orelse continue;
-        if (r.provider != s.provider) continue;
-        if (r.sessionId()) |id| if (std.mem.eql(u8, id, s.id)) {
-            w.model.select(e.tab);
-            window.changed(w);
-            return .{ .tab = e.tab, .pane = e.pane };
-        };
+    return openSessionImpl(w, s, false, null);
+}
+
+/// `fresh`: always a new tab (a tab already running the chat is left alone). `dir`: the login's config folder to resume under
+/// (null with `fresh` means your own login); without `fresh` the chat's own login is used.
+fn openSessionImpl(w: *Win, s: history.Summary, fresh: bool, dir: ?[]const u8) ?ws.Created {
+    if (!fresh) {
+        for (entries.items) |e| {
+            if (e.uid != w.uid) continue;
+            const r = e.reading() orelse continue;
+            if (r.provider != s.provider) continue;
+            if (r.sessionId()) |id| if (std.mem.eql(u8, id, s.id)) {
+                w.model.select(e.tab);
+                window.changed(w);
+                return .{ .tab = e.tab, .pane = e.pane };
+            };
+        }
     }
     if (!control.safeWord(s.id)) return null;
     if (!mayStart(w)) return null;
@@ -2455,7 +2463,7 @@ fn openSessionIn(w: *Win, s: history.Summary) ?ws.Created {
     window.changed(w);
     var rl = resumeLaunch(s.provider, s.id);
     // A session of another Claude login is resumed under that login's folder.
-    rl.config_dir = if (s.provider == .claude) loginDirOf(s.account) else null;
+    rl.config_dir = if (s.provider != .claude) null else if (fresh) dir else loginDirOf(s.account);
     applyFolderTrust(&rl, folder);
     // "Last used" keeps the mode the session had.
     if (std.mem.eql(u8, cfg().agent_claude_mode, "last")) rl.mode = null;
@@ -4377,7 +4385,7 @@ pub fn accountIsCurrent(e: *const Entry, t: *const LoginTarget) bool {
 }
 
 fn loginLabel(a: u8) []const u8 {
-    if (a == 0 or a > logins.n) return "your own login";
+    if (a == 0 or a > logins.n) return acctswitch.own_login_label;
     return logins.items[a - 1].nameText();
 }
 
@@ -4387,12 +4395,14 @@ const MoveReq = struct {
     dir: [256]u8 = undefined,
     dir_len: u16 = 0,
     title_buf: [96]u8 = undefined,
-    body_buf: [420]u8 = undefined,
+    body_buf: [520]u8 = undefined,
+    btn_buf: [64]u8 = undefined,
     title: []const u8 = "",
     body: []const u8 = "",
+    btn: []const u8 = "",
 };
 
-/// "Move session to account...": asks first (naming both logins), then restarts the tab's Claude under the target with
+/// "Continue this chat with another account": asks first (naming both logins), then restarts the tab's Claude under the target with
 /// `claude --resume <id>`, through the Reload path. Only when the agent is idle: a running turn is never cut short.
 pub fn moveToAccount(w: *Win, tab: ws.Id, k: usize) void {
     if (!cfg().account_move) return;
@@ -4412,7 +4422,8 @@ pub fn moveToAccount(w: *Win, tab: ws.Id, k: usize) void {
     const to = ts[k].nameText();
     req.title = acctswitch.confirmTitle(&req.title_buf, from, to);
     req.body = acctswitch.confirmBody(&req.body_buf, from, to);
-    overlay.confirm(w.ns, req.title, req.body, "Move", false, req, moveYes, moveNo);
+    req.btn = acctswitch.confirmButton(&req.btn_buf, to);
+    overlay.confirm(w.ns, req.title, req.body, req.btn, false, req, moveYes, moveNo);
 }
 
 fn moveNo(ctx: ?*anyopaque) void {
@@ -4432,6 +4443,66 @@ fn moveYes(ctx: ?*anyopaque) void {
     applog.info("agent", "account: move restart started (to {s})", .{if (dir == null) "own login" else "extra login"});
     setNotice(e, "Restarting under the other account.");
     startRelaunchAs(e, null, dir);
+}
+
+const OpenReq = struct {
+    uid: u64,
+    provider: Provider,
+    id: [96]u8 = undefined,
+    id_len: u8 = 0,
+    folder: [600]u8 = undefined,
+    folder_len: u16 = 0,
+    dir: [256]u8 = undefined,
+    dir_len: u16 = 0,
+    title_buf: [96]u8 = undefined,
+    body_buf: [520]u8 = undefined,
+    btn_buf: [64]u8 = undefined,
+    title: []const u8 = "",
+    body: []const u8 = "",
+    btn: []const u8 = "",
+};
+
+/// Whether History offers "Open this chat with another account" for `s`: a Claude chat, two or more logins, both settings on.
+pub fn openAsOffered(s: history.Summary) bool {
+    const c = cfg();
+    if (!acctswitch.openAsAllowed(s.provider == .claude, s.running, c.account_move, c.acct_entry_history)) return false;
+    return acctswitch.entriesOffered(accountTargets().len);
+}
+
+/// History: "Open this chat with another account". Asks first (naming both logins), then opens a NEW tab that runs
+/// `claude --resume <id>` under login `k` of `accountTargets()`. The original tab, if any, is not touched.
+pub fn openChatAs(w: *Win, s: history.Summary, k: usize) void {
+    if (!openAsOffered(s)) return;
+    const ts = accountTargets();
+    if (k >= ts.len or s.id.len > 96 or s.folder.len > 600 or ts[k].dir_len > 256) return;
+    if (acctswitch.sameLogin(loginDirOf(s.account), ts[k].dirOpt())) return;
+    const req = gpa.create(OpenReq) catch return;
+    req.* = .{ .uid = w.uid, .provider = s.provider };
+    @memcpy(req.id[0..s.id.len], s.id);
+    req.id_len = @intCast(s.id.len);
+    @memcpy(req.folder[0..s.folder.len], s.folder);
+    req.folder_len = @intCast(s.folder.len);
+    @memcpy(req.dir[0..ts[k].dir_len], ts[k].dir[0..ts[k].dir_len]);
+    req.dir_len = ts[k].dir_len;
+    const from = loginLabel(s.account);
+    const to = ts[k].nameText();
+    req.title = acctswitch.openTitle();
+    req.body = acctswitch.openBody(&req.body_buf, from, to);
+    req.btn = acctswitch.openButton(&req.btn_buf, to);
+    overlay.confirm(w.ns, req.title, req.body, req.btn, false, req, openAsYes, openAsNo);
+}
+
+fn openAsNo(ctx: ?*anyopaque) void {
+    gpa.destroy(@as(*OpenReq, @ptrCast(@alignCast(ctx.?))));
+}
+
+fn openAsYes(ctx: ?*anyopaque) void {
+    const req: *OpenReq = @ptrCast(@alignCast(ctx.?));
+    defer gpa.destroy(req);
+    const w = window.byUid(req.uid) orelse return;
+    const dir: ?[]const u8 = if (req.dir_len == 0) null else req.dir[0..req.dir_len];
+    applog.info("agent", "account: history chat opened in a new tab under {s}", .{if (dir == null) "own login" else "extra login"});
+    _ = openSessionImpl(w, .{ .provider = req.provider, .id = req.id[0..req.id_len], .title = "", .folder = req.folder[0..req.folder_len], .account = 0 }, true, dir);
 }
 
 /// "Switch account": a new tab on login `k`, for a tab that is signed out or has no session. Starts nothing in the old tab.

@@ -14,6 +14,8 @@ VERSION=$(sed -n 's/^ *\.version = "\(.*\)",.*/\1/p' build.zig.zon)
 [ -n "$VERSION" ] || { echo "release: no .version in build.zig.zon" >&2; exit 1; }
 BUILD=$(git rev-list --count HEAD 2>/dev/null || echo 1)
 echo "release: MeowTerm $VERSION (build $BUILD), ReleaseFast"
+# A release must bundle claude-multi from the tracked file or CLAUDE_MULTI_BIN, never a stray ~/.local/bin copy.
+export REQUIRE_CLAUDE_MULTI=1
 zig build -Doptimize=ReleaseFast -Dtest-mode=false "-Dbuild-number=$BUILD"
 # The app bundle is signed by the build; dmg.sh signs the copy inside the image and verifies it.
 codesign --verify --deep --strict zig-out/MeowTerm.app

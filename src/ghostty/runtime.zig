@@ -52,6 +52,7 @@ pub fn loadSettings() void {
     if (settings_ready) settings.deinit();
     settings = fresh;
     u.overlay_scrollers = fresh.overlay_scrollers;
+    @import("../ui/look.zig").popup.flat = fresh.popup_style == .flat;
     settings_ready = true;
     keys.rebuild(settings.binds);
     ws.title_mode = switch (settings.tab_title) {

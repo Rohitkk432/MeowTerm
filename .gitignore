@@ -54,5 +54,4 @@ docs/PUSH-*.md
 meowterm-release/
 ed25519*
 
-# claude-multi binary for bundling (C1): redistribution needs its author's OK, never commit it
-assets/vendor/claude-multi
+# assets/vendor/claude-multi (bundled into the app by scripts/bundle.sh) is tracked: Rohit approved bundling it (2026-12-10); no licence file was found, confirm ownership before a public release.
