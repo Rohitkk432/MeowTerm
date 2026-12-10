@@ -323,11 +323,18 @@ pub const sidebar = struct {
     pub const strip_symbol: f64 = 13;
     /// The line between the sidebar and the content: one hairline.
     pub const divider: f64 = stroke.hairline;
+    /// R1 calm row: the height of every tab row, the brand tile and the gap after it.
+    pub const calm_row_h: f64 = 46;
+    pub const calm_tile: f64 = 28;
+    pub const calm_pad: f64 = 8;
+    pub const calm_gap: f64 = 9;
 };
 
 /// The bottom status bar (UI build 2c-B): a thin bar across the window with the agent counts.
 pub const status_bar = struct {
     pub const h: f64 = 24;
+    /// B1: the slim bar.
+    pub const calm_h: f64 = 22;
     pub const pad: f64 = 12;
     pub const dot: f64 = 7;
     pub const gap: f64 = 8;

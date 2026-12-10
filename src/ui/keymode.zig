@@ -1,9 +1,9 @@
 //! Resize mode (round 2, 3l-A). Opt+Cmd+R starts it: the arrow keys move the divider of the focused pane's nearest split
 //! (the key's own direction), Esc or Return leaves, and so does any other key, a tab change or another window taking focus. While it runs the
-//! status bar shows "RESIZE · arrows move the divider · Esc to leave". It has no timer.
+//! title row shows "RESIZE · arrows move the divider · Esc to leave". It has no timer.
 const std = @import("std");
 const window = @import("window.zig");
-const statusbar = @import("statusbar.zig");
+const titlerow = @import("titlerow.zig");
 const runtime = @import("../ghostty/runtime.zig");
 const panes = @import("../model/panes.zig");
 const modegate = @import("../model/modegate.zig");
@@ -16,19 +16,24 @@ pub fn active() bool {
     return win_uid != 0;
 }
 
-/// The label the status bar draws, or null when no mode is on.
+/// The label the title row (and the status bar, when on) draws, or null when no mode is on.
 pub fn label(w: *window.Win) ?[]const u8 {
     return if (win_uid == w.uid) "RESIZE \u{b7} arrows move the divider \u{b7} Esc to leave" else null;
 }
 
+/// Shorter hint for a narrow title row.
+pub const label_short = "RESIZE \u{b7} Esc to leave";
+
 pub fn toggle(w: *window.Win) void {
     if (win_uid == w.uid) return leave();
-    // The status bar is the only sign that the mode is on, so without it the mode does not start.
-    if (!runtime.settings.resize_mode or statusbar.height() == 0) return;
+    if (!runtime.settings.resize_mode) return;
+    // The hint must be visible, or arrows would move dividers with Esc unannounced: the title row draws it with the calm title,
+    // the status bar when it is on.
+    if (!titlerow.hintVisible()) return;
     leave();
     win_uid = w.uid;
     mode_tab = w.model.active;
-    statusbar.redraw(w);
+    titlerow.redraw(w);
 }
 
 /// Called when a window's model changed or a window became key: leaves when the tab changed or another window took focus.
@@ -44,7 +49,7 @@ pub fn ownedBy(w: *window.Win) bool {
 pub fn leave() void {
     const old = win_uid;
     win_uid = 0;
-    if (old != 0) if (window.byUid(old)) |w| statusbar.redraw(w);
+    if (old != 0) if (window.byUid(old)) |w| titlerow.redraw(w);
 }
 
 /// A key while the mode is on: `code` is the macOS key code. True when the key was used (the shell never sees it).
@@ -53,8 +58,8 @@ pub fn key(code: u16, key_win: u64) bool {
         win_uid = 0;
         return false;
     };
-    // The setting or the status bar was turned off while the mode ran: end it, keys go to the shell.
-    if (!runtime.settings.resize_mode or statusbar.height() == 0) {
+    // The setting was turned off while the mode ran: end it, keys go to the shell.
+    if (!runtime.settings.resize_mode) {
         leave();
         return false;
     }

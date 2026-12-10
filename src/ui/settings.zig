@@ -479,7 +479,8 @@ fn changedMark(cd: objc.Object, cw: f64, y: f64, h: f64, idx: usize, it: model.I
 }
 
 fn cbReset(ctx: ?*anyopaque, _: f64, _: bool) void {
-    commit(itemOfCtx(ctx).key, null);
+    const key = itemOfCtx(ctx).key;
+    commit(key, model.resetValue(key));
     queueRebuild();
 }
 
@@ -720,10 +721,46 @@ var acct_name_len: [acct_max]u8 = @splat(0);
 
 fn buildClaudeMulti(doc: objc.Object, y_in: f64, width: f64) f64 {
     const c = &runtime.settings;
-    if (!c.agent_enabled_claude or !c.claude_multi) return y_in;
+    if (!c.agent_enabled_claude) return y_in;
     const bin = agents.multiBin();
+    // "Show logins everywhere": extra logins found without claude-multi (a shell function, the setting) stay listed here.
+    if (!c.claude_multi) return buildLoginsCard(doc, y_in, width);
     if (bin == null) {
-        if (!c.claude_multi_card) return y_in;
+        const after = buildLoginsCard(doc, y_in, width);
+        if (!c.claude_multi_card) return after;
+        const y_in2 = after;
+        return buildMultiInstall(doc, y_in2, width);
+    }
+    return buildMultiAccounts(doc, y_in, width, bin);
+}
+
+/// A card that lists the extra Claude logins MeowTerm knows, whatever found them. Nothing to click: it only shows.
+fn buildLoginsCard(doc: objc.Object, y_in: f64, width: f64) f64 {
+    const c = &runtime.settings;
+    const n: usize = agents.loginCount();
+    if (!c.account_everywhere or n == 0) return y_in;
+    const total = L.note_row_h * @as(f64, @floatFromInt(1 + n));
+    const cd = card(doc, .{ .x = L.detail_pad, .y = y_in, .w = width, .h = total });
+    rowText(cd, width, 0, L.note_row_h, "Claude logins", "Found from the setting and ~/.zshrc. MeowTerm never reads a token.", false, 20);
+    var a: u8 = 1;
+    while (a <= n) : (a += 1) {
+        const l = agents.loginInfo(a) orelse continue;
+        const ry = L.note_row_h * @as(f64, @floatFromInt(a));
+        const state: []const u8 = switch (agents.authOfSlot(.{ .p = .claude, .a = a }).status) {
+            .signed_in => "signed in",
+            .signed_out => "signed out",
+            .checking => "checking\u{2026}",
+            .unknown => "state unknown",
+        };
+        var nb: [320]u8 = undefined;
+        const note = std.fmt.bufPrint(&nb, "{s} \u{b7} {s}", .{ l.dirText(), state }) catch state;
+        rowText(cd, width, ry, L.note_row_h, l.nameText(), note, a == n, 20);
+    }
+    return y_in + total + L.detail_gap;
+}
+
+fn buildMultiInstall(doc: objc.Object, y_in: f64, width: f64) f64 {
+    {
         // C2: one card, no pop-up. Install only when this build carries the binary; Hide switches the card off for good.
         const cd = card(doc, .{ .x = L.detail_pad, .y = y_in, .w = width, .h = L.note_row_h });
         const can = multiui.bundledAvailable();
@@ -736,6 +773,10 @@ fn buildClaudeMulti(doc: objc.Object, y_in: f64, width: f64) f64 {
         }
         return y_in + L.note_row_h + L.detail_gap;
     }
+}
+
+fn buildMultiAccounts(doc: objc.Object, y_in: f64, width: f64, bin: ?[]const u8) f64 {
+    _ = bin;
     const list = agents.multiAccounts();
     const n = @min(list.len, acct_max);
     const total = L.note_row_h * @as(f64, @floatFromInt(1 + n));
@@ -1405,6 +1446,7 @@ fn logoView(frame: u.Rect) objc.Object {
 fn buildPage(p: Page) objc.Object {
     const width = detail_w - 2 * L.detail_pad;
     const sv = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = detail_w, .h = detail_h }}).msgSend(objc.Object, "autorelease", .{});
+    u.overlayScroller(sv);
     const doc = flipView(.{ .x = 0, .y = 0, .w = detail_w, .h = 100 });
     const end = switch (p) {
         .tabs => buildTabs(doc, width),
@@ -1491,6 +1533,7 @@ fn searchCb(_: ?*anyopaque) callconv(.c) void {
     const width = detail_w - 2 * L.detail_pad;
     const end = buildSearch(width);
     const sv = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = detail_x, .y = 0, .w = detail_w, .h = detail_h }}).msgSend(objc.Object, "autorelease", .{});
+    u.overlayScroller(sv);
     fillScroll(sv, search_view.?, end);
     root.msgSend(void, "addSubview:", .{sv.value});
     updateBar();
@@ -1572,6 +1615,8 @@ pub fn commit(key: []const u8, value: ?[]const u8) void {
     if (std.mem.eql(u8, key, "pane-captions")) wnd.relayoutAll();
     // The UI build's keys change row heights, the bottom bar or the agent bar's parts: every window lays out again.
     for ([_][]const u8{ "sidebar-compact", "sidebar-state-bar", "sidebar-light-pill", "status-bar", "pane-caption-state", "agent-bar-merged", "pane-dim", "focus-fade", "status-ports", "status-branch", "status-usage", "status-battery", "status-time", "tab-follow-title", "sidebar-subagent-dots", "command-chip" }) |k| if (std.mem.eql(u8, key, k)) wnd.relayoutAll();
+    // The redesign picks change geometry, colours or controls everywhere.
+    if (std.mem.startsWith(u8, key, "calm-") or std.mem.eql(u8, key, "brand-tiles") or std.mem.eql(u8, key, "ink-default") or std.mem.eql(u8, key, "tile-marks") or std.mem.eql(u8, key, "quiet-divider") or std.mem.eql(u8, key, "compact-usage")) wnd.relayoutAll();
     updateBar();
 }
 

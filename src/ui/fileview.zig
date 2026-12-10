@@ -650,6 +650,7 @@ fn applyLineHeight(tv: objc.Object) void {
 
 fn buildEditor(fv: *FileView, text: []const u8) void {
     const scroll = u.cls("NSTextView").msgSend(objc.Object, "scrollableTextView", .{});
+    u.overlayScroller(scroll);
     const tv = scroll.getProperty(objc.Object, "documentView");
     styleText(fv, tv, scroll);
     tv.msgSend(void, "setAllowsUndo:", .{true});

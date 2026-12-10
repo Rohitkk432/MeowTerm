@@ -172,6 +172,7 @@ pub fn newString() objc.Object {
 pub fn textView(ms: objc.Object, inset: f64) objc.Object {
     const p = pal();
     const scroll = u.cls("NSTextView").msgSend(objc.Object, "scrollableTextView", .{});
+    u.overlayScroller(scroll);
     const tv = scroll.getProperty(objc.Object, "documentView");
     scroll.msgSend(void, "setHasVerticalScroller:", .{true});
     scroll.msgSend(void, "setAutohidesScrollers:", .{true});

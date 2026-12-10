@@ -47,11 +47,18 @@ pub fn headingH(rows: []const ws.Row, i: usize) f64 {
     return if (std.mem.indexOfScalar(ws.Id, head_buf[0..head_len], rows[i].tab) != null) look.z(look.sidebar.heading_h) else 0;
 }
 
+/// R1: every tab row has the calm two-line height. The sidebar of the window being drawn sets it, as it sets `setTall`.
+var calm: bool = false;
+
+pub fn setCalm(on: bool) void {
+    calm = on;
+}
+
 pub fn rowHeight(rows: []const ws.Row, i: usize) f64 {
     if (i >= rows.len) return look.z(look.sidebar.row_h);
     return look.z(switch (rows[i]) {
         .header => look.sidebar.header_h,
-        .tab => |id| if (isTall(id)) look.sidebar.agent_row_h else look.sidebar.row_h,
+        .tab => |id| if (calm) look.sidebar.calm_row_h else if (isTall(id)) look.sidebar.agent_row_h else look.sidebar.row_h,
     });
 }
 
@@ -162,7 +169,18 @@ pub fn titleRowH() f64 {
     return look.z(look.title_row.h);
 }
 
-pub const TitleButton = enum { new_tab, settings, history, awake, waiting, bell, chip0, chip1, chip2 };
+pub const TitleButton = enum { new_tab, settings, history, awake, waiting, bell, chip0, chip1, chip2, more };
+
+/// T1: settings, the bell and the account chips live behind one "..." button left of Stay Awake. Set by `titlerow.sync`.
+var calm_title = false;
+
+pub fn setCalmTitle(on: bool) void {
+    calm_title = on;
+}
+
+fn moreW() f64 {
+    return if (calm_title) look.z(look.title_row.button) else 0;
+}
 
 /// Where the horizontal tab strip begins: after the traffic lights.
 pub fn rowInsetX() f64 {
@@ -222,10 +240,12 @@ pub fn titleButtonW(b: TitleButton) f64 {
         .awake => if (awake_w > 0) awake_w else size,
         .history => if (history_w > 0) history_w else size,
         .waiting => chip_w,
-        .bell => bell_w,
-        .chip0 => if (chip_n > 0) size else 0,
-        .chip1 => if (chip_n > 1) size else 0,
-        .chip2 => if (chip_n > 2) size else 0,
+        .bell => if (calm_title) 0 else bell_w,
+        .chip0 => if (chip_n > 0 and !calm_title) size else 0,
+        .chip1 => if (chip_n > 1 and !calm_title) size else 0,
+        .chip2 => if (chip_n > 2 and !calm_title) size else 0,
+        .settings => if (calm_title) 0 else size,
+        .more => moreW(),
         else => size,
     };
 }
@@ -243,9 +263,11 @@ pub fn titleButtonX(width: f64, b: TitleButton) f64 {
     const gap = look.z(look.space.xs);
     const history = width - look.z(look.title_row.pad) - titleButtonW(.history);
     const awake = history - gap - titleButtonW(.awake);
-    const chip = awake - gap - chip_w;
+    const more = awake - gap - moreW();
+    const chip = (if (calm_title) more else awake) - gap - chip_w;
     const bell = (if (chip_w > 0) chip else awake) - gap - bell_w;
     return switch (b) {
+        .more => more,
         .history => history,
         .awake => awake,
         .waiting => chip,
@@ -263,7 +285,7 @@ pub fn titleButtonX(width: f64, b: TitleButton) f64 {
 pub fn stripRoomEnd(width: f64) f64 {
     const size = look.z(look.title_row.button);
     const gap = look.z(look.space.xs);
-    const settings_bare = titleButtonX(width, .awake) - (if (chip_w > 0) chip_w + gap else 0) - (if (bell_w > 0) bell_w + gap else 0) - gap - size;
+    const settings_bare = titleButtonX(width, .awake) - (if (calm_title) moreW() + gap else 0) - (if (chip_w > 0) chip_w + gap else 0) - (if (bell_w > 0) bell_w + gap else 0) - gap - size;
     return settings_bare - look.z(look.space.xl) - size - gap - chipsTotal();
 }
 
@@ -289,7 +311,7 @@ pub fn titleButtonAt(width: f64, x: f64, y: f64) ?TitleButton {
     const size = look.z(look.title_row.button);
     const top = (titleRowH() - size) / 2;
     if (y < top or y >= top + size) return null;
-    inline for (.{ TitleButton.new_tab, TitleButton.settings, TitleButton.history, TitleButton.awake, TitleButton.waiting, TitleButton.bell, TitleButton.chip0, TitleButton.chip1, TitleButton.chip2 }) |b| {
+    inline for (.{ TitleButton.new_tab, TitleButton.settings, TitleButton.history, TitleButton.awake, TitleButton.waiting, TitleButton.bell, TitleButton.chip0, TitleButton.chip1, TitleButton.chip2, TitleButton.more }) |b| {
         const bx = titleButtonX(width, b);
         const bw = titleButtonW(b);
         if (bw > 0 and x >= bx and x < bx + bw and !(b == .new_tab and plus_in_sidebar)) return b;
@@ -298,6 +320,21 @@ pub fn titleButtonAt(width: f64, x: f64, y: f64) ?TitleButton {
 }
 
 const t_rows = [_]ws.Row{ .{ .header = 1 }, .{ .tab = 2 }, .{ .tab = 3 } };
+
+test "T1: with the calm title only history, awake and the more button remain" {
+    defer setCalmTitle(false);
+    setCalmTitle(true);
+    try std.testing.expectEqual(@as(f64, 0), titleButtonW(.settings));
+    try std.testing.expectEqual(@as(f64, 0), titleButtonW(.bell));
+    setAccountChips(3);
+    defer setAccountChips(0);
+    try std.testing.expectEqual(@as(f64, 0), titleButtonW(.chip0));
+    try std.testing.expectEqual(@as(f64, 0), titleButtonW(.chip2));
+    try std.testing.expect(titleButtonW(.more) > 0);
+    const more = titleButtonX(900, .more);
+    try std.testing.expectEqual(titleButtonX(900, .awake) - 4 - titleButtonW(.more), more);
+    try std.testing.expectEqual(TitleButton.more, titleButtonAt(900, more + 3, 20).?);
+}
 
 test "an agent row is taller and moves the rows below it" {
     defer setTall(&.{});
@@ -644,4 +681,16 @@ test "title row buttons are in order: strip, plus, cog, name, cup, clock" {
     look.scale = 1.5;
     try std.testing.expectEqual(@as(f64, 60), titleRowH());
     try std.testing.expectEqual(@as(f64, 900 - 12 - 45), titleButtonX(900, .history));
+}
+
+test "R1: a calm row has the calm height, whatever the agent state" {
+    defer setCalm(false);
+    defer setTall(&.{});
+    setTall(&.{2});
+    setCalm(true);
+    try std.testing.expectEqual(look.z(look.sidebar.calm_row_h), rowHeight(&t_rows, 1));
+    try std.testing.expectEqual(look.z(look.sidebar.calm_row_h), rowHeight(&t_rows, 2));
+    setCalm(false);
+    try std.testing.expectEqual(look.z(look.sidebar.agent_row_h), rowHeight(&t_rows, 1));
+    try std.testing.expectEqual(look.z(look.sidebar.row_h), rowHeight(&t_rows, 2));
 }

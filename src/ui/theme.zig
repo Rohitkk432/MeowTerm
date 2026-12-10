@@ -159,6 +159,58 @@ pub const Palette = struct {
     }
 };
 
+/// K2 Midnight Ink (dark): the chrome colours of the mock scheme on top of a palette derived from the ink terminal colours.
+/// The ground behind the sidebar is #0d1017, the terminal card #151a24.
+pub fn ink(base: Palette) Palette {
+    var p = base;
+    const ground = Color.rgb(0x0d, 0x10, 0x17);
+    p.backdrop = ground;
+    p.sidebar = ground;
+    p.surface = Color.rgb(0x18, 0x1e, 0x2b);
+    p.surface_raised = Color.rgb(0x23, 0x2c, 0x3f);
+    p.surface_hover = p.surface.mix(0.5, p.surface_raised);
+    p.secondary = Color.rgb(0xae, 0xb7, 0xcb);
+    p.tertiary = Color.rgb(0x88, 0x92, 0xaa);
+    p.accent = Color.rgb(0x7a, 0xa2, 0xff);
+    p.accent_fg = Color.rgb(0x0b, 0x14, 0x12);
+    p.warning = Color.rgb(0xf2, 0xc3, 0x6b);
+    p.success = Color.rgb(0x7f, 0xd6, 0x9a);
+    p.danger = Color.rgb(0xff, 0x7f, 0x93);
+    p.group[7] = p.secondary;
+    return p;
+}
+
+/// S1: one ground for the sidebar and the gaps. A custom theme's own sidebar colour is the ground; otherwise it is the
+/// backdrop (darker than the terminal card on a dark theme, a step darker on a light one).
+pub fn calmGround(base: Palette, own_sidebar: bool) Palette {
+    var p = base;
+    if (own_sidebar) p.backdrop = p.sidebar else p.sidebar = p.backdrop;
+    return p;
+}
+
+test "calm ground is one colour for the sidebar and the backdrop" {
+    var ansi: [16]Color = undefined;
+    for (&ansi) |*c| c.* = Color.rgb(0x80, 0x80, 0x80);
+    const base = Palette.derive(Color.rgb(0x1e, 0x24, 0x28), Color.rgb(0xe6, 0xe9, 0xee), &ansi);
+    const p = calmGround(base, false);
+    try std.testing.expectEqual(p.sidebar, p.backdrop);
+    try std.testing.expect(p.sidebar.luminance() < p.background.luminance());
+    var own = base;
+    own.sidebar = Color.rgb(0x10, 0x10, 0x20);
+    try std.testing.expectEqual(own.sidebar, calmGround(own, true).backdrop);
+}
+
+test "Midnight Ink text reads at 4.5 on the card and on the ground" {
+    var ansi: [16]Color = undefined;
+    for (&ansi) |*c| c.* = Color.rgb(0x80, 0x80, 0x80);
+    const p = ink(Palette.derive(Color.rgb(0x15, 0x1a, 0x24), Color.rgb(0xe8, 0xec, 0xf6), &ansi));
+    for ([_]Color{ p.background, p.sidebar }) |bg| {
+        for ([_]Color{ p.text, p.secondary, p.tertiary, p.accent, p.warning, p.success, p.danger }) |fg| try std.testing.expect(ratio(fg, bg) >= 4.5);
+    }
+    try std.testing.expect(ratio(p.accent_fg, p.accent) >= 4.5);
+    try std.testing.expect(p.sidebar.luminance() < p.background.luminance());
+}
+
 test "violet-reverie derives the expected sidebar colors" {
     var ansi: [16]Color = undefined;
     for (&ansi) |*c| c.* = Color.rgb(0, 0, 0);

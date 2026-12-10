@@ -37,6 +37,7 @@ const usage = @import("usage.zig");
 const accounts = @import("accounts.zig");
 const multi = @import("multi.zig");
 const acctmap = @import("acctmap.zig");
+const acctswitch = @import("acctswitch.zig");
 const tally = @import("tally.zig");
 const restore_match = @import("restore_match.zig");
 const reported = @import("reported.zig");
@@ -456,6 +457,8 @@ pub const InboxItem = struct {
     group: groups.Group,
     /// When the state began; 0 when unknown.
     since: i64,
+    /// Claude: the extra login the agent runs under (1 and up), 0 for the main login or another agent.
+    acct: u8 = 0,
     /// The note from `meow status`, empty when none.
     note: [reported.max_text]u8 = undefined,
     note_len: u8 = 0,
@@ -486,7 +489,7 @@ fn itemOf(e: *const Entry, r: anytype, now: i64) InboxItem {
         .done => e.state.finished_at,
         .idle => e.state.idle_since,
     };
-    return withNote(.{ .uid = e.uid, .tab = e.tab, .pane = e.pane, .provider = r.provider, .group = g, .since = since }, reports.get(e.uid, e.pane));
+    return withNote(.{ .uid = e.uid, .tab = e.tab, .pane = e.pane, .provider = r.provider, .group = g, .since = since, .acct = if (r.provider == .claude and e.acct <= logins.n) e.acct else 0 }, reports.get(e.uid, e.pane));
 }
 
 fn reportItem(rp: *const reported.Report, tab: ws.Id) InboxItem {
@@ -548,7 +551,7 @@ pub fn inboxSignature() u64 {
         h: std.hash.Wyhash,
         fn add(self: *@This(), it: InboxItem) void {
             const prov: u64 = if (it.provider) |p| @intFromEnum(p) + 1 else 0;
-            self.h.update(std.mem.asBytes(&.{ it.uid, it.pane, @as(u64, @intFromEnum(it.group)), @as(u64, @bitCast(it.since)), prov }));
+            self.h.update(std.mem.asBytes(&.{ it.uid, it.pane, @as(u64, @intFromEnum(it.group)), @as(u64, @bitCast(it.since)), prov, @as(u64, it.acct) }));
             self.h.update(it.noteText());
         }
     };
@@ -743,8 +746,8 @@ pub fn tick() void {
     if (tick_count % 60 == 0 and applog.verbose) {
         const c = applog.counters;
         applog.debug("perf", "per minute: screen_reads={d} session_scans={d} git_spawns={d} wakeups={d} wakeups_posted={d} chromes={d} session_saves={d} usage_reads={d}", .{
-            c.screen_reads.swap(0, .monotonic),   c.session_scans.swap(0, .monotonic),   c.git_spawns.swap(0, .monotonic),
-            c.wakeups.swap(0, .monotonic),        c.wakeups_posted.swap(0, .monotonic), c.chromes.swap(0, .monotonic),
+            c.screen_reads.swap(0, .monotonic),  c.session_scans.swap(0, .monotonic),  c.git_spawns.swap(0, .monotonic),
+            c.wakeups.swap(0, .monotonic),       c.wakeups_posted.swap(0, .monotonic), c.chromes.swap(0, .monotonic),
             c.session_saves.swap(0, .monotonic), c.usage_reads.swap(0, .monotonic),
         });
     }
@@ -2128,12 +2131,20 @@ const RelaunchJob = struct {
     pid: i64,
     deadline: i64,
     stage: enum { wait_exit, typed },
+    /// Claude: the config folder the resumed session runs under; empty is the main login.
+    dir: [256]u8 = undefined,
+    dir_len: u16 = 0,
 };
 
 /// Kiro mode change (`--mode`) or Reload: leave the CLI with its own exit command, wait for the shell to
 /// have the terminal back, type the resume command. Only when the agent is idle (the queue waits otherwise).
 /// Unverified: that `/quit` (Kiro) and `/exit` (Claude) end the CLI at once in every state.
 fn startRelaunch(e: *Entry, kiro_mode: ?[]const u8) void {
+    // A reload keeps the login the tab runs under; a move names another one (`moveYes`).
+    startRelaunchAs(e, kiro_mode, if (e.reading()) |r| (if (r.provider == .claude) loginDirOf(e.acct) else null) else null);
+}
+
+fn startRelaunchAs(e: *Entry, kiro_mode: ?[]const u8, dir: ?[]const u8) void {
     const r = e.reading() orelse return;
     const id = r.sessionId() orelse {
         setNotice(e, "No session id yet. Try again in a moment.");
@@ -2146,6 +2157,10 @@ fn startRelaunch(e: *Entry, kiro_mode: ?[]const u8) void {
     const job = gpa.create(RelaunchJob) catch return;
     job.* = .{ .uid = e.uid, .pane = e.pane, .provider = r.provider, .id = undefined, .id_len = @intCast(id.len), .kiro_mode = undefined, .kiro_mode_len = 0, .pid = att.pid, .deadline = fsutil.now() + 10, .stage = .wait_exit };
     @memcpy(job.id[0..id.len], id);
+    if (dir) |d| if (d.len <= job.dir.len) {
+        @memcpy(job.dir[0..d.len], d);
+        job.dir_len = @intCast(d.len);
+    };
     if (kiro_mode) |m| if (m.len <= 8) {
         @memcpy(job.kiro_mode[0..m.len], m);
         job.kiro_mode_len = @intCast(m.len);
@@ -2184,6 +2199,7 @@ fn relaunchStep(ctx: ?*anyopaque) callconv(.c) void {
         .resume_existing = true,
         .mode = if (job.provider == .claude) claudeStartMode() else null,
         .kiro_mode = mode,
+        .config_dir = if (job.dir_len > 0) job.dir[0..job.dir_len] else null,
     }) catch return gpa.destroy(job);
     defer gpa.free(cmd);
     // The shell needs a moment to draw its prompt before the line goes in.
@@ -4233,8 +4249,26 @@ pub fn accountChip(w: *Win, tab: ws.Id) ?[]const u8 {
 pub fn accountChipOf(e: *const Entry) ?[]const u8 {
     if (!cfg().account_chip) return null;
     const r = e.reading() orelse return null;
+    if (r.provider != .claude) return null;
+    // With extra logins and a move or switch setting on, your own login gets a chip too, as the place to open that menu.
+    if (e.acct == 0) return if (cfg().account_everywhere and logins.n > 0 and (cfg().account_move or cfg().account_switch)) "main" else null;
+    if (e.acct > logins.n) return null;
+    return logins.items[e.acct - 1].nameText();
+}
+
+/// The name of the extra login the agent entry runs under, for the surfaces that carry no chip (status bar, palette, inbox);
+/// null for the main login, another agent, or with "Show logins everywhere" off.
+pub fn accountLabelOf(e: *const Entry) ?[]const u8 {
+    if (!cfg().account_everywhere) return null;
+    const r = e.reading() orelse return null;
     if (r.provider != .claude or e.acct == 0 or e.acct > logins.n) return null;
     return logins.items[e.acct - 1].nameText();
+}
+
+/// The same for a History row's login number (0 is the main login).
+pub fn accountLabelOfSlot(a: u8) ?[]const u8 {
+    if (!cfg().account_everywhere or a == 0 or a > logins.n) return null;
+    return logins.items[a - 1].nameText();
 }
 
 /// C8: the agent entry runs under a borrowed login and the badge setting is on.
@@ -4283,6 +4317,146 @@ pub fn openAccountTab(w: *Win, name: []const u8, sign_in: bool, create: bool) bo
 pub fn loginDirOf(a: u8) ?[]const u8 {
     if (a == 0 or a > logins.n) return null;
     return logins.items[a - 1].dirText();
+}
+
+/// A login a tab can move to or start on: your own (empty `dir`) or an extra one.
+pub const LoginTarget = struct {
+    name: [24]u8 = undefined,
+    name_len: u8 = 0,
+    dir: [256]u8 = undefined,
+    dir_len: u16 = 0,
+    multi: bool = false,
+
+    pub fn nameText(self: *const LoginTarget) []const u8 {
+        return self.name[0..self.name_len];
+    }
+    pub fn dirOpt(self: *const LoginTarget) ?[]const u8 {
+        return if (self.dir_len == 0) null else self.dir[0..self.dir_len];
+    }
+};
+
+const max_targets = multi.max_accounts + 1;
+var target_buf: [max_targets]LoginTarget = @splat(.{});
+var target_n: usize = 0;
+
+fn pushTarget(name: []const u8, dir: []const u8, is_multi: bool) void {
+    if (target_n >= max_targets or name.len > 24 or dir.len > 256) return;
+    const t = &target_buf[target_n];
+    @memcpy(t.name[0..name.len], name);
+    t.name_len = @intCast(name.len);
+    @memcpy(t.dir[0..dir.len], dir);
+    t.dir_len = @intCast(dir.len);
+    t.multi = is_multi;
+    target_n += 1;
+}
+
+/// Your own login first, then every extra login (the discovered ones, then claude-multi accounts not among them). Main thread
+/// only; the slice is valid until the next call.
+pub fn accountTargets() []const LoginTarget {
+    target_n = 0;
+    pushTarget("Your own login", "", false);
+    for (logins.list()) |*l| pushTarget(l.nameText(), l.dirText(), l.multi);
+    for (multi_all.list()) |*a| {
+        if (loginOfDir(a.dirText()) != 0) continue;
+        pushTarget(a.nameText(), a.dirText(), true);
+    }
+    return target_buf[0..target_n];
+}
+
+/// Where the tab's Claude stands for `acctswitch`: null when the tab has no Claude.
+pub fn accountTabState(e: *const Entry) ?acctswitch.Tab {
+    const r = e.reading() orelse return null;
+    if (r.provider != .claude) return null;
+    const signed_out = authOfSlot(.{ .p = .claude, .a = if (e.acct <= logins.n) e.acct else 0 }).status == .signed_out;
+    return .{ .claude = true, .has_session = r.sessionId() != null, .working = e.state.isWorking(), .signed_out = signed_out, .busy_job = e.busy_job };
+}
+
+/// The login of the tab's Claude is `t`.
+pub fn accountIsCurrent(e: *const Entry, t: *const LoginTarget) bool {
+    return acctswitch.sameLogin(loginDirOf(e.acct), t.dirOpt());
+}
+
+fn loginLabel(a: u8) []const u8 {
+    if (a == 0 or a > logins.n) return "your own login";
+    return logins.items[a - 1].nameText();
+}
+
+const MoveReq = struct {
+    uid: u64,
+    pane: ws.Id,
+    dir: [256]u8 = undefined,
+    dir_len: u16 = 0,
+    title_buf: [96]u8 = undefined,
+    body_buf: [420]u8 = undefined,
+    title: []const u8 = "",
+    body: []const u8 = "",
+};
+
+/// "Move session to account...": asks first (naming both logins), then restarts the tab's Claude under the target with
+/// `claude --resume <id>`, through the Reload path. Only when the agent is idle: a running turn is never cut short.
+pub fn moveToAccount(w: *Win, tab: ws.Id, k: usize) void {
+    if (!cfg().account_move) return;
+    const e = entryOfTab(w, tab) orelse return;
+    const ts = accountTargets();
+    if (k >= ts.len) return;
+    const t = accountTabState(e) orelse return;
+    const v = acctswitch.moveVerdict(t, loginDirOf(e.acct), ts[k].dirOpt());
+    if (v != .ok) return setNotice(e, acctswitch.moveNotice(v));
+    const req = gpa.create(MoveReq) catch return;
+    req.* = .{ .uid = e.uid, .pane = e.pane };
+    if (ts[k].dir_len > 0) {
+        @memcpy(req.dir[0..ts[k].dir_len], ts[k].dir[0..ts[k].dir_len]);
+        req.dir_len = ts[k].dir_len;
+    }
+    const from = loginLabel(e.acct);
+    const to = ts[k].nameText();
+    req.title = acctswitch.confirmTitle(&req.title_buf, from, to);
+    req.body = acctswitch.confirmBody(&req.body_buf, from, to);
+    overlay.confirm(w.ns, req.title, req.body, "Move", false, req, moveYes, moveNo);
+}
+
+fn moveNo(ctx: ?*anyopaque) void {
+    const req: *MoveReq = @ptrCast(@alignCast(ctx.?));
+    gpa.destroy(req);
+}
+
+fn moveYes(ctx: ?*anyopaque) void {
+    const req: *MoveReq = @ptrCast(@alignCast(ctx.?));
+    defer gpa.destroy(req);
+    const e = find(req.uid, req.pane) orelse return;
+    const dir: ?[]const u8 = if (req.dir_len == 0) null else req.dir[0..req.dir_len];
+    // The question stayed open for a while: look again before ending anything.
+    const t = accountTabState(e) orelse return;
+    const v = acctswitch.moveVerdict(t, loginDirOf(e.acct), dir);
+    if (v != .ok) return setNotice(e, acctswitch.moveNotice(v));
+    applog.info("agent", "account: move restart started (to {s})", .{if (dir == null) "own login" else "extra login"});
+    setNotice(e, "Restarting under the other account.");
+    startRelaunchAs(e, null, dir);
+}
+
+/// "Switch account": a new tab on login `k`, for a tab that is signed out or has no session. Starts nothing in the old tab.
+pub fn switchToAccount(w: *Win, tab: ws.Id, k: usize) void {
+    if (!cfg().account_switch) return;
+    const ts = accountTargets();
+    if (k >= ts.len) return;
+    const t = &ts[k];
+    applog.info("agent", "account: new tab on {s}", .{if (t.dir_len == 0) "own login" else "extra login"});
+    if (t.dir_len == 0) {
+        _ = startInNewTab(w, .claude, w.model.activeCwd(tab), null) catch {};
+        return;
+    }
+    if (t.multi and multiBin() != null) {
+        _ = openAccountTab(w, t.nameText(), false, false);
+        return;
+    }
+    if (!mayStart(w)) return;
+    const created = w.model.newTab(.{ .cwd = w.model.activeCwd(tab) orelse w.model.folder orelse runtime.defaultFolder(), .focus = true, .where = .end }) catch return;
+    window.changed(w);
+    var l = defaultLaunch(.claude);
+    l.config_dir = t.dirOpt();
+    const cmd = control.command(gpa, l) catch return;
+    defer gpa.free(cmd);
+    typeLineLater(w.uid, created.pane, cmd, 450);
 }
 
 pub fn loginCount() u8 {
@@ -4412,6 +4586,8 @@ fn loginsDone(ctx: ?*anyopaque) callconv(.c) void {
         extra_auth[i] = acctmap.carry(AuthState, old_auth[k], i, k);
     };
     tally_reset = true;
+    // An open History popover re-reads the login count (second chip row) and resizes.
+    if (on_history) |f| f();
     applog.info("accounts", "extra Claude logins: {d} found", .{logins.n});
     if (!u.test_mode) for (logins.list(), 0..) |_, i| {
         if (extra_auth[i].checked_at == 0) authRefreshFor(.{ .p = .claude, .a = @intCast(i + 1) }, false);

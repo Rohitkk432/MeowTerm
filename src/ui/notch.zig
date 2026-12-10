@@ -20,6 +20,7 @@ const meter = @import("../agent/meter.zig");
 const state = @import("../agent/state.zig");
 const fsutil = @import("../agent/fsutil.zig");
 const runtime = @import("../ghostty/runtime.zig");
+const sysrate = @import("../app/sysrate.zig");
 
 const Provider = manager.Provider;
 const Slot = manager.Slot;
@@ -42,6 +43,11 @@ fn same(a: Slot, b: Slot) bool {
 
 fn z(v: f64) f64 {
     return look.z(v);
+}
+
+/// The hover card's sizes: smaller, font too, with "compact-usage".
+fn cz(v: f64) f64 {
+    return look.z(v) * sysrate.cardScale(runtime.settings.compact_usage);
 }
 
 /// C4: the notch shows your own Claude, Codex and Kiro. The other Claude logins show in Claude's hover card, unless the
@@ -298,7 +304,7 @@ fn show(ns: objc.Object, view: objc.Object) void {
     const rr = inline_rect orelse (ringRect(b, p) orelse return);
     const hb = overlay.hostFor(ns) orelse return;
     const a = overlay.rectToHost(hb, view, rr);
-    card_w = z(264);
+    card_w = cz(264);
     card_h = layoutCard(p, null);
     overlay.showCard(ns, a, card_w, card_h, &card_ops);
 }
@@ -356,52 +362,52 @@ fn layoutCard(p: Slot, body: ?u.Rect) f64 {
     const pal = window.palette;
     const ms = manager.meterOfSlot(p);
     const now = fsutil.now();
-    const pad = z(card_pad);
+    const pad = cz(card_pad);
     const x = if (body) |bd| bd.x + pad else 0;
     const w = if (body) |bd| bd.w - 2 * pad else 0;
     const y0 = if (body) |bd| bd.y + pad else pad;
     var y = y0;
     // Header: logo, "<Agent> Usage", account line.
     if (body != null) {
-        draw.providerMark(p.p, x + z(11), y + z(head_h) / 2, z(22), white, agentbar.providerColor(p.p));
+        draw.providerMark(p.p, x + cz(11), y + cz(head_h) / 2, cz(22), white, agentbar.providerColor(p.p));
         var tb: [64]u8 = undefined;
         var nb: [48]u8 = undefined;
         const title = std.fmt.bufPrint(&tb, "{s} Usage", .{manager.slotName(&nb, p)}) catch "";
         const sub = subtitle(p);
         if (sub.len > 0) {
-            draw.textMid(title, x + z(30), y + z(11), w - z(30), z(15), white, .semibold);
-            draw.textMid(sub, x + z(30), y + z(28), w - z(30), z(11), grey, .regular);
-        } else draw.textMid(title, x + z(30), y + z(head_h) / 2, w - z(30), z(15), white, .semibold);
+            draw.textMid(title, x + cz(30), y + cz(11), w - cz(30), cz(15), white, .semibold);
+            draw.textMid(sub, x + cz(30), y + cz(28), w - cz(30), cz(11), grey, .regular);
+        } else draw.textMid(title, x + cz(30), y + cz(head_h) / 2, w - cz(30), cz(15), white, .semibold);
     }
-    y += z(head_h) + z(10);
+    y += cz(head_h) + cz(10);
     if (ms.reading) |rd| {
         if (rd.signed_out) {
             y = message(body, x, y, w, signedOutText(p));
         } else if (rd.n == 0) {
             y = message(body, x, y, w, "No plan limits to show");
         } else for (rd.list(), 0..) |win, i| {
-            if (i > 0) y += z(block_gap);
+            if (i > 0) y += cz(block_gap);
             if (body != null) {
                 var rb: [64]u8 = undefined;
                 const rt = resetLine(&rb, win.resets_at, now);
-                const rw = draw.textWidth(rt, z(11), .regular);
-                draw.textMid(win.text(), x, y + z(8), w - rw - z(8), z(12), white, .semibold);
-                draw.textMid(rt, x + w - rw, y + z(8), rw + 2, z(11), grey, .regular);
-                bar(.{ .x = x, .y = y + z(20), .w = w, .h = z(5) }, win.used, pal);
+                const rw = draw.textWidth(rt, cz(11), .regular);
+                draw.textMid(win.text(), x, y + cz(8), w - rw - cz(8), cz(12), white, .semibold);
+                draw.textMid(rt, x + w - rw, y + cz(8), rw + 2, cz(11), grey, .regular);
+                bar(.{ .x = x, .y = y + cz(20), .w = w, .h = cz(5) }, win.used, pal);
                 var ub: [48]u8 = undefined;
                 const used = std.math.clamp(win.used, 0, 100);
                 const line = std.fmt.bufPrint(&ub, "{d:.0}% Used \u{b7} {d:.0}% left", .{ used, 100 - used }) catch "";
-                draw.textMid(line, x, y + z(38), w, z(11), white, .medium);
+                draw.textMid(line, x, y + cz(38), w, cz(11), white, .medium);
             }
-            y += z(block_h) - z(4);
+            y += cz(block_h) - cz(4);
         }
         if (now - ms.at > meter.stale_secs) {
-            y += z(10);
+            y += cz(10);
             if (body != null) {
                 var sb: [40]u8 = undefined;
-                draw.textMid(std.fmt.bufPrint(&sb, "Last read {d} min ago", .{@divFloor(now - ms.at, 60)}) catch "", x, y + z(6), w, z(11), grey, .regular);
+                draw.textMid(std.fmt.bufPrint(&sb, "Last read {d} min ago", .{@divFloor(now - ms.at, 60)}) catch "", x, y + cz(6), w, cz(11), grey, .regular);
             }
-            y += z(14);
+            y += cz(14);
         }
     } else if (ms.busy) {
         y = message(body, x, y, w, "Reading usage\u{2026}");
@@ -415,18 +421,18 @@ fn layoutCard(p: Slot, body: ?u.Rect) f64 {
         y = message(body, x, y, w, "Reading usage\u{2026}");
     }
     if (p.p == .kiro) {
-        y += z(8);
+        y += cz(8);
         if (body != null) {
-            draw.textMid("Read on hover, at most every 15 min.", x, y + z(6), w, z(10), grey, .regular);
-            draw.textMid("Each read can use Kiro credits.", x, y + z(20), w, z(10), grey, .regular);
+            draw.textMid("Read on hover, at most every 15 min.", x, y + cz(6), w, cz(10), grey, .regular);
+            draw.textMid("Each read can use Kiro credits.", x, y + cz(20), w, cz(10), grey, .regular);
         }
-        y += z(28);
+        y += cz(28);
     }
     y = otherAccounts(p, body, x, y, w, pal);
     // A hint that the card opens the Usage window.
-    y += z(8);
-    if (body != null) draw.textMid("Click for limits and breakdown", x, y + z(6), w, z(10), grey, .regular);
-    y += z(16);
+    y += cz(8);
+    if (body != null) draw.textMid("Click for limits and breakdown", x, y + cz(6), w, cz(10), grey, .regular);
+    y += cz(16);
     return y - y0 + 2 * pad;
 }
 
@@ -443,9 +449,9 @@ fn otherAccounts(p: Slot, body: ?u.Rect, x: f64, y_in: f64, w: f64, pal: theme.P
         const s = Slot{ .p = .claude, .a = a };
         if (!manager.slotShown(s)) continue;
         if (!any) {
-            y += z(10);
+            y += cz(10);
             if (body != null) draw.fillRect(.{ .x = x, .y = y, .w = w, .h = look.stroke.hairline }, theme.Color.rgb(0xff, 0xff, 0xff), 0.12);
-            y += z(8);
+            y += cz(8);
             any = true;
         }
         if (body != null) {
@@ -454,12 +460,12 @@ fn otherAccounts(p: Slot, body: ?u.Rect, x: f64, y_in: f64, w: f64, pal: theme.P
             const ms = manager.meterOfSlot(s);
             var tb: [48]u8 = undefined;
             const right: []const u8 = if (ms.reading) |rd| (if (rd.signed_out) "signed out" else if (rd.main()) |f| (std.fmt.bufPrint(&tb, "{d:.0}% used", .{f * 100}) catch "") else "no limits") else if (manager.authOfSlot(s).status == .signed_out) "signed out" else "reading\u{2026}";
-            const rw = draw.textWidth(right, z(11), .regular);
-            draw.textMid(nm, x, y + z(8), w - rw - z(8), z(12), white, .semibold);
-            draw.textMid(right, x + w - rw, y + z(8), rw + 2, z(11), grey, .regular);
-            if (ms.reading) |rd| if (rd.main()) |f| bar(.{ .x = x, .y = y + z(20), .w = w, .h = z(4) }, f * 100, pal);
+            const rw = draw.textWidth(right, cz(11), .regular);
+            draw.textMid(nm, x, y + cz(8), w - rw - cz(8), cz(12), white, .semibold);
+            draw.textMid(right, x + w - rw, y + cz(8), rw + 2, cz(11), grey, .regular);
+            if (ms.reading) |rd| if (rd.main()) |f| bar(.{ .x = x, .y = y + cz(20), .w = w, .h = cz(4) }, f * 100, pal);
         }
-        y += z(acct_row_h);
+        y += cz(acct_row_h);
     }
     return y;
 }
@@ -468,11 +474,11 @@ fn message(body: ?u.Rect, x: f64, y: f64, w: f64, text: []const u8) f64 {
     if (body != null) {
         // "Reading usage..." gets a small loader. It advances whenever the card redraws; no timer runs for it.
         const loading = std.mem.startsWith(u8, text, "Reading");
-        if (loading) draw.spinner(x + z(7), y + z(msg_h) / 2, z(12), grey, if (overlay.reduceMotion()) 0 else @import("rowanim.zig").spinnerStep(u.nowMs()));
-        const off: f64 = if (loading) z(20) else 0;
-        draw.textMid(text, x + off, y + z(msg_h) / 2, w - off, z(12), grey, .regular);
+        if (loading) draw.spinner(x + cz(7), y + cz(msg_h) / 2, cz(12), grey, if (overlay.reduceMotion()) 0 else @import("rowanim.zig").spinnerStep(u.nowMs()));
+        const off: f64 = if (loading) cz(20) else 0;
+        draw.textMid(text, x + off, y + cz(msg_h) / 2, w - off, cz(12), grey, .regular);
     }
-    return y + z(msg_h);
+    return y + cz(msg_h);
 }
 
 pub fn bar(r: u.Rect, used: f64, pal: theme.Palette) void {

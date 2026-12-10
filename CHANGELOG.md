@@ -2,6 +2,27 @@
 
 All notable changes to MeowTerm are recorded here. The version is set in `build.zig.zon`.
 
+## 0.7.0
+
+Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install this update from Settings > Updates.
+
+### Added
+
+- Redesign: calm two-line sidebar rows, a terminal card inset from the window edge with a tone shift behind it, a one-line title row (name on the left, folder in grey on the right), and a merged agent bar with three facts.
+- Midnight Ink is the default colour scheme. Themes you chose yourself are not changed.
+- In-app rename, confirmation cards with a danger button, context menus with icons and shortcuts, themed pill buttons, switches and fields, and overlay scrollers.
+- Brand tile icons for agents, smaller usage cards, and a System usage badge (CPU and memory) with its hover card in the sidebar footer.
+- Claude accounts are visible everywhere: agent bar, usage, sidebar rows, History, palette and inbox. Move Session to Account continues an existing Claude session under another login, and Switch Account changes the account of a tab. Each is a separate setting.
+- History popover, 680 points wide, with a detail pane, created and updated times, grouping by folder, agent and login chips, hover actions, and an empty state for each agent.
+
+### Changed
+
+- The bottom status bar is removed and no longer reserves space.
+
+### Notes
+
+- `claude-multi` is not included in the 0.7.0 DMG. Redistribution of that binary is not yet cleared with its owner. Without it the Settings card offers no Install button, and accounts are found when `claude-multi` is already installed.
+
 ## 0.6.0
 
 Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install this update from Settings > Updates.
@@ -25,10 +46,6 @@ Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Ve
 
 - The notification permission is no longer requested at launch. It is requested once from the Welcome permissions step.
 - Each new surface has its own setting.
-
-### Fixed
-
-- Review fixes from the code review rounds r3-1 to r3-3.
 
 ### Notes
 

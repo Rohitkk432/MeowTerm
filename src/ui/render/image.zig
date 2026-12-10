@@ -98,6 +98,7 @@ pub fn load(fv: *fv_mod.FileView) void {
     const image = u.obj(img);
     const size = image.getProperty(u.Size, "size");
     const scroll = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = 100, .h = 100 }});
+    u.overlayScroller(scroll);
     const clip = clip_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = 100, .h = 100 }});
     scroll.msgSend(void, "setContentView:", .{clip.value});
     scroll.msgSend(void, "setDrawsBackground:", .{false});

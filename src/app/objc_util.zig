@@ -136,3 +136,12 @@ pub fn closeOnCmdW(self: Id, _: Sel, ev: Id) callconv(.c) bool {
     obj(win).msgSend(void, "performClose:", .{@as(?*anyopaque, null)});
     return true;
 }
+
+/// N5: set from the `overlay-scrollers` setting when the config loads.
+pub var overlay_scrollers = true;
+
+/// The thin overlay scroller on a scroll view (NSScrollerStyleOverlay = 1), whatever the system's own scroll bar setting is.
+/// A view made before the setting changed keeps its style until it is made again.
+pub fn overlayScroller(sv: objc.Object) void {
+    if (overlay_scrollers) sv.msgSend(void, "setScrollerStyle:", .{@as(i64, 1)});
+}

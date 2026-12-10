@@ -844,12 +844,15 @@ pub fn layoutRoot(w: *Win) void {
 /// The sidebar and the terminal column are rounded cards with a hairline edge (radius.panel, 14 at 100 percent).
 fn styleCards(w: *Win) void {
     const edge = draw.col(palette.text, look.alpha.border).getProperty(?*anyopaque, "CGColor");
-    for ([_]objc.Object{ w.side, w.column }) |v| {
+    // S1: the sidebar is the window's ground (no card, no border); only the terminal column is a card, without a line.
+    const calm = runtime.settings.calm_card;
+    for ([_]objc.Object{ w.side, w.column }, 0..) |v, i| {
         v.msgSend(void, "setWantsLayer:", .{true});
         const l = v.getProperty(objc.Object, "layer");
-        l.msgSend(void, "setCornerRadius:", .{look.z(look.radius.panel)});
+        const flat = calm and i == 0;
+        l.msgSend(void, "setCornerRadius:", .{if (flat) 0 else look.z(look.radius.panel)});
         l.msgSend(void, "setMasksToBounds:", .{true});
-        l.msgSend(void, "setBorderWidth:", .{look.stroke.hairline});
+        l.msgSend(void, "setBorderWidth:", .{if (calm) 0 else look.stroke.hairline});
         l.msgSend(void, "setBorderColor:", .{edge});
     }
     placeShadows(w);
@@ -871,7 +874,7 @@ pub fn placeShadows(w: *Win) void {
         sh.msgSend(void, "setFrame:", .{f});
         sh.msgSend(void, "setCornerRadius:", .{look.z(look.radius.panel)});
         sh.msgSend(void, "setBackgroundColor:", .{draw.col(palette.background, 1).getProperty(?*anyopaque, "CGColor")});
-        sh.msgSend(void, "setShadowOpacity:", .{@as(f32, @floatCast(if (palette.is_light) look.shadow.e1_light else look.shadow.e1_dark))});
+        sh.msgSend(void, "setShadowOpacity:", .{@as(f32, @floatCast(if (runtime.settings.calm_card) 0 else if (palette.is_light) look.shadow.e1_light else look.shadow.e1_dark))});
         sh.msgSend(void, "setShadowRadius:", .{look.z(look.shadow.e1_radius)});
         sh.msgSend(void, "setShadowOffset:", .{u.Size{ .w = 0, .h = -look.z(look.shadow.e1_dy) }});
         sh.msgSend(void, "setShadowColor:", .{u.nsColor(0, 0, 0, 1).getProperty(?*anyopaque, "CGColor")});
@@ -1106,6 +1109,14 @@ fn splitThickness(_: u.Id, _: u.Sel) callconv(.c) f64 {
     return look.z(look.space.panel_inset);
 }
 
+/// "quiet-divider": no bar and no grip dot between the sidebar and the terminal, only the sidebar's own ground. The divider
+/// keeps its thickness and stays draggable, with the system resize cursor over it, so resizing works as before.
+fn splitDrawDivider(self: u.Id, _: u.Sel, r: u.Rect) callconv(.c) void {
+    if (runtime.settings.quiet_divider and runtime.settings.vertical_tabs) // With "calm-card" off the sidebar is a card on the backdrop, so the gap keeps the backdrop colour.
+        return draw.fillRect(r, if (runtime.settings.calm_card) palette.sidebar else palette.backdrop, 1);
+    u.obj(self).msgSendSuper(u.cls("NSSplitView"), void, "drawDividerInRect:", .{r});
+}
+
 fn splitDividerColor(_: u.Id, _: u.Sel) callconv(.c) u.Id {
     return draw.col(palette.backdrop, 1).value;
 }
@@ -1325,6 +1336,7 @@ fn defineClasses() void {
     split_class = u.defineClass("NSSplitView", "MTSplit", null, .{
         .{ "dividerColor", splitDividerColor },
         .{ "dividerThickness", splitThickness },
+        .{ "drawDividerInRect:", splitDrawDivider },
     }, null);
     container_class = u.defineClass("NSView", "MTContainer", "mt_win", .{
         .{ "resizeSubviewsWithOldSize:", containerResize },

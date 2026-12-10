@@ -240,6 +240,30 @@ pub fn popoverRect(anchor: Rect, w: f64, h: f64, bounds: Rect, align_right: bool
 }
 
 /// The history panel: `min(380, max(window - 16, 200))` wide (Layout.Window).
+/// P1: the History card under its button.
+pub const history_dropdown_w: f64 = 340;
+
+/// P1: the dropdown's rectangle in a window of `win_w` x `win_h`: its right edge is the History button's (`edge`), it
+/// stays 8 points inside the window, and it is at most 520 tall and never below the bottom margin.
+pub fn dropdownRect(win_w: f64, win_h: f64, top: f64, button_right: f64, lines: usize) Rect {
+    const hl = @import("history_layout.zig");
+    const cw = @min(history_dropdown_w, @max(win_w - 16, 200));
+    const maxh = @max(0, @min(520, win_h - top - hl.panel_bottom_margin));
+    return .{ .x = std.math.clamp(button_right - cw, 8, @max(8, win_w - cw - 8)), .y = top, .w = cw, .h = hl.panelHeight(lines, maxh) };
+}
+
+/// H2: the wide History popover. Its right edge is the History button's (`button_right`); it stays 8 points inside the
+/// window, is at most 520 tall, and with a detail pane at least `pane_min_h` tall when the window has the room.
+pub fn wideHistoryRect(win_w: f64, win_h: f64, top: f64, button_right: f64, lines: usize, extra_top: f64, extra_empty: f64) Rect {
+    const hl = @import("history_layout.zig");
+    const cw = hl.popWidth(win_w);
+    const room = win_h - top - hl.panel_bottom_margin;
+    const maxh = @max(0, @min(520, room));
+    var h = hl.panelHeightEx(lines, maxh, extra_top, extra_empty);
+    if (hl.popHasPane(cw)) h = @max(h, @min(hl.pane_min_h, maxh));
+    return .{ .x = std.math.clamp(button_right - cw, 8, @max(8, win_w - cw - 8)), .y = top, .w = cw, .h = h };
+}
+
 pub fn historyPanelWidth(window_w: f64) f64 {
     return @min(380, @max(window_w - 16, 200));
 }
@@ -432,4 +456,40 @@ test "mark progress eases out and reduce motion shows it at once" {
     try std.testing.expect(markProgress(90, false) > 0.5);
     try std.testing.expectEqual(@as(f64, 1), markProgress(180, false));
     try std.testing.expectEqual(@as(f64, 1), markProgress(0, true));
+}
+
+test "P1: the dropdown follows its button, stays inside the window and shrinks in a narrow or short one" {
+    const wide = dropdownRect(1200, 800, 40, 900, 5);
+    try std.testing.expectEqual(@as(f64, 560), wide.x);
+    try std.testing.expectEqual(@as(f64, 340), wide.w);
+    // A button near the left edge clamps to 8 points.
+    try std.testing.expectEqual(@as(f64, 8), dropdownRect(1200, 800, 40, 100, 5).x);
+    // A button past the right edge clamps so the card ends 8 points inside.
+    const right = dropdownRect(1200, 800, 40, 1500, 5);
+    try std.testing.expectEqual(@as(f64, 1200 - 340 - 8), right.x);
+    // A 300 wide window: the card is window less 16, but not under 200.
+    try std.testing.expectEqual(@as(f64, 284), dropdownRect(300, 800, 40, 300, 5).w);
+    try std.testing.expectEqual(@as(f64, 200), dropdownRect(150, 800, 40, 150, 5).w);
+    // Many lines never exceed 520, nor the room under the title row.
+    try std.testing.expect(dropdownRect(1200, 800, 40, 900, 500).h <= 520);
+    try std.testing.expect(dropdownRect(1200, 200, 40, 900, 500).h <= 200 - 40);
+}
+
+test "H2: the wide popover follows its button, clamps to the window and keeps room for the pane" {
+    const r = wideHistoryRect(1400, 800, 40, 1300, 3, 0, 0);
+    try std.testing.expectEqual(@as(f64, 680), r.w);
+    try std.testing.expectEqual(@as(f64, 620), r.x);
+    try std.testing.expect(r.h >= 320);
+    // A small window: the card is the window less 16 and has no pane, so it hugs its rows.
+    const small = wideHistoryRect(400, 600, 40, 400, 1, 0, 0);
+    try std.testing.expectEqual(@as(f64, 384), small.w);
+    try std.testing.expect(small.h < 320);
+    try std.testing.expectEqual(@as(f64, 8), small.x);
+    // Never taller than the room under the title row.
+    try std.testing.expect(wideHistoryRect(1400, 300, 40, 1300, 100, 0, 0).h <= 300 - 40);
+}
+
+test "wide history rect never has a negative height in a tiny window" {
+    const r = wideHistoryRect(600, 60, 50, 590, 3, 0, 0);
+    try std.testing.expect(r.h >= 0);
 }

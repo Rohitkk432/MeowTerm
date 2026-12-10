@@ -86,6 +86,56 @@ pub fn roundedFont(size: f64, weight: f64) objc.Object {
     return if (f.value == null) base else f;
 }
 
+/// The text of a boxed rename field sits `inset_x` from the box edge, not on it (R4-12).
+pub const inset_x: f64 = 6;
+var inset_class: ?objc.Class = null;
+
+fn insetRect(self: u.Id, r: u.Rect) u.Rect {
+    const sup = u.obj(self).msgSendSuper(u.cls("NSTextFieldCell"), u.Rect, "drawingRectForBounds:", .{r});
+    return .{ .x = sup.x + inset_x, .y = sup.y, .w = @max(0, sup.w - inset_x), .h = sup.h };
+}
+
+fn insetDrawingRect(self: u.Id, _: u.Sel, r: u.Rect) callconv(.c) u.Rect {
+    return insetRect(self, r);
+}
+
+fn insetSelect(self: u.Id, _: u.Sel, r: u.Rect, view: u.Id, editor: u.Id, delegate: u.Id, start: i64, len: i64) callconv(.c) void {
+    u.obj(self).msgSendSuper(u.cls("NSTextFieldCell"), void, "selectWithFrame:inView:editor:delegate:start:length:", .{ insetRect(self, r), view, editor, delegate, start, len });
+}
+
+fn insetEdit(self: u.Id, _: u.Sel, r: u.Rect, view: u.Id, editor: u.Id, delegate: u.Id, event: u.Id) callconv(.c) void {
+    u.obj(self).msgSendSuper(u.cls("NSTextFieldCell"), void, "editWithFrame:inView:editor:delegate:event:", .{ insetRect(self, r), view, editor, delegate, event });
+}
+
+/// Gives the field's cell a left inset: the cell becomes an instance of a subclass with no ivars of its own (isa swap), so
+/// nothing is allocated and nothing needs freeing.
+fn insetCell(field: objc.Object) void {
+    if (inset_class == null) inset_class = u.defineClass("NSTextFieldCell", "MTInsetCell", null, .{
+        .{ "drawingRectForBounds:", insetDrawingRect },
+        .{ "selectWithFrame:inView:editor:delegate:start:length:", insetSelect },
+        .{ "editWithFrame:inView:editor:delegate:event:", insetEdit },
+    }, null);
+    const cell = field.getProperty(objc.Object, "cell");
+    if (cell.value == null) return;
+    // Only a plain NSTextFieldCell may be swapped: a search or secure field's cell has ivars the subclass does not know.
+    if (objc.c.object_getClass(cell.value) != u.cls("NSTextFieldCell").value) return;
+    _ = objc.c.object_setClass(cell.value, inset_class.?.value);
+}
+
+/// N1: a rename field in the theme's own look: a rounded raised ground, the rounded face, no bezel. The caller turns it
+/// on with the `inline-rename` setting; the native look stays when it is off.
+pub fn styleInlineField(field: objc.Object, p: theme.Palette, size: f64, inset: bool) void {
+    if (inset) insetCell(field);
+    field.msgSend(void, "setDrawsBackground:", .{false});
+    field.msgSend(void, "setBezeled:", .{false});
+    field.msgSend(void, "setBordered:", .{false});
+    field.msgSend(void, "setFont:", .{roundedFont(size, 0.3).value});
+    field.msgSend(void, "setWantsLayer:", .{true});
+    const l = field.getProperty(objc.Object, "layer");
+    l.msgSend(void, "setCornerRadius:", .{@as(f64, 6)});
+    l.msgSend(void, "setBackgroundColor:", .{col(p.surface_raised, 1).getProperty(?*anyopaque, "CGColor")});
+}
+
 const AttrKey = struct { size: f64, c: theme.Color, face: Face };
 const attr_slots = 32;
 var attr_keys: [attr_slots]?AttrKey = @splat(null);

@@ -10,6 +10,7 @@ const objc = u.objc;
 const look = @import("look.zig");
 const draw = @import("draw.zig");
 const window = @import("window.zig");
+const acctmenu = @import("acctmenu.zig");
 const overlay = @import("overlay.zig");
 const settings = @import("settings.zig");
 const panel = @import("panel.zig");
@@ -205,12 +206,14 @@ fn build(w: *Win, e: *manager.Entry, width: f64, f: *Frame) void {
     const now = fsutil.now();
     const mid = r.modeId() orelse (if (r.provider == .claude) "default" else "vibe");
     const pend_mode = e.pending.value(.mode);
+    // G1: model, plan usage and context stay on the line; the rest is behind the "..." button.
+    const calm = runtime.settings.calm_agent_bar;
     setStr(&f.mode, &f.mode_len, "{s}{s}", .{ control.modeTitle(r.provider, pend_mode orelse mid), if (pend_mode != null or e.busy_job) " · pending" else "" });
-    f.input.set(.mode, chipW(f.mode[0..f.mode_len], true), chipW("", false));
+    if (!calm) f.input.set(.mode, chipW(f.mode[0..f.mode_len], true), chipW("", false));
     const pend_model = e.pending.value(.model);
     setStr(&f.model, &f.model_len, "{s}{s}", .{ pend_model orelse (r.modelName() orelse "Model"), if (pend_model != null) " · pending" else "" });
     f.input.set(.model, @min(chipW(f.model[0..f.model_len], true), z(220)), chipW("", false));
-    if (r.effortName() != null or e.pending.value(.effort) != null) {
+    if (!calm and (r.effortName() != null or e.pending.value(.effort) != null)) {
         const pe = e.pending.value(.effort);
         setStr(&f.effort, &f.effort_len, "Effort: {s}{s}", .{ pe orelse r.effortName().?, if (pe != null) " · pending" else "" });
         f.input.set(.effort, chipW(f.effort[0..f.effort_len], true), chipW("", false));
@@ -219,7 +222,7 @@ fn build(w: *Win, e: *manager.Entry, width: f64, f: *Frame) void {
         f.notice = true;
         setStr(&f.session, &f.session_len, "{s}", .{n});
     } else if (r.sessionId()) |id| setStr(&f.session, &f.session_len, "{s}", .{id});
-    if (f.session_len > 0) f.input.set(.session, draw.textWidth(f.session[0..f.session_len], z(look.font.caption), .mono) + z(34), z(34));
+    if (f.session_len > 0 and !(calm and !f.notice)) f.input.set(.session, draw.textWidth(f.session[0..f.session_len], z(look.font.caption), .mono) + z(34), z(34));
     if (r.context) |ctx| {
         f.context = ctx;
         const cw = z(look.agent_bar.ctx_bar_x + look.agent_bar.ctx_bar_w + look.agent_bar.ctx_pct_gap + look.agent_bar.ctx_pct_w);
@@ -231,10 +234,12 @@ fn build(w: *Win, e: *manager.Entry, width: f64, f: *Frame) void {
         f.input.set(.account, aw, aw);
     }
     const btn = z(look.agent_bar.control_h);
-    if (r.provider == .claude) f.input.set(.remote, btn, btn);
+    if (r.provider == .claude and !calm) f.input.set(.remote, btn, btn);
     if (r.working) f.input.set(.stop, btn, btn);
-    f.input.set(.reload, btn, btn);
-    f.input.set(.awake, btn, btn);
+    if (calm) f.input.set(.more, btn, btn) else {
+        f.input.set(.reload, btn, btn);
+        f.input.set(.awake, btn, btn);
+    }
     if (!e.pending.isEmpty()) {
         setStr(&f.queue, &f.queue_len, "Queued", .{});
         f.input.set(.queue, draw.textWidth("Queued", z(look.font.caption), .regular) + z(16), z(16));
@@ -331,6 +336,7 @@ fn drawBar(w: *Win, e: *manager.Entry, b: u.Rect, p: theme.Palette) void {
             .remote => iconButton(it.x, it.w, cy, "antenna.radiowaves.left.and.right", hot, r.remote),
             .stop => iconButton(it.x, it.w, cy, "stop.circle", hot, false),
             .reload => iconButton(it.x, it.w, cy, "arrow.clockwise", hot, false),
+            .more => iconButton(it.x, it.w, cy, "ellipsis", hot, false),
             .awake => iconButton(it.x, it.w, cy, if (manager.awake_state == .holding) "cup.and.heat.waves" else "cup.and.saucer", hot, manager.awake_state == .holding),
             .gauge => iconButton(it.x, it.w, cy, "gauge.with.dots.needle.33percent", hot, false),
             .meters => {},
@@ -727,6 +733,7 @@ fn barClick(w: *Win, e: *manager.Entry, part: Part, at: u.Point, view_u: u.Id) v
             for (levels, 0..) |l, i| items[i] = .{ .title = l, .tag = T_EFFORT + @as(i64, @intCast(i)), .checked = if (r.effortName()) |cur| std.mem.eql(u8, cur, l) else false };
             popUp(w, view, at, items[0..levels.len]);
         },
+        .more => moreMenu(w, view, at, e, r),
         .session => manager.copyResume(e),
         .remote => manager.toggleRemote(e),
         .stop => manager.stop(e),
@@ -738,7 +745,8 @@ fn barClick(w: *Win, e: *manager.Entry, part: Part, at: u.Point, view_u: u.Id) v
             popUp(w, view, at, &items);
         },
         .context => {},
-        .gauge, .meters, .account => {},
+        .account => accountMenu(w, view, at, e),
+        .gauge, .meters => {},
         .usage => manager.requestUsageFor(manager.slotOfEntry(e)), // a click asks for a fresh reading; the card opens on hover
         .queue => {
             var items: [1]overlay.Item = .{.{ .title = "Picks wait until the turn ends", .enabled = false }};
@@ -790,9 +798,76 @@ fn popUp(w: *Win, view: objc.Object, at: u.Point, items: []const overlay.Item) v
     _ = at.y;
 }
 
+const T_ACCT_MOVE: i64 = 5100;
+const T_ACCT_SWITCH: i64 = 5130;
+
+/// The name chip opens "Move Session to Account..." and "Switch Account" (settings account-move and account-switch).
+fn accountMenu(w: *Win, view: objc.Object, at: u.Point, e: *manager.Entry) void {
+    var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+    defer arena.deinit();
+    var items: std.ArrayList(overlay.Item) = .empty;
+    acctmenu.append(arena.allocator(), &items, w, e.tab, T_ACCT_MOVE, T_ACCT_SWITCH) catch return;
+    if (items.items.len == 0) return;
+    menu_win = w;
+    popUp(w, view, at, items.items);
+}
+
+const T_MORE: i64 = 5050;
+
+/// G1: what the one-line bar leaves out. Mode, effort and stay awake open their own lists; the others act at once.
+fn moreMenu(w: *Win, view: objc.Object, at: u.Point, e: *manager.Entry, r: anytype) void {
+    var modes: [8]overlay.Item = undefined;
+    const mlist = control.modes(r.provider);
+    const cur = r.modeId() orelse (if (r.provider == .claude) "default" else "vibe");
+    for (mlist, 0..) |m, i| modes[i] = .{ .title = m.title, .tag = T_MODE + @as(i64, @intCast(i)), .checked = std.mem.eql(u8, m.id, cur) };
+    var efforts: [8]overlay.Item = undefined;
+    const levels = control.effortLevels(r.provider);
+    for (levels, 0..) |l, i| efforts[i] = .{ .title = l, .tag = T_EFFORT + @as(i64, @intCast(i)), .checked = if (r.effortName()) |c| std.mem.eql(u8, c, l) else false };
+    var awake: [6]overlay.Item = undefined;
+    var tb: [2][48]u8 = undefined;
+    awakeItems(&awake, &tb, T_AWAKE);
+    var items: [8]overlay.Item = undefined;
+    var n: usize = 0;
+    items[n] = .{ .title = "Mode", .glyph = "slider.horizontal.3", .children = modes[0..mlist.len] };
+    n += 1;
+    if (r.provider != .codex and levels.len > 0) {
+        items[n] = .{ .title = "Effort", .glyph = "dial.medium", .children = efforts[0..levels.len] };
+        n += 1;
+    }
+    items[n] = .{ .rule = true };
+    n += 1;
+    items[n] = .{ .title = "Copy session id", .glyph = "doc.on.doc", .tag = T_MORE, .enabled = r.sessionId() != null };
+    n += 1;
+    if (r.provider == .claude) {
+        items[n] = .{ .title = "Remote Control", .glyph = "antenna.radiowaves.left.and.right", .tag = T_MORE + 1, .checked = r.remote };
+        n += 1;
+    }
+    items[n] = .{ .title = "Reload the agent", .glyph = "arrow.clockwise", .key = "\u{2318}R", .tag = T_MORE + 2 };
+    n += 1;
+    items[n] = .{ .title = "Stay Awake", .glyph = "cup.and.saucer", .children = &awake };
+    n += 1;
+    _ = e;
+    popUp(w, view, at, items[0..n]);
+}
+
 fn menuPicked(_: ?*anyopaque, tag: i64) void {
     const w = menu_win orelse return;
     if (w.dead) return;
+    if (tag >= T_MORE and tag < T_MORE + 10) {
+        const e = manager.entryOfActive(w) orelse return;
+        switch (tag - T_MORE) {
+            0 => manager.copyResume(e),
+            1 => manager.toggleRemote(e),
+            2 => manager.reload(e),
+            else => {},
+        }
+        return;
+    }
+    if (tag >= T_ACCT_MOVE and tag < T_LAUNCH) {
+        const e = manager.entryOfActive(w) orelse return;
+        _ = acctmenu.pick(w, e.tab, tag, T_ACCT_MOVE, T_ACCT_SWITCH);
+        return;
+    }
     if (tag >= T_LAUNCH) return launchPicked(w, tag - T_LAUNCH);
     if (tag >= T_PROVIDER and tag < T_MODE) return manager.launch(w, @enumFromInt(@as(u2, @intCast(tag - T_PROVIDER))));
     const e = manager.entryOfActive(w) orelse return;
@@ -851,6 +926,7 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
             .reload => "Reload the agent (⌘R)",
             .awake => manager.awakeLine(&awake_tip),
             .gauge, .meters, .usage => null,
+            .more => "Mode, effort, session id, remote control, reload, stay awake",
             .account => if (manager.entryBorrowed(e)) multi.rules else "The Claude login this tab runs under",
             .queue => "Picks made while the agent works run when the turn ends",
         };

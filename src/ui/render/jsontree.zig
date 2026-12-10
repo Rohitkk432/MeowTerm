@@ -640,6 +640,7 @@ pub fn build(text: []const u8, lines: bool) ?struct { view: objc.Object, ctx: *D
     doc.msgSend(void, "addTrackingArea:", .{area.value});
     overlay.registerUndoableTooltip(doc, tipAt);
     const scroll = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = 100, .h = 100 }});
+    u.overlayScroller(scroll);
     scroll.msgSend(void, "setHasVerticalScroller:", .{true});
     scroll.msgSend(void, "setHasHorizontalScroller:", .{false});
     scroll.msgSend(void, "setAutohidesScrollers:", .{true});

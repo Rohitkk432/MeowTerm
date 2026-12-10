@@ -10,6 +10,10 @@ fn sc(v: f64) f64 {
     return look.z(v);
 }
 
+pub fn scaled(v: f64) f64 {
+    return sc(v);
+}
+
 // Sizes and line heights follow the whole-UI zoom, like the text; `Space` and `Inset` values do not (K3, L12).
 pub fn pad() f64 {
     return look.space.lg;
@@ -141,10 +145,27 @@ pub fn panelHeight(rows: usize, max_h: f64) f64 {
     return @min(max_h, head + list + pad());
 }
 
+/// Extra room of the empty list when the per-agent states show (H6): one more line under the buttons.
+pub const state_extra_h: f64 = 44;
+
+/// Like `panelHeight`, for the redesigned popover: `extra_top` is the height of rows of chips under the first
+/// one (the login and sort row, H3 and H4), `extra_empty` what the empty list needs besides `empty_list_h`.
+pub fn panelHeightEx(rows: usize, max_h: f64, extra_top: f64, extra_empty: f64) f64 {
+    const head = pad() + searchH() + gap() + chipRowH() + extra_top;
+    const list: f64 = if (rows == 0) sc(empty_list_h) + extra_empty else @as(f64, @floatFromInt(rows)) * rowH(false) - look.space.xxs;
+    return @min(max_h, head + list + pad());
+}
+
 pub const ListGeom = struct { top: f64, h: f64 };
 
 pub fn panelList(h: f64) ListGeom {
     const top = pad() + searchH() + gap() + chipRowH();
+    return .{ .top = top, .h = @max(0, h - top - pad()) };
+}
+
+/// `panelList` with `extra_top` more height of chip rows above the list.
+pub fn panelListEx(h: f64, extra_top: f64) ListGeom {
+    const top = pad() + searchH() + gap() + chipRowH() + extra_top;
     return .{ .top = top, .h = @max(0, h - top - pad()) };
 }
 
@@ -177,6 +198,52 @@ pub fn scrollTo(i: usize, g: ListGeom, scroll: f64, row_h: f64) f64 {
     if (top < scroll) return top;
     if (top + row_h > scroll + g.h) return top + row_h - g.h;
     return scroll;
+}
+
+/// H2: the wide popover is up to 680 wide, never wider than the window less 8 on each side, never under 200.
+pub const wide_pop_w: f64 = 680;
+/// The detail pane of the wide popover, and the width from which the popover has one. Narrower, the list fills it.
+pub const pane_w: f64 = 230;
+pub const pane_min_w: f64 = 560;
+/// The wide popover is at least this tall (when the window allows) so the pane has room for its rows and buttons.
+pub const pane_min_h: f64 = 320;
+
+pub fn popWidth(win_w: f64) f64 {
+    return @min(wide_pop_w, @max(win_w - 16, 200));
+}
+
+pub fn popHasPane(w: f64) bool {
+    return w >= pane_min_w;
+}
+
+/// The list's width in the wide popover: the pane takes the right.
+pub fn paneListW(w: f64) f64 {
+    return w - pane_w - pad();
+}
+
+/// The detail pane's rows (agent, folder, branch, session, created, updated) and where its two buttons sit.
+pub const detail_rows: usize = 6;
+pub fn detailButtonsY(top: f64) f64 {
+    return top + 8 + 54 + @as(f64, @floatFromInt(detail_rows)) * 20 + 10;
+}
+
+/// H7: the buttons of a hovered row, left to right.
+pub const HoverAction = enum { none, go, copy_id, open_folder, hide };
+pub const hover_actions = 4;
+
+pub fn hoverLeft(list_w: f64) f64 {
+    return list_w - rowInset() - look.history.trailing_actions - hover_actions * iconW();
+}
+
+pub fn hoverActionAt(x: f64, list_w: f64) HoverAction {
+    const left = hoverLeft(list_w);
+    if (x < left or x >= left + hover_actions * iconW()) return .none;
+    return switch (@as(usize, @intFromFloat(@floor((x - left) / iconW())))) {
+        0 => .go,
+        1 => .copy_id,
+        2 => .open_folder,
+        else => .hide,
+    };
 }
 
 pub const RowAction = enum { none, rename, star, archive };
@@ -359,4 +426,43 @@ test "N25: the hover icons end 4 inside the fill's right edge" {
 test "N32: the header is the close box under 10 of padding, the well follows at +8" {
     try std.testing.expectEqual(@as(f64, 23), modalHeaderCy());
     try std.testing.expectEqual(@as(f64, 44), modalHeaderH() + gap());
+}
+
+test "H2: the wide popover is 680, clamps to the window and has a pane only when wide enough" {
+    try std.testing.expectEqual(@as(f64, 680), popWidth(1400));
+    try std.testing.expectEqual(@as(f64, 484), popWidth(500));
+    try std.testing.expectEqual(@as(f64, 200), popWidth(100));
+    try std.testing.expect(popHasPane(popWidth(1400)));
+    try std.testing.expect(!popHasPane(popWidth(500)));
+    try std.testing.expectEqual(@as(f64, 680 - pane_w - pad()), paneListW(680));
+}
+
+test "extra chip rows and the state line add height and the window still caps it" {
+    try std.testing.expectEqual(panelHeight(3, 1000) + chipRowH(), panelHeightEx(3, 1000, chipRowH(), 0));
+    try std.testing.expectEqual(panelHeight(0, 1000) + state_extra_h, panelHeightEx(0, 1000, 0, state_extra_h));
+    try std.testing.expectEqual(@as(f64, 300), panelHeightEx(100, 300, chipRowH(), 0));
+    try std.testing.expectEqual(panelList(400).top + chipRowH(), panelListEx(400, chipRowH()).top);
+}
+
+test "H7: four hover buttons end 4 inside the row's right edge" {
+    const w: f64 = 440;
+    const left = hoverLeft(w);
+    try std.testing.expectEqual(HoverAction.none, hoverActionAt(left - 1, w));
+    try std.testing.expectEqual(HoverAction.go, hoverActionAt(left + 1, w));
+    try std.testing.expectEqual(HoverAction.copy_id, hoverActionAt(left + iconW() + 1, w));
+    try std.testing.expectEqual(HoverAction.open_folder, hoverActionAt(left + 2 * iconW() + 1, w));
+    try std.testing.expectEqual(HoverAction.hide, hoverActionAt(left + 4 * iconW() - 1, w));
+    try std.testing.expectEqual(HoverAction.none, hoverActionAt(left + 4 * iconW() + 1, w));
+}
+
+test "the detail buttons sit under the six rows" {
+    try std.testing.expectEqual(@as(f64, 100 + 8 + 54 + 120 + 10), detailButtonsY(100));
+}
+
+test "the state line height follows the zoom like production passes it" {
+    look.scale = 1.3;
+    defer look.scale = 1;
+    const e = scaled(state_extra_h);
+    try std.testing.expect(e > state_extra_h);
+    try std.testing.expectApproxEqAbs(panelHeight(0, 1000) + e, panelHeightEx(0, 1000, 0, e), 0.001);
 }

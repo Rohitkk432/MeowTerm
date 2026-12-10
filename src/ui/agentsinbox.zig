@@ -376,7 +376,9 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         var eb: [12]u8 = undefined;
         var line: [96]u8 = undefined;
         // A program's own note wins; else the agent name (or "Terminal" for a pane that only reports a state) and the time.
-        const who: []const u8 = if (it.provider) |prov| state_mod.nameOf(prov) else "Terminal";
+        var wb: [48]u8 = undefined;
+        const who0: []const u8 = if (it.provider) |prov| state_mod.nameOf(prov) else "Terminal";
+        const who: []const u8 = if (manager.accountLabelOfSlot(it.acct)) |nm| (std.fmt.bufPrint(&wb, "{s} ({s})", .{ who0, nm }) catch who0) else who0;
         const lead: []const u8 = if (it.note_len > 0) it.noteText() else who;
         const text = if (it.since > 0)
             std.fmt.bufPrint(&line, "{s} \u{b7} {s}", .{ lead, state_mod.elapsedText(&eb, now - it.since) }) catch ""

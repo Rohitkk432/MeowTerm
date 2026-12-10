@@ -153,11 +153,15 @@ fn tabSymbol(w: *Win, id: ws.Id) [:0]const u8 {
 
 /// The agent, the folder and the state of a tab, "Kiro · docs · Idle".
 fn tabDetail(a: std.mem.Allocator, w: *Win, id: ws.Id) []const u8 {
-    var parts: [3][]const u8 = undefined;
+    var parts: [4][]const u8 = undefined;
     var n: usize = 0;
     if (manager.entryOfTab(w, id)) |e| if (e.reading()) |r| {
         parts[n] = @import("../agent/state.zig").nameOf(r.provider);
         n += 1;
+        if (manager.accountLabelOf(e)) |nm| {
+            parts[n] = nm;
+            n += 1;
+        }
     };
     if (w.model.activeCwd(id)) |c| if (c.len > 0) {
         parts[n] = std.fs.path.basename(c);
@@ -242,7 +246,8 @@ fn snapshotHistory(p: *Palette, _: []const u8) void {
             .folder = a.dupe(u8, s.folder) catch return,
         };
         var ab: [16]u8 = undefined;
-        const detail = std.fmt.allocPrint(a, "{s} \u{b7} {s} \u{b7} {s}", .{ @import("../agent/state.zig").nameOf(s.provider), std.fs.path.basename(s.folder), history.ageText(&ab, fsutil.now(), s.updated) }) catch return;
+        const who = if (s.provider == .claude) manager.accountLabelOfSlot(s.account) else null;
+        const detail = std.fmt.allocPrint(a, "{s}{s}{s}{s} \u{b7} {s} \u{b7} {s}", .{ @import("../agent/state.zig").nameOf(s.provider), if (who != null) " (" else "", who orelse "", if (who != null) ")" else "", std.fs.path.basename(s.folder), history.ageText(&ab, fsutil.now(), s.updated) }) catch return;
         const title = a.dupe(u8, history.displayTitle(store, copy)) catch return;
         p.sums.append(gpa, copy) catch return;
         p.items.append(gpa, .{ .kind = .history, .title = title, .detail = detail, .id = p.sums.items.len - 1 }) catch return;

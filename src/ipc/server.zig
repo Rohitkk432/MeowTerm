@@ -12,6 +12,8 @@ const paths = @import("../app/paths.zig");
 
 pub const idle_seconds = 30;
 pub const max_conns = 64;
+/// How long `stop` waits inline for connection threads to leave before handing off.
+const drain_wait_ms = 50;
 
 /// `detach` means the handler kept the connection (an event subscriber): it already wrote the
 /// reply, and the server neither writes to, reads from nor closes the connection any more.
@@ -78,16 +80,42 @@ pub const Server = struct {
         return self;
     }
 
-    /// Stops accepting, removes the socket file and frees the server. Open connections end when
-    /// their threads next wake; a test calls this after its clients have closed.
+    /// Stops accepting and removes the socket file. Connection threads are detached and read the
+    /// server, so the server is freed only after the last one has left: a short wait here (a test
+    /// has none left), else a helper thread finishes the job. The caller never waits long.
     pub fn stop(self: *Server) void {
         self.stopping.store(true, .release);
         if (self.thread) |t| t.join();
         _ = sys.close(self.fd);
         _ = sys.unlink(&self.path);
-        self.gpa.destroy(self);
+        if (self.drain(drain_wait_ms)) {
+            self.gpa.destroy(self);
+            return;
+        }
+        // shortcut: a failed spawn leaks the server rather than freeing it under a live thread.
+        const t = std.Thread.spawn(.{}, reap, .{self}) catch return;
+        t.detach();
+    }
+
+    /// True once no connection thread is left, waiting up to `ms`.
+    fn drain(self: *Server, ms: u32) bool {
+        var waited: u32 = 0;
+        while (self.conns.load(.acquire) != 0) {
+            if (waited >= ms) return false;
+            _ = usleep(2000);
+            waited += 2;
+        }
+        return true;
     }
 };
+
+extern "c" fn usleep(us: c_uint) c_int;
+
+/// Connections end by their idle timeout at the latest, so this wait is bounded.
+fn reap(self: *Server) void {
+    while (!self.drain(1000)) {}
+    self.gpa.destroy(self);
+}
 
 /// True when something accepts connections at `path`.
 pub fn probe(path: []const u8) bool {

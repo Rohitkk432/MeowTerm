@@ -380,6 +380,7 @@ pub fn load(fv: *fv_mod.FileView) bool {
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x20 | 0x200), doc.value, @as(?*anyopaque, null) });
     doc.msgSend(void, "addTrackingArea:", .{area.value});
     const scroll = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = 100, .h = 100 }});
+    u.overlayScroller(scroll);
     scroll.msgSend(void, "setDrawsBackground:", .{false});
     scroll.msgSend(void, "setHasVerticalScroller:", .{true});
     scroll.msgSend(void, "setHasHorizontalScroller:", .{true});

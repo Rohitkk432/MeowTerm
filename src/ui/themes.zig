@@ -11,6 +11,7 @@ const objc = u.objc;
 const paths = @import("../app/paths.zig");
 const config = @import("../app/config.zig");
 const runtime = @import("../ghostty/runtime.zig");
+const setctl = @import("setctl.zig");
 const tl = @import("../model/themelist.zig");
 const builtin = @import("../model/builtin_theme.zig");
 const customthemes = @import("customthemes.zig");
@@ -104,8 +105,8 @@ fn nameAt(i: usize) ?[]const u8 {
 
 /// The colours of a theme file for its card, read once. A missing file gives the defaults.
 fn themeFor(name: []const u8) tl.Theme {
+    if (std.mem.eql(u8, name, tl.default_theme)) return if (runtime.inkOn()) builtin.ink_theme else builtin.theme;
     if (cache.get(name)) |t| return t;
-    if (std.mem.eql(u8, name, tl.default_theme)) return builtin.theme;
     var t = tl.Theme{};
     var buf: [900]u8 = undefined;
     var ub: [600]u8 = undefined;
@@ -618,7 +619,7 @@ pub fn save() void {
     const p = paths.meowtermConfig(&pb) orelse return;
     const old: []u8 = paths.readAll(gpa, p) orelse (gpa.alloc(u8, 0) catch return);
     defer gpa.free(old);
-    const fresh = config.setKey(gpa, old, "theme", keep[0..name.len]) catch return;
+    const fresh = config.setKey(gpa, old, "theme", builtin.saveValue(keep[0..name.len], runtime.settings.ink_default)) catch return;
     defer gpa.free(fresh);
     if (!paths.writeAll(p, fresh)) return setStatus("Could not write the MeowTerm config", .{});
     // Leaving the preview reloads, and the reload reads `theme` back from the file just written.
@@ -763,13 +764,19 @@ pub fn attach(parent: objc.Object, frame: u.Rect, window_obj: objc.Object) objc.
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x20 | 0x200), grid.value, @as(?*anyopaque, null) });
     grid.msgSend(void, "addTrackingArea:", .{area.value});
     addUseButton(frame.w);
-    const cb = u.cls("NSButton").msgSend(objc.Object, "buttonWithTitle:target:action:", .{ u.str("Custom\u{2026}").value, delegate.value, objc.sel("mtCustom:").value });
-    cb.msgSend(void, "setBezelStyle:", .{@as(u64, 1)});
+    const cb = if (runtime.settings.themed_controls)
+        setctl.button(.{ .x = 0, .y = 0, .w = 90, .h = 24 }, "Custom\u{2026}", .normal, null, pillCustom)
+    else blk: {
+        const nb = u.cls("NSButton").msgSend(objc.Object, "buttonWithTitle:target:action:", .{ u.str("Custom\u{2026}").value, delegate.value, objc.sel("mtCustom:").value });
+        nb.msgSend(void, "setBezelStyle:", .{@as(u64, 1)});
+        break :blk nb;
+    };
     cb.msgSend(void, "setAutoresizingMask:", .{@as(u64, 1)});
     grid.msgSend(void, "addSubview:", .{cb.value});
     custom_btn = cb;
     addToolTips();
     scroll = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{frame});
+    u.overlayScroller(scroll);
     scroll.msgSend(void, "setDocumentView:", .{grid.value});
     scroll.msgSend(void, "setHasVerticalScroller:", .{true});
     scroll.msgSend(void, "setDrawsBackground:", .{false});
@@ -781,21 +788,39 @@ pub fn attach(parent: objc.Object, frame: u.Rect, window_obj: objc.Object) objc.
     return scroll;
 }
 
-fn addPairButton(width: f64, title: [:0]const u8, action: [:0]const u8, from_right: f64) void {
+// N4: the Themes page's buttons as the Settings window's own pills (setctl), with the native bezel kept behind the setting.
+fn pillCustom(_: ?*anyopaque, _: f64, final: bool) void {
+    if (final) onCustom(null, null, null);
+}
+fn pillLight(_: ?*anyopaque, _: f64, final: bool) void {
+    if (final) onUseLight(null, null, null);
+}
+fn pillDark(_: ?*anyopaque, _: f64, final: bool) void {
+    if (final) onUseDark(null, null, null);
+}
+fn pillGhostty(_: ?*anyopaque, _: f64, final: bool) void {
+    if (final) onUseGhostty(null, null, null);
+}
+
+fn pairButton(title: [:0]const u8, action: [:0]const u8, cb: setctl.Callback) objc.Object {
+    if (runtime.settings.themed_controls) return setctl.button(.{ .x = 0, .y = 0, .w = 96, .h = 22 }, title, .normal, null, cb);
     const b = u.cls("NSButton").msgSend(objc.Object, "buttonWithTitle:target:action:", .{ u.str(title).value, delegate.value, objc.sel(action).value });
     b.msgSend(void, "setBezelStyle:", .{@as(u64, 15)});
     b.msgSend(void, "setControlSize:", .{@as(i64, 1)});
+    return b;
+}
+
+fn addPairButton(width: f64, title: [:0]const u8, action: [:0]const u8, from_right: f64, cb: setctl.Callback) void {
+    const b = pairButton(title, action, cb);
     b.msgSend(void, "setFrame:", .{u.Rect{ .x = width - P.pad - from_right, .y = layoutFor(width).caption_y - 6, .w = 96, .h = 22 }});
     b.msgSend(void, "setAutoresizingMask:", .{@as(u64, 1)});
     grid.msgSend(void, "addSubview:", .{b.value});
 }
 
 fn addUseButton(width: f64) void {
-    addPairButton(width, "Use as light", "mtUseLight:", 150 + 8 + 96 + 8 + 96);
-    addPairButton(width, "Use as dark", "mtUseDark:", 150 + 8 + 96);
-    const b = u.cls("NSButton").msgSend(objc.Object, "buttonWithTitle:target:action:", .{ u.str("Use Ghostty's theme").value, delegate.value, objc.sel("mtUseGhostty:").value });
-    b.msgSend(void, "setBezelStyle:", .{@as(u64, 15)}); // recessed-looking small push
-    b.msgSend(void, "setControlSize:", .{@as(i64, 1)}); // small
+    addPairButton(width, "Use as light", "mtUseLight:", 150 + 8 + 96 + 8 + 96, pillLight);
+    addPairButton(width, "Use as dark", "mtUseDark:", 150 + 8 + 96, pillDark);
+    const b = pairButton("Use Ghostty's theme", "mtUseGhostty:", pillGhostty);
     b.msgSend(void, "setFrame:", .{u.Rect{ .x = width - P.pad - 150, .y = layoutFor(width).caption_y - 6, .w = 150, .h = 22 }});
     b.msgSend(void, "setAutoresizingMask:", .{@as(u64, 1)}); // stays at the right
     grid.msgSend(void, "addSubview:", .{b.value});

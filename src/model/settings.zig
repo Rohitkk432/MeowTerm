@@ -167,6 +167,7 @@ pub fn cardNote(card: []const u8) []const u8 {
         .{ "A terminal sends a notification", "Includes the terminal bell." },
         .{ "An agent needs you", "An agent asks for permission or finishes a turn." },
         .{ "History options", "Search and naming details." },
+        .{ "History popover", "What the History popover under the title row shows. Each part switches off on its own." },
         .{ "Restart", "Fonts already in use change only when MeowTerm starts again." },
         .{ "Memory guard", "Holds MeowTerm's own background work back while the Mac is short of memory." },
         .{ "Log", "What MeowTerm records about itself. No secrets, tokens or message text are written." },
@@ -257,14 +258,30 @@ pub const items = [_]Item{
     .{ .page = .tabs, .card = "Sidebar", .title = "Compact rows by project", .note = "One line per tab: the folder in grey, headings from each git repository. Off: two-line agent rows.", .key = "sidebar-compact", .kind = .toggle, .default = "true", .needs = "vertical-tabs" },
     .{ .page = .tabs, .card = "Sidebar", .title = "State dot and bar", .note = "One dot shows an agent's state; a bar at the left edge marks one that needs you. Off: the pill and the outline.", .key = "sidebar-state-bar", .kind = .toggle, .default = "true", .needs = "vertical-tabs" },
     .{ .page = .tabs, .card = "Sidebar", .title = "Single selection pill", .note = "Rows have no background; only the selected row has a pill.", .key = "sidebar-light-pill", .kind = .toggle, .default = "true" },
-    .{ .page = .tabs, .card = "Window", .title = "Status bar", .note = "A bar across the bottom: agents working and agents that need you. Replaces the count chip in the title row.", .key = "status-bar", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Sidebar", .title = "Brand tiles", .note = "I1: brand tiles for agents and programs.", .key = "brand-tiles", .kind = .toggle, .default = "true", .needs = "vertical-tabs" },
+    .{ .page = .tabs, .card = "Sidebar", .title = "Calm two-line rows", .note = "R1: two-line sidebar rows with a brand tile, one muted line and a state dot.", .key = "calm-rows", .kind = .toggle, .default = "true", .needs = "vertical-tabs" },
+    .{ .page = .tabs, .card = "Window", .title = "Calm window", .note = "V: master for R1, S1, T1, G1, B1, P1 and I1 when they are not set themselves (Calm window).", .key = "calm-window", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Window", .title = "Inset terminal card", .note = "S1: tone shift and an inset terminal card instead of the thick strip between sidebar and terminal.", .key = "calm-card", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Window", .title = "Centred title row", .note = "T1: centred tab title with three controls in the title row.", .key = "calm-title", .kind = .toggle, .default = "true", .needs = "vertical-tabs" },
+    .{ .page = .tabs, .card = "Window", .title = "One-line agent bar", .note = "G1: agent bar of one line with model, plan usage and context.", .key = "calm-agent-bar", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Window", .title = "Labelled status bar", .note = "B1: slim status bar with labelled counts and resources. The sidebar footer pill and its history card are replaced by the status bar label.", .key = "calm-status-bar", .kind = .toggle, .default = "true", .needs = "status-bar" },
+    .{ .page = .tabs, .card = "Window", .title = "History as a dropdown", .note = "P1: History as a dropdown anchored under its button.", .key = "calm-history", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Window", .title = "Styled rename field", .note = "N1: styled inline rename field in the row.", .key = "inline-rename", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Window", .title = "Styled context menus", .note = "N3: styled context menus with icons and shortcuts.", .key = "styled-menus", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Window", .title = "Themed controls", .note = "N4: themed pill buttons, switches and fields in Settings and Themes.", .key = "themed-controls", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Window", .title = "Overlay scrollbars", .note = "N5: overlay scroller style everywhere.", .key = "overlay-scrollers", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Window", .title = "Compact usage cards", .note = "A smaller System usage popover and agent usage card, in a smaller font.", .key = "compact-usage", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Window", .title = "Redrawn brand tiles", .note = "The real Claude and Kiro marks, a cleaner prompt glyph and crisp program marks.", .key = "tile-marks", .kind = .toggle, .default = "true", .needs = "brand-tiles" },
+    .{ .page = .tabs, .card = "Window", .title = "No bar beside the sidebar", .note = "Hides the line between the sidebar and the terminal. Dragging its place still resizes.", .key = "quiet-divider", .kind = .toggle, .default = "true", .needs = "vertical-tabs" },
+    .{ .page = .tabs, .card = "Window", .title = "Midnight Ink default theme", .note = "K2: the built-in default theme uses Midnight Ink.", .key = "ink-default", .kind = .toggle, .default = "true" },
+    .{ .page = .tabs, .card = "Window", .title = "Status bar", .note = "A bar across the bottom: agents working and agents that need you. Replaces the count chip in the title row.", .key = "status-bar", .kind = .toggle, .default = "false" },
     .{ .page = .tabs, .card = "Split panes", .title = "Idle and done dots in pane captions", .note = "An idle agent gets a grey dot, a green one after a finished turn. Working and waiting always show.", .key = "pane-caption-state", .kind = .toggle, .default = "true" },
     .{ .page = .tabs, .card = "Sidebar", .title = "Sub-agent dots", .note = "One small dot per sub-agent after the agent's name, by state. Hover the row to read the names.", .key = "sidebar-subagent-dots", .kind = .toggle, .default = "true" },
-    .{ .page = .tabs, .card = "Window", .title = "Ports in the status bar", .note = "The listening ports of the active tab, in the status bar and the row tooltip. Click a port to open it.", .key = "status-ports", .kind = .toggle, .default = "true" },
-    .{ .page = .tabs, .card = "Window", .title = "Branch in the status bar", .note = "The git branch with commits ahead and behind.", .key = "status-branch", .kind = .toggle, .default = "false" },
-    .{ .page = .tabs, .card = "Window", .title = "Usage in the status bar", .note = "The active agent's usage in percent.", .key = "status-usage", .kind = .toggle, .default = "false" },
-    .{ .page = .tabs, .card = "Window", .title = "Battery in the status bar", .note = "", .key = "status-battery", .kind = .toggle, .default = "false" },
-    .{ .page = .tabs, .card = "Window", .title = "Clock in the status bar", .note = "", .key = "status-time", .kind = .toggle, .default = "false" },
+    .{ .page = .tabs, .card = "Window", .title = "Ports in the status bar", .note = "The listening ports of the active tab, in the status bar and the row tooltip. Click a port to open it.", .key = "status-ports", .kind = .toggle, .default = "true", .needs = "status-bar" },
+    .{ .page = .tabs, .card = "Window", .title = "Branch in the status bar", .note = "The git branch with commits ahead and behind.", .key = "status-branch", .kind = .toggle, .default = "false", .needs = "status-bar" },
+    .{ .page = .tabs, .card = "Window", .title = "Usage in the status bar", .note = "The active agent's usage in percent.", .key = "status-usage", .kind = .toggle, .default = "false", .needs = "status-bar" },
+    .{ .page = .tabs, .card = "Window", .title = "Battery in the status bar", .note = "", .key = "status-battery", .kind = .toggle, .default = "false", .needs = "status-bar" },
+    .{ .page = .tabs, .card = "Window", .title = "Clock in the status bar", .note = "", .key = "status-time", .kind = .toggle, .default = "false", .needs = "status-bar" },
     .{ .page = .tabs, .card = "Split panes", .title = "Dim unfocused panes", .note = "How much of its strength an unfocused pane keeps. 100 turns it off.", .key = "pane-dim", .kind = .{ .slider = .{ .min = 30, .max = 100, .step = 5, .unit = " %" } }, .default = "70" },
     .{ .page = .tabs, .card = "Split panes", .title = "Focus outline", .note = "A thin outline marks the focused pane of a split and fades to the next one. Under Reduce Motion it jumps. Off: no outline.", .key = "focus-fade", .kind = .toggle, .default = "true" },
     .{ .page = .tabs, .card = "Split panes", .title = "Resize mode", .note = "Opt+Cmd+R: the arrow keys move the divider of the focused pane, Esc leaves. The status bar shows the mode.", .key = "resize-mode", .kind = .toggle, .default = "true" },
@@ -321,6 +338,9 @@ pub const items = [_]Item{
     .{ .page = .agents, .card = "Claude", .title = "Account name chip", .note = "A small chip with the login name on sidebar rows, the agent bar and History for logins other than the main one.", .key = "account-chip", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
     .{ .page = .agents, .card = "Claude", .title = "Borrowed badge", .note = "A badge with the rules of a borrowed login, next to its name chip.", .key = "borrowed-badge", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
     .{ .page = .agents, .card = "Claude", .title = "One ring per account", .note = "Off: the usage notch shows your own Claude, and the other logins appear in its hover card. On: one ring each.", .key = "account-rings-all", .kind = .toggle, .default = "false", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Show logins everywhere", .note = "The login name beside the usage in the status bar, and on palette and inbox rows. Also lists your extra logins here when claude-multi is off or missing. Only shows things.", .key = "account-everywhere", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Move session to account...", .note = "On the tab, row and agent bar menus. After you confirm, it ends that tab's Claude when idle and resumes the same session under another login. Acts, so off by default.", .key = "account-move", .kind = .toggle, .default = "false", .needs = "agent-enabled-claude" },
+    .{ .page = .agents, .card = "Claude", .title = "Switch account", .note = "On the same menus for a tab that is signed out or has no session yet: opens a new tab on the chosen login. Acts, so off by default.", .key = "account-switch", .kind = .toggle, .default = "false", .needs = "agent-enabled-claude" },
     .{ .page = .agents, .card = "Codex", .title = "Use Codex", .note = "Off by default. On adds Codex's launch button, History filter and ring.", .key = "agent-enabled-codex", .kind = .toggle, .default = "false" },
     .{ .page = .agents, .card = "Codex", .title = "Status", .key = "info-codex", .kind = .info, .default = "" },
     .{ .page = .agents, .card = "Codex", .title = "Account", .note = "Sign in runs codex login in a new tab.", .key = "account-codex", .kind = .{ .action = "Manage\u{2026}" }, .default = "", .needs = "agent-enabled-codex" },
@@ -367,6 +387,13 @@ pub const items = [_]Item{
     .{ .page = .agents, .card = "Agent bar and History", .title = "Codex detection", .key = "health-codex", .kind = .info, .default = "" },
     .{ .page = .agents, .card = "Agent bar and History", .title = "Sounds and alerts", .note = "Sounds and Dock bounce for a finished or waiting agent.", .key = "open-notifications", .kind = .{ .action = "Open Notifications" }, .default = "" },
     // Agents, Advanced
+    .{ .page = .agents, .advanced = true, .card = "History popover", .title = "H1: two-line rows with both times", .note = "Created and updated time on every History row.", .key = "history-two-line", .kind = .toggle, .default = "true" },
+    .{ .page = .agents, .advanced = true, .card = "History popover", .title = "H2: wide History with a detail pane", .note = "680 pt popover with a detail pane (clamps to the window).", .key = "history-wide", .kind = .toggle, .default = "true" },
+    .{ .page = .agents, .advanced = true, .card = "History popover", .title = "H3: Updated / Created toggle", .note = "Updated / Created sort toggle inside the folder groups.", .key = "history-group-sort", .kind = .toggle, .default = "true" },
+    .{ .page = .agents, .advanced = true, .card = "History popover", .title = "H4: agent counts and login chips", .note = "Counts on the agent chips and a row of login chips.", .key = "history-chip-counts", .kind = .toggle, .default = "true" },
+    .{ .page = .agents, .advanced = true, .card = "History popover", .title = "H5: time tooltip", .note = "Hover a row's time for both dates, absolute and relative.", .key = "history-time-tip", .kind = .toggle, .default = "true" },
+    .{ .page = .agents, .advanced = true, .card = "History popover", .title = "H6: per-agent empty and loading detail", .note = "Skeleton rows and a line per agent in empty, loading and no-match states.", .key = "history-state-detail", .kind = .toggle, .default = "true" },
+    .{ .page = .agents, .advanced = true, .card = "History popover", .title = "H7: hover action buttons", .note = "Resume, copy id, open folder and hide on the hovered row.", .key = "history-hover-actions", .kind = .toggle, .default = "true" },
     .{ .page = .agents, .advanced = true, .card = "History options", .title = "Search folder and id too", .key = "history-search-extra", .kind = .toggle, .default = "true" },
     .{ .page = .agents, .advanced = true, .card = "History options", .title = "Rename inside Claude too", .note = "Types /rename into an open, idle Claude prompt. Off: names stay in MeowTerm only.", .key = "history-rename-in-cli", .kind = .toggle, .default = "false" },
 };
@@ -412,6 +439,22 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "sidebar-compact")) return boolStr(cfg.sidebar_compact);
     if (eql(u8, key, "sidebar-state-bar")) return boolStr(cfg.sidebar_state_bar);
     if (eql(u8, key, "status-bar")) return boolStr(cfg.status_bar);
+    if (eql(u8, key, "calm-window")) return boolStr(cfg.calm_window);
+    if (eql(u8, key, "calm-rows")) return boolStr(cfg.calm_rows);
+    if (eql(u8, key, "calm-card")) return boolStr(cfg.calm_card);
+    if (eql(u8, key, "calm-title")) return boolStr(cfg.calm_title);
+    if (eql(u8, key, "calm-agent-bar")) return boolStr(cfg.calm_agent_bar);
+    if (eql(u8, key, "calm-status-bar")) return boolStr(cfg.calm_status_bar);
+    if (eql(u8, key, "calm-history")) return boolStr(cfg.calm_history);
+    if (eql(u8, key, "brand-tiles")) return boolStr(cfg.brand_tiles);
+    if (eql(u8, key, "inline-rename")) return boolStr(cfg.inline_rename);
+    if (eql(u8, key, "styled-menus")) return boolStr(cfg.styled_menus);
+    if (eql(u8, key, "themed-controls")) return boolStr(cfg.themed_controls);
+    if (eql(u8, key, "overlay-scrollers")) return boolStr(cfg.overlay_scrollers);
+    if (eql(u8, key, "compact-usage")) return boolStr(cfg.compact_usage);
+    if (eql(u8, key, "tile-marks")) return boolStr(cfg.tile_marks);
+    if (eql(u8, key, "quiet-divider")) return boolStr(cfg.quiet_divider);
+    if (eql(u8, key, "ink-default")) return boolStr(cfg.ink_default);
     if (eql(u8, key, "pane-caption-state")) return boolStr(cfg.pane_caption_state);
     if (eql(u8, key, "agent-bar-merged")) return boolStr(cfg.agent_bar_merged);
     if (eql(u8, key, "palette-state")) return boolStr(cfg.palette_state);
@@ -479,6 +522,9 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "claude-multi")) return boolStr(cfg.claude_multi);
     if (eql(u8, key, "claude-multi-card")) return boolStr(cfg.claude_multi_card);
     if (eql(u8, key, "new-claude-as")) return boolStr(cfg.new_claude_as);
+    if (eql(u8, key, "account-everywhere")) return boolStr(cfg.account_everywhere);
+    if (eql(u8, key, "account-move")) return boolStr(cfg.account_move);
+    if (eql(u8, key, "account-switch")) return boolStr(cfg.account_switch);
     if (eql(u8, key, "account-chip")) return boolStr(cfg.account_chip);
     if (eql(u8, key, "borrowed-badge")) return boolStr(cfg.borrowed_badge);
     if (eql(u8, key, "account-rings-all")) return boolStr(cfg.account_rings_all);
@@ -510,6 +556,13 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "history-scope")) return @tagName(cfg.history_scope);
     if (eql(u8, key, "history-sort")) return @tagName(cfg.history_sort);
     if (eql(u8, key, "history-search-extra")) return boolStr(cfg.history_search_extra);
+    if (eql(u8, key, "history-two-line")) return boolStr(cfg.history_two_line);
+    if (eql(u8, key, "history-wide")) return boolStr(cfg.history_wide);
+    if (eql(u8, key, "history-group-sort")) return boolStr(cfg.history_group_sort);
+    if (eql(u8, key, "history-chip-counts")) return boolStr(cfg.history_chip_counts);
+    if (eql(u8, key, "history-time-tip")) return boolStr(cfg.history_time_tip);
+    if (eql(u8, key, "history-state-detail")) return boolStr(cfg.history_state_detail);
+    if (eql(u8, key, "history-hover-actions")) return boolStr(cfg.history_hover_actions);
     if (eql(u8, key, "history-search-content")) return boolStr(cfg.history_search_content);
     if (eql(u8, key, "history-rename-in-cli")) return boolStr(cfg.history_rename_in_cli);
     return "";
@@ -595,6 +648,13 @@ pub fn ownedKeys() []const []const u8 {
         };
     };
     return &S.keys;
+}
+
+/// What a per-row Reset writes: null removes the key. An area pick of the Calm window is written as `true` instead, since a
+/// removed area key reads as off while `calm-window` is off and the row would not return to its default (R4-13).
+pub fn resetValue(key: []const u8) ?[]const u8 {
+    for (config.calm_areas) |k| if (std.mem.eql(u8, k, key)) return "true";
+    return null;
 }
 
 /// The config text with every owned key removed (comments and other lines kept). Caller frees.
@@ -740,7 +800,7 @@ test "pages that are made from the table list their rows in order" {
     const tabs = itemsOf(.tabs, &out);
     try std.testing.expectEqualStrings("vertical-tabs", tabs[0].key);
     try std.testing.expectEqualStrings("sidebar-visible", tabs[1].key);
-    try std.testing.expectEqual(@as(usize, 28), tabs.len);
+    try std.testing.expectEqual(@as(usize, 44), tabs.len);
     var out2: [32]Item = undefined;
     try std.testing.expectEqual(@as(usize, 15), itemsOf(.notifications, &out2).len);
     var out3: [32]Item = undefined;
@@ -841,4 +901,14 @@ test "fold state round trips and unknown words are ignored" {
     try std.testing.expectEqual(open, parseFolds(t));
     const none = parseFolds("whatever\n");
     for (none) |v| try std.testing.expect(!v);
+}
+
+test "Reset writes true for the Calm window area picks and removes every other key" {
+    try std.testing.expectEqualStrings("true", resetValue("calm-rows").?);
+    try std.testing.expectEqualStrings("true", resetValue("brand-tiles").?);
+    try std.testing.expect(resetValue("calm-window") == null);
+    try std.testing.expect(resetValue("sidebar-width") == null);
+    var d = try config.parse(std.testing.allocator, "calm-window = false\ncalm-rows = true\n");
+    defer d.deinit();
+    try std.testing.expect(d.calm_rows and !d.calm_card);
 }

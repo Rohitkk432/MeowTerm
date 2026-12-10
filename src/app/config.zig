@@ -77,7 +77,7 @@ pub const Config = struct {
     /// A state dot and, while an agent waits for you, a left bar; no pill and no outline (2b-B).
     sidebar_state_bar: bool = true,
     /// A thin bar across the bottom of the window with the working and needs-you counts (2c-B; off: the chip in the title row).
-    status_bar: bool = true,
+    status_bar: bool = false,
     /// A state dot in the caption of a split pane (2d-A).
     pane_caption_state: bool = true,
     /// The agent's usage ring, plan and percent inside its agent bar, next to the model chip (2f-B).
@@ -243,10 +243,47 @@ pub const Config = struct {
     account_chip: bool = true,
     borrowed_badge: bool = true,
     account_rings_all: bool = false,
+    /// Extra Claude logins on every surface (status bar, palette, inbox, Settings list even without claude-multi). Shows only.
+    account_everywhere: bool = true,
+    /// "Move session to account..." and "Switch account" on the tab, row and agent bar menus. Both act, so both are off by default.
+    account_move: bool = false,
+    account_switch: bool = false,
     /// The one-card Welcome (ui/onboarding.zig) and its parts. Off: the older first-run dialog.
     welcome_card: bool = true,
     welcome_animation: bool = true,
     permissions_health: bool = true,
+    /// V: master for R1, S1, T1, G1, B1, P1 and I1 when they are not set themselves (Calm window).
+    calm_window: bool = true,
+    /// R1: two-line sidebar rows with a brand tile, one muted line and a state dot.
+    calm_rows: bool = true,
+    /// S1: tone shift and an inset terminal card instead of the thick strip between sidebar and terminal.
+    calm_card: bool = true,
+    /// T1: centred tab title with three controls in the title row.
+    calm_title: bool = true,
+    /// G1: agent bar of one line with model, plan usage and context.
+    calm_agent_bar: bool = true,
+    /// B1: slim status bar with labelled counts and resources.
+    calm_status_bar: bool = true,
+    /// P1: History as a dropdown anchored under its button.
+    calm_history: bool = true,
+    /// I1: brand tiles for agents and programs.
+    brand_tiles: bool = true,
+    /// N1: styled inline rename field in the row.
+    inline_rename: bool = true,
+    /// N3: styled context menus with icons and shortcuts.
+    styled_menus: bool = true,
+    /// N4: themed pill buttons, switches and fields in Settings and Themes.
+    themed_controls: bool = true,
+    /// N5: overlay scroller style everywhere.
+    overlay_scrollers: bool = true,
+    /// K2: the built-in default theme uses Midnight Ink.
+    ink_default: bool = true,
+    /// Smaller System usage popover and agent usage card, with the memory row shortened.
+    compact_usage: bool = true,
+    /// Redrawn brand tiles: real Claude and Kiro marks, a cleaner prompt glyph, crisp program marks.
+    tile_marks: bool = true,
+    /// No drawn bar between the sidebar and the terminal; an invisible zone still resizes.
+    quiet_divider: bool = true,
     /// The Full Disk Access guide panel (ui/grantpanel.zig). Off: the button only opens the Settings pane.
     permissions_guide: bool = true,
     agent_restore: AgentRestore = .resume_,
@@ -265,6 +302,20 @@ pub const Config = struct {
     history_scope: HistoryScope = .folder,
     history_sort: HistorySort = .updated,
     history_search_extra: bool = true,
+    /// H1: two-line rows with both times
+    history_two_line: bool = true,
+    /// H2: wide History with a detail pane
+    history_wide: bool = true,
+    /// H3: Updated / Created toggle
+    history_group_sort: bool = true,
+    /// H4: agent counts and login chips
+    history_chip_counts: bool = true,
+    /// H5: time tooltip
+    history_time_tip: bool = true,
+    /// H6: per-agent empty and loading detail
+    history_state_detail: bool = true,
+    /// H7: hover action buttons
+    history_hover_actions: bool = true,
     /// Search the words of chats too, not only titles (agent/chatsearch.zig).
     history_search_content: bool = true,
     binds: []const keys.Bind = &.{},
@@ -286,6 +337,13 @@ fn unquote(v: []const u8) []const u8 {
     return v;
 }
 
+/// The area picks the Calm window (V) stands for.
+pub const calm_areas = [_][]const u8{ "calm-rows", "calm-card", "calm-title", "calm-agent-bar", "calm-status-bar", "calm-history", "brand-tiles" };
+
+fn setCalmArea(cfg: *Config, key: []const u8, v: bool) void {
+    if (std.mem.eql(u8, key, "calm-rows")) cfg.calm_rows = v else if (std.mem.eql(u8, key, "calm-card")) cfg.calm_card = v else if (std.mem.eql(u8, key, "calm-title")) cfg.calm_title = v else if (std.mem.eql(u8, key, "calm-agent-bar")) cfg.calm_agent_bar = v else if (std.mem.eql(u8, key, "calm-status-bar")) cfg.calm_status_bar = v else if (std.mem.eql(u8, key, "calm-history")) cfg.calm_history = v else if (std.mem.eql(u8, key, "brand-tiles")) cfg.brand_tiles = v;
+}
+
 pub fn parse(gpa: std.mem.Allocator, text: []const u8) !Config {
     var cfg = Config{ .arena = std.heap.ArenaAllocator.init(gpa) };
     errdefer cfg.arena.deinit();
@@ -294,6 +352,7 @@ pub fn parse(gpa: std.mem.Allocator, text: []const u8) !Config {
     var diags: std.ArrayList(Diag) = .empty;
 
     var line_no: usize = 0;
+    var area_set: [calm_areas.len]bool = @splat(false);
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
         line_no += 1;
@@ -305,10 +364,15 @@ pub fn parse(gpa: std.mem.Allocator, text: []const u8) !Config {
         };
         const key = std.mem.trim(u8, line[0..eq], " \t");
         const value = unquote(std.mem.trim(u8, line[eq + 1 ..], " \t"));
+        for (calm_areas, 0..) |k, ai| if (std.mem.eql(u8, key, k)) {
+            area_set[ai] = true;
+        };
         if (applyKey(&cfg, a, &binds, key, value)) |msg| {
             try diags.append(a, .{ .line = line_no, .message = try std.fmt.allocPrint(a, "{s}: {s}", .{ key, msg }) });
         }
     }
+    // V: with calm-window off, an area pick the file does not name stays off (an area pick beats V).
+    if (!cfg.calm_window) for (calm_areas, 0..) |k, ai| if (!area_set[ai]) setCalmArea(&cfg, k, false);
     cfg.binds = try binds.toOwnedSlice(a);
     cfg.diags = try diags.toOwnedSlice(a);
     return cfg;
@@ -337,6 +401,38 @@ fn applyKey(cfg: *Config, a: std.mem.Allocator, binds: *std.ArrayList(keys.Bind)
         cfg.sidebar_state_bar = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "status-bar")) {
         cfg.status_bar = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "calm-window")) {
+        cfg.calm_window = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "calm-rows")) {
+        cfg.calm_rows = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "calm-card")) {
+        cfg.calm_card = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "calm-title")) {
+        cfg.calm_title = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "calm-agent-bar")) {
+        cfg.calm_agent_bar = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "calm-status-bar")) {
+        cfg.calm_status_bar = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "calm-history")) {
+        cfg.calm_history = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "brand-tiles")) {
+        cfg.brand_tiles = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "inline-rename")) {
+        cfg.inline_rename = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "styled-menus")) {
+        cfg.styled_menus = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "themed-controls")) {
+        cfg.themed_controls = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "overlay-scrollers")) {
+        cfg.overlay_scrollers = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "compact-usage")) {
+        cfg.compact_usage = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "tile-marks")) {
+        cfg.tile_marks = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "quiet-divider")) {
+        cfg.quiet_divider = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "ink-default")) {
+        cfg.ink_default = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "pane-caption-state")) {
         cfg.pane_caption_state = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "agent-bar-merged")) {
@@ -546,6 +642,12 @@ fn applyAgentKey(cfg: *Config, a: std.mem.Allocator, key: []const u8, value: []c
         cfg.claude_multi_card = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "new-claude-as")) {
         cfg.new_claude_as = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "account-everywhere")) {
+        cfg.account_everywhere = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "account-move")) {
+        cfg.account_move = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "account-switch")) {
+        cfg.account_switch = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "account-chip")) {
         cfg.account_chip = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "borrowed-badge")) {
@@ -626,6 +728,20 @@ fn applyAgentKey(cfg: *Config, a: std.mem.Allocator, key: []const u8, value: []c
         cfg.history_sort = std.meta.stringToEnum(HistorySort, value) orelse return "expected updated, created, title or starred";
     } else if (eql(u8, key, "history-search-content")) {
         cfg.history_search_content = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "history-two-line")) {
+        cfg.history_two_line = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "history-wide")) {
+        cfg.history_wide = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "history-group-sort")) {
+        cfg.history_group_sort = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "history-chip-counts")) {
+        cfg.history_chip_counts = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "history-time-tip")) {
+        cfg.history_time_tip = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "history-state-detail")) {
+        cfg.history_state_detail = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "history-hover-actions")) {
+        cfg.history_hover_actions = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "history-search-extra")) {
         cfg.history_search_extra = parseBool(value) orelse return "expected true or false";
     } else return "unknown key";
@@ -669,6 +785,16 @@ pub fn setKey(gpa: std.mem.Allocator, text: []const u8, key: []const u8, value: 
     }
     if (!done) if (value) |v| try out.print(gpa, "{s} = {s}\n", .{ key, v });
     return out.toOwnedSlice(gpa);
+}
+
+test "calm-window off turns off the area picks it does not see, an area pick beats it" {
+    const gpa = std.testing.allocator;
+    var c = try parse(gpa, "calm-window = false\ncalm-rows = true\n");
+    defer c.arena.deinit();
+    try std.testing.expect(c.calm_rows and !c.calm_card and !c.brand_tiles);
+    var d = try parse(gpa, "");
+    defer d.arena.deinit();
+    try std.testing.expect(d.calm_window and d.calm_rows and d.calm_card and d.ink_default and d.inline_rename and d.compact_usage and d.tile_marks and d.quiet_divider);
 }
 
 test "defaults are DESIGN section 6" {
@@ -806,10 +932,10 @@ test "UI build keys: defaults and values" {
     const gpa = std.testing.allocator;
     var d = try parse(gpa, "");
     defer d.deinit();
-    try std.testing.expect(d.sidebar_compact and d.sidebar_state_bar and d.sidebar_light_pill and d.pane_caption_state and d.agent_bar_merged and d.palette_state and d.status_bar);
-    var c = try parse(gpa, "status-bar = false\nsidebar-compact = false\n");
+    try std.testing.expect(d.sidebar_compact and d.sidebar_state_bar and d.sidebar_light_pill and d.pane_caption_state and d.agent_bar_merged and d.palette_state and !d.status_bar);
+    var c = try parse(gpa, "status-bar = true\nsidebar-compact = false\n");
     defer c.deinit();
-    try std.testing.expect(!c.status_bar and !c.sidebar_compact);
+    try std.testing.expect(c.status_bar and !c.sidebar_compact);
     try std.testing.expectEqual(@as(usize, 0), c.diags.len);
 }
 

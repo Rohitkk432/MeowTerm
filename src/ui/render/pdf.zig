@@ -548,6 +548,7 @@ pub fn load(fv: *fv_mod.FileView) void {
     thumbs.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(p))));
     p.thumbs = thumbs;
     const ts = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = z(strip_w), .h = 100 }});
+    u.overlayScroller(ts);
     ts.msgSend(void, "setDrawsBackground:", .{false});
     ts.msgSend(void, "setHasVerticalScroller:", .{true});
     ts.msgSend(void, "setAutohidesScrollers:", .{true});

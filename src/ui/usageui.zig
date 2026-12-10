@@ -26,6 +26,8 @@ const manager = @import("../agent/manager.zig");
 const meter = @import("../agent/meter.zig");
 const tally = @import("../agent/tally.zig");
 const fsutil = @import("../agent/fsutil.zig");
+const runtime = @import("../ghostty/runtime.zig");
+const sysrate = @import("../app/sysrate.zig");
 
 const Win = wnd.Win;
 const Slot = manager.Slot;
@@ -85,9 +87,13 @@ pub fn show(w: *Win, s: Slot) void {
     area.msgSend(void, "release", .{}); // the view keeps its own reference
     view = v;
     asking(sel);
-    const hb = overlay.hostFor(w.ns) orelse return;
-    const r = lay.centered(W, H, overlay.hostBounds(hb));
-    if (!overlay.showPopover(w.ns, v, r, true, v.value, closed)) closed(v.value);
+    const hb = overlay.hostFor(w.ns) orelse return closed(v.value);
+    // "compact-usage": the window is 12 percent smaller and so is its font. The frame shrinks, the bounds stay W by H, so
+    // drawing and hit tests keep their coordinates. `showPopover` sets the frame, so the bounds are set after it.
+    const sc = sysrate.cardScale(runtime.settings.compact_usage);
+    const r = lay.centered(W * sc, H * sc, overlay.hostBounds(hb));
+    if (!overlay.showPopover(w.ns, v, r, true, v.value, closed)) return closed(v.value);
+    v.msgSend(void, "setBoundsSize:", .{u.Size{ .w = W, .h = H }});
 }
 
 /// Asks for what tab `i` needs: its reading (rate-limited by the manager), the sign-in state of an extra login, the tally.

@@ -15,6 +15,7 @@ const Win = window.Win;
 const commands = @import("commands.zig");
 const keys = @import("keys.zig");
 const focus = @import("focus.zig");
+const acctmenu = @import("acctmenu.zig");
 const overlay = @import("overlay.zig");
 const agents = @import("../agent/manager.zig");
 const notifications = @import("notifications.zig");
@@ -39,6 +40,9 @@ const textfile = @import("../model/textfile.zig");
 const grouppop = @import("grouppop.zig");
 const sysmon = @import("../app/sysmon.zig");
 const sysrate = @import("../app/sysrate.zig");
+const titlerow = @import("titlerow.zig");
+const tiles = @import("tiles.zig");
+const calmrow = @import("../model/calmrow.zig");
 const gpa = std.heap.c_allocator;
 
 pub const Edit = struct { field: objc.Object, is_group: bool, id: ws.Id };
@@ -172,6 +176,8 @@ const T_GCOLOR = 300;
 const T_GICON = 400; // 499 none, 498 other
 const T_ADD_TO = 500; // + group index
 const T_SUB = 800; // + sub-agent number (20 at most)
+const T_MOVE = 1100; // + login number (16 at most)
+const T_SWITCH = 1120;
 const T_ATTACH = 1000; // + index into `attach` (64 at most)
 
 var view_class: ?objc.Class = null;
@@ -189,6 +195,7 @@ fn winOf(self: u.Id) ?*Win {
 fn syncTall(w: *Win) void {
     var ids: [geometry.max_tall]ws.Id = undefined;
     geometry.setTall(ids[0..agents.tallTabs(w, &ids)]);
+    geometry.setCalm(runtime.settings.calm_rows and !w.collapsed);
     var heads: [geometry.max_tall]ws.Id = undefined;
     geometry.setHeadings(heads[0..projectHeadings(w, &heads)]);
 }
@@ -203,7 +210,8 @@ fn projectOf(w: *Win, id: ws.Id) ?[]const u8 {
 /// The tabs that start a run of the same repository (automatic headings, a Settings option, off by default). A run never
 /// crosses a manual group, and a tab outside any repository has none.
 fn projectHeadings(w: *Win, out: []ws.Id) usize {
-    if (!(runtime.settings.sidebar_projects or runtime.settings.sidebar_compact) or w.collapsed) return 0;
+    // R1: a calm row carries its project in the second line, so no heading above it.
+    if (!(runtime.settings.sidebar_projects or runtime.settings.sidebar_compact) or w.collapsed or runtime.settings.calm_rows) return 0;
     reporoot.on_change = onRepoChange;
     var n: usize = 0;
     var prev: ?[]const u8 = null;
@@ -538,6 +546,130 @@ pub fn drawTabMark(t: *const ws.Tab, ordinal: usize, cx: f64, cy: f64, active: b
     }
 }
 
+/// The mark of a tab in a calm row (I1 with brand tiles, else the row's own mark), centred on (cx, cy), `size` square.
+fn drawCalmMark(w: *Win, id: ws.Id, t: *const ws.Tab, ordinal: usize, cx: f64, cy: f64, size: f64, active: bool, prov: ?agents.Provider) void {
+    const pal = window.palette;
+    if (!runtime.settings.brand_tiles) {
+        const prog: ?[]const u8 = if (prov == null and t.icon == null and t.kind() == .terminal) agents.programOf(w, id) else null;
+        if (prog) |pn| {
+            draw.symbolAt(program.symbolFor(pn), cx, cy, z(S.mark_symbol), look.weight.regular, if (active) pal.text else pal.secondary, 1);
+        } else drawTabMark(t, ordinal, cx, cy, active, pal.secondary, prov, agents.tabWorking(w, id) and prov == null, agents.boardState(w, id));
+        return;
+    }
+    if (prov) |p| return tiles.agent(switch (p) {
+        .claude => .claude,
+        .kiro => .kiro,
+        .codex => .codex,
+    }, cx, cy, size, runtime.settings.tile_marks);
+    if (t.icon) |ic| {
+        draw.fillRound(.{ .x = cx - size / 2, .y = cy - size / 2, .w = size, .h = size }, size * 0.27, pal.surface_raised, 1);
+        text(ic, cx - z(S.mark_emoji_box) / 2, cy - (z(look.font.tab_emoji) + 5) / 2 + 1, z(S.mark_emoji_box) + 4, z(look.font.tab_emoji), pal.text, false);
+        return;
+    }
+    const sym: [:0]const u8 = switch (t.kind()) {
+        .board => "square.grid.2x2",
+        .file => textfile.symbolFor(std.fs.path.basename(w.model.filePathOf(id) orelse ""), false),
+        .terminal => if (agents.programOf(w, id)) |pn| program.symbolFor(pn) else "terminal",
+    };
+    if (runtime.settings.tile_marks and t.kind() == .terminal) {
+        if (agents.programOf(w, id)) |pn| return tiles.program(program.symbolFor(pn), cx, cy, size, pal);
+        return tiles.shell(cx, cy, size);
+    }
+    tiles.symbol(sym, cx, cy, size, pal);
+}
+
+/// R1: the calm two-line row. A tile with the state dot on its corner, the full title, one muted line "project · age · state",
+/// and the close mark only while the pointer is over the row.
+fn drawCalmTab(w: *Win, id: ws.Id, rect: u.Rect, ytop: f64, h: f64, hovered: bool, ordinal: usize, row_alpha: f64) void {
+    const pal = window.palette;
+    const t = w.model.tab(id) orelse return;
+    const gid = w.model.groupOf(id);
+    const active = id == w.model.active;
+    const tab_rect = if (gid != null) u.Rect{ .x = rect.x + z(S.member_indent), .y = rect.y, .w = rect.w - z(S.member_indent), .h = rect.h } else rect;
+    const radius = z(look.radius.control);
+    const cy = ytop + h / 2;
+    var db: [192]u8 = undefined;
+    const info = agents.sidebarInfo(w, id, &db);
+    const ast = agents.agentState(w, id);
+    const needs = ast != null and ast.? == .needs_you;
+    if (info) |ag| if (ag.dim and !active) draw.setAlpha(row_alpha * look.alpha.dimmed);
+    if (active) {
+        if (pal.is_light) {
+            fillRound(tab_rect, radius, theme.Color.rgb(0xff, 0xff, 0xff), 1);
+            draw.strokeRound(tab_rect, radius, pal.text, look.alpha.border, look.stroke.hairline);
+        } else fillRound(tab_rect, radius, pal.surface_raised, 1);
+    } else if (hovered) fillRound(tab_rect, radius, pal.surface_hover, 1);
+    if (needs) fillRound(.{ .x = tab_rect.x + z(look.sidebar_pill.bar_inset_x), .y = tab_rect.y + z(look.sidebar_pill.bar_inset_y), .w = z(look.sidebar_pill.bar_w), .h = tab_rect.h - 2 * z(look.sidebar_pill.bar_inset_y) }, z(look.sidebar_pill.bar_w) / 2, pal.warning, 1);
+    if (w.side_state.kbd and active) draw.strokeRound(tab_rect, radius, pal.accent, 1, look.stroke.outline);
+    if (agents.flashing(w.uid, id, u.nowMs())) draw.strokeRound(tab_rect, radius, pal.accent, 1, look.stroke.outline);
+    if (gid) |g| fillRect(.{ .x = rect.x, .y = rect.y + z(S.group_line_inset), .w = z(S.group_line_w), .h = rect.h - 2 * z(S.group_line_inset) }, groupColor(w.model.group(g).?.color), look.alpha.group_line);
+    const kind = agents.entryOfTab(w, id);
+    const prov: ?agents.Provider = if (kind) |e| (if (e.reading()) |rd| rd.provider else null) else null;
+    const tile = z(S.calm_tile);
+    const tcx = tab_rect.x + z(S.calm_pad) + tile / 2;
+    drawCalmMark(w, id, t, ordinal, tcx, cy, tile, active, prov);
+    // The state dot on the tile's corner: amber waiting, accent working, green done. A ring in the row's ground cuts it out.
+    const done = if (agents.tabGroup(w, id)) |g| g == .done else false;
+    const dot_col: ?theme.Color = if (ast) |s| switch (s) {
+        .needs_you => pal.warning,
+        .working => pal.accent,
+        .idle => if (done) pal.success else null,
+        else => null,
+    } else if (agents.reportedTabState(w, id)) |rs| switch (rs) {
+        .needs_you => pal.warning,
+        .working => pal.accent,
+        else => null,
+    } else if (t.badge) pal.accent else null;
+    if (dot_col) |dc| {
+        const dx = tcx + tile / 2 - z(2);
+        const dy = cy - tile / 2 + z(2);
+        fillDot(dx, dy, z(11), if (active) pal.surface_raised else if (hovered) pal.surface_hover else pal.sidebar);
+        fillDot(dx, dy, z(8), dc);
+    }
+    const name_x = tcx + tile / 2 + z(S.calm_gap);
+    const row_r = rect.x + rect.w - z(S.calm_pad);
+    const close_cx = rect.x + rect.w - z(S.close_from_right);
+    var right = row_r;
+    if (hovered) right = close_cx - z(S.close_box) / 2 - z(look.space.xs) else if (t.pinned or t.isDirty()) right = close_cx - z(S.close_box) / 2;
+    var title = w.model.displayTitle(id);
+    if (info != null and !runtime.settings.tab_follow_title and t.user_title == null) if (w.model.activeCwd(id)) |cwd| {
+        title = std.fs.path.basename(cwd);
+    };
+    const file_path = w.model.filePathOf(id);
+    const gone = if (file_path) |fp| fileGone(fp) else false;
+    const face: draw.Face = if (gone) .strike else if (t.isPreview()) .italic else if (active) .rounded_semibold else .rounded;
+    const tcol: theme.Color = if (gone) pal.danger else if (t.color) |ci| groupColor(ci) else pal.text;
+    const renaming = if (w.side_state.editing) |e| (!e.is_group and e.id == id) else false;
+    if (renaming and runtime.settings.inline_rename) {
+        const box = u.Rect{ .x = name_x - z(6), .y = ytop + h * 0.34 - z(13), .w = @max(z(40), rect.x + rect.w - z(S.calm_pad) - name_x + z(6)), .h = z(26) };
+        fillRound(box, z(7), pal.surface, 1);
+        draw.strokeRound(box, z(7), pal.accent, 1, look.stroke.outline);
+    } else draw.textMid(title, name_x, ytop + h * 0.34, @max(0, right - name_x), z(look.font.body), tcol, face);
+    // Second line.
+    var cb: [48]u8 = undefined;
+    var extra_buf: [96]u8 = undefined;
+    var extra: []const u8 = "";
+    if (agents.accountChip(w, id)) |c| extra = c;
+    if (notifications.isMuted(w, id)) extra = std.fmt.bufPrint(&extra_buf, "{s}{s}muted", .{ extra, if (extra.len > 0) " \u{b7} " else "" }) catch extra;
+    if (active) notifications.chips.clear(w.uid, id) else if (runtime.settings.command_chip) if (notifications.chips.get(w.uid, id)) |res| {
+        const ct = cmdchip.text(&cb, res.exit, res.secs);
+        extra = std.fmt.bufPrint(&extra_buf, "{s}{s}{s}", .{ extra, if (extra.len > 0) " \u{b7} " else "", ct }) catch extra;
+    };
+    var project_buf: [64]u8 = undefined;
+    const project: []const u8 = if (file_path) |fp| std.fs.path.basename(std.fs.path.dirname(fp) orelse "") else if (t.kind() == .board) "Board" else if (w.model.activeCwd(id)) |cwd| (if (std.mem.eql(u8, cwd, fsutil.home())) "~" else program.shortPath(&project_buf, cwd, fsutil.home())) else "";
+    const word: calmrow.Word = if (ast) |s| switch (s) {
+        .needs_you => .needs_you,
+        .working => .working,
+        .idle => if (done) .done else .none,
+        else => .none,
+    } else .none;
+    var sb: [160]u8 = undefined;
+    const age: ?i64 = if (info) |ag| (if (ag.state != .unknown) ag.secs else null) else null;
+    const line2 = calmrow.subline(&sb, std.fs.path.basename(project), age, word, extra);
+    draw.textMid(line2, name_x, ytop + h * 0.70, @max(0, right - name_x), z(look.font.label), if (needs) pal.warning else pal.tertiary, .regular);
+    if (hovered) draw.symbolAt("xmark", close_cx, cy, z(look.font.glyph_close), look.weight.bold, pal.secondary, 1) else if (t.pinned) draw.symbolAt("pin.fill", close_cx, cy, z(look.font.glyph_close), look.weight.regular, pal.tertiary, 1) else if (t.isDirty()) fillDot(close_cx, cy, z(S.tab_dirty), pal.secondary);
+}
+
 fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const w = winOf(self) orelse return;
     const pal = window.palette;
@@ -614,6 +746,10 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                 draw.symbolAt("xmark", close_cx, cy, z(look.font.glyph_close), look.weight.bold, pal.secondary, 1);
             },
             .tab => |id| {
+                if (runtime.settings.calm_rows and !narrow) {
+                    drawCalmTab(w, id, rect, ytop, h, hovered, ordinal, mo.alpha);
+                    continue;
+                }
                 const t = w.model.tab(id) orelse continue;
                 const gid = w.model.groupOf(id);
                 const active = id == w.model.active;
@@ -1114,8 +1250,18 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
 // with every reading and its history graph (the last 60 samples, `sysmon.history`).
 
 /// Height the pill takes at the bottom, with the gap above it. Zero when the sidebar is hidden.
+/// B1: the status bar carries CPU and memory, so the sidebar has no footer pill.
+fn monHidden() bool {
+    return runtime.settings.calm_status_bar and runtime.settings.status_bar;
+}
+
+/// With the sidebar hidden and no status bar, the title row carries the reading (calm title only): it is sampled by `monTick`.
+pub fn monInTitle(w: *Win) bool {
+    return !w.sidebar_visible and !monHidden() and titlerow.calmOn();
+}
+
 fn monBand(w: *Win) f64 {
-    if (!w.sidebar_visible) return 0;
+    if (!w.sidebar_visible or monHidden()) return 0;
     return z(S.mon_gap) + z(S.strip_button) + z(S.list_pad);
 }
 
@@ -1129,7 +1275,18 @@ fn monPillRect(w: *Win, b: u.Rect) u.Rect {
     const s = z(S.strip_button);
     if (w.collapsed) return .{ .x = (b.w - s) / 2, .y = b.h - z(S.list_pad) - s, .w = s, .h = s };
     const pad = z(S.list_pad);
-    return .{ .x = pad, .y = b.h - pad - s, .w = b.w - 2 * pad, .h = s };
+    // UI fix 6: a badge flush with the sidebar's left padding. R6-1 #3/#4: its width comes from the widest reading ("CPU 100% \u{b7} 99.9G"),
+    // measured once per font size, so it does not change with the digits (the hover card's arrow stays on it) and no text is measured per mouse move.
+    const full = b.w - 2 * pad;
+    return .{ .x = pad, .y = b.h - pad - s, .w = @min(monPillTextW() + z(20), full), .h = s };
+}
+
+var mon_w_cache: struct { fs: f64 = 0, w: f64 = 0 } = .{};
+
+fn monPillTextW() f64 {
+    const fs = z(look.font.caption);
+    if (mon_w_cache.fs != fs) mon_w_cache = .{ .fs = fs, .w = draw.textWidth(sysrate.badge_widest, fs, .digits) + 2 };
+    return mon_w_cache.w;
 }
 
 fn monTick(ctx: ?*anyopaque) callconv(.c) void {
@@ -1139,10 +1296,12 @@ fn monTick(ctx: ?*anyopaque) callconv(.c) void {
     // A covered or minimised window draws nothing anyone sees: no sample (IOKit, getifaddrs) and no redraw. The graphs
     // resume at the next tick after the window is shown again. shortcut: the whole sidebar redraws, not only the pill
     // (a partial redraw would drop `pulse_wanted` of the rows above it).
-    if (!w.sidebar_visible or !u.windowShown(w.ns)) return;
+    // R4-3: the status bar label needs the sample even when the sidebar is hidden.
+    if (!u.windowShown(w.ns) or !(w.sidebar_visible or monHidden() or monInTitle(w))) return;
     _ = sysmon.sample(u.nowMs());
-    redraw(w);
-    if (w.side_state.hover_mon) overlay.refreshCard(w.ns);
+    if (w.sidebar_visible) redraw(w) else if (monInTitle(w)) w.title_view.msgSend(void, "setNeedsDisplay:", .{true});
+    if (monHidden()) statusbar.redraw(w);
+    if (w.side_state.hover_mon or statusbar.badgeHot(w.uid)) overlay.refreshCard(w.ns);
 }
 
 fn rectHas(r: u.Rect, p: u.Point) bool {
@@ -1166,7 +1325,7 @@ fn monPillColor(pal: theme.Palette) theme.Color {
 }
 
 fn drawMon(w: *Win, b: u.Rect) void {
-    if (!w.sidebar_visible) return;
+    if (!w.sidebar_visible or monHidden()) return;
     const pal = window.palette;
     const band = monBand(w);
     // The band hides the rows under it, so a scrolled row never shows through the pill.
@@ -1180,17 +1339,18 @@ fn drawMon(w: *Win, b: u.Rect) void {
     const cy = r.y + r.h / 2;
     if (w.collapsed) return draw.symbolAt(sym_gauge, r.x + r.w / 2, cy, z(S.strip_symbol), look.weight.medium, if (hot) ink else dim, 1);
     const rd = sysmon.latest();
-    var cb: [8]u8 = undefined;
-    var mb: [8]u8 = undefined;
+    // UI fix 5: one short line, "CPU 12% \u{b7} 12.2G", from the same two second sample (no timer of its own).
+    var lb: [40]u8 = undefined;
+    const t = sysrate.badgeText(&lb, rd.cpu, rd.mem_used);
     const fs = z(look.font.caption);
-    // Two readings share the pill: CPU in the left half, memory in the right, each a symbol and its percent.
-    const half = (r.w - z(16)) / 2;
-    const x0 = r.x + z(10);
-    const x1 = x0 + half + z(6);
-    draw.symbolAt(sym_cpu, x0 + z(6), cy, z(11), look.weight.regular, dim, 1);
-    draw.textMid(sysrate.percentText(&cb, rd.cpu), x0 + z(18), cy, half - z(18), fs, ink, .digits);
-    draw.symbolAt(sym_mem, x1 + z(6), cy, z(11), look.weight.regular, dim, 1);
-    draw.textMid(sysrate.percentText(&mb, rd.memPercent()), x1 + z(18), cy, half - z(18), fs, ink, .digits);
+    const room = r.w - z(20);
+    if (t.len == 0 or room <= 0) return; // no sample yet: the pill stays text-sized and empty
+    // A narrow sidebar gets "CPU 12%" instead of a clipped line.
+    var sb: [16]u8 = undefined;
+    const short = sysrate.badgeText(&sb, rd.cpu, null);
+    const shown = if (!sysrate.fitsRoom(draw.textWidth(t, fs, .digits) + 2, room) and short.len > 0) short else t;
+    const tw = @min(draw.textWidth(shown, fs, .digits) + 2, room);
+    draw.textMid(shown, r.x + (r.w - tw) / 2, cy, tw, fs, ink, .digits); // the badge is text-sized, so this is its padding
 }
 
 // The hover card: each reading with its icon, label, value and history graph, in the dark card of the usage meter.
@@ -1207,20 +1367,18 @@ const mon_card_pad: f64 = 14;
 /// A rate graph never scales below this, so idle noise does not fill the graph.
 const mon_rate_floor: f64 = 100 * 1024;
 
+/// The card's sizes, 12 percent smaller with "compact-usage" (its font too).
+fn mk(v: f64) f64 {
+    return v * sysrate.cardScale(runtime.settings.compact_usage);
+}
+
 fn monCardH() f64 {
-    return z(2 * mon_card_pad + mon_head) + 6 * z(mon_line_h + mon_graph_h + mon_row_gap) - z(mon_row_gap);
+    return z(mk(2 * mon_card_pad + mon_head + 6 * (mon_line_h + mon_graph_h + mon_row_gap))) - z(mk(mon_row_gap));
 }
 
 fn monRows(out: *[6]MonRow) void {
     const r = sysmon.latest();
-    var a: [24]u8 = undefined;
-    var c: [24]u8 = undefined;
-    var d: [8]u8 = undefined;
-    const mem = std.fmt.bufPrint(&mon_vals[1], "{s} of {s} \u{b7} {s}", .{
-        resources_bytes(&a, r.mem_used),
-        resources_bytes(&c, r.mem_total),
-        sysrate.percentText(&d, r.memPercent()),
-    }) catch "-";
+    const mem = sysrate.memRowText(&mon_vals[1], r.mem_used, r.mem_total, r.memPercent(), runtime.settings.compact_usage);
     const teal = window.palette.accent;
     const blue = theme.Color.rgb(0x6a, 0xb7, 0xff);
     const orange = theme.Color.rgb(0xff, 0x9f, 0x6a);
@@ -1235,22 +1393,22 @@ fn monRows(out: *[6]MonRow) void {
 fn monCardDraw(body: u.Rect) void {
     const white = theme.Color.rgb(0xf2, 0xf4, 0xf6);
     const grey = theme.Color.rgb(0x9a, 0xa0, 0xa8);
-    const pad = z(mon_card_pad);
+    const pad = z(mk(mon_card_pad));
     const w = body.w - 2 * pad;
     var y = body.y + pad;
-    draw.symbolAt(sym_gauge, body.x + pad + z(11), y + z(mon_head) / 2, z(18), look.weight.medium, white, 1);
-    draw.textMid("System usage", body.x + pad + z(30), y + z(mon_head) / 2, w - z(30), z(15), white, .semibold);
-    y += z(mon_head);
+    draw.symbolAt(sym_gauge, body.x + pad + z(11), y + z(mk(mon_head)) / 2, z(mk(18)), look.weight.medium, white, 1);
+    draw.textMid("System usage", body.x + pad + z(30), y + z(mk(mon_head)) / 2, w - z(30), z(mk(15)), white, .semibold);
+    y += z(mk(mon_head));
     var rows: [6]MonRow = undefined;
     monRows(&rows);
     for (rows) |row| {
-        const cy = y + z(mon_line_h) / 2;
+        const cy = y + z(mk(mon_line_h)) / 2;
         // Icon column, label, and the value right-aligned: the same x for every row.
-        draw.symbolAt(row.sym, body.x + pad + z(8), cy, z(12), look.weight.regular, grey, 1);
-        const vw = @min(draw.textWidth(row.value, z(12), .digits), w - z(110));
-        draw.textMid(row.label, body.x + pad + z(26), cy, w - z(26) - vw - z(8), z(12), grey, .regular);
-        draw.textMid(row.value, body.x + body.w - pad - vw, cy, vw + 2, z(12), white, .digits);
-        const g = u.Rect{ .x = body.x + pad, .y = y + z(mon_line_h) + z(2), .w = w, .h = z(mon_graph_h) - z(2) };
+        draw.symbolAt(row.sym, body.x + pad + z(8), cy, z(mk(12)), look.weight.regular, grey, 1);
+        const vw = @min(draw.textWidth(row.value, z(mk(12)), .digits), w - z(mk(84)));
+        draw.textMid(row.label, body.x + pad + z(26), cy, w - z(26) - vw - z(8), z(mk(12)), grey, .regular);
+        draw.textMid(row.value, body.x + body.w - pad - vw, cy, vw + 2, z(mk(12)), white, .digits);
+        const g = u.Rect{ .x = body.x + pad, .y = y + z(mk(mon_line_h)) + z(2), .w = w, .h = z(mk(mon_graph_h)) - z(2) };
         draw.fillRound(g, z(4), theme.Color.rgb(0xff, 0xff, 0xff), 0.05);
         const vals = sysmon.history(row.metric).items();
         var top: f64 = 100;
@@ -1259,17 +1417,32 @@ fn monCardDraw(body: u.Rect) void {
             for (vals) |v| top = @max(top, @as(f64, @floatFromInt(v)));
         }
         draw.sparkline(g, vals, top, sysmon.hist_len, row.color);
-        y += z(mon_line_h + mon_graph_h + mon_row_gap);
+        y += z(mk(mon_line_h + mon_graph_h + mon_row_gap));
     }
 }
 
 fn monCardClick(_: u.Point) void {}
 
 fn monCardShow(w: *Win, view: objc.Object) void {
+    monCardShowAt(w, view, monPillRect(w, view.getProperty(u.Rect, "bounds")));
+}
+
+/// The card anchored on `r`, a rectangle of `view` (the sidebar's pill, or the status bar's badge).
+fn monCardShowAt(w: *Win, view: objc.Object, r: u.Rect) void {
     const hb = overlay.hostFor(w.ns) orelse return;
-    const b = view.getProperty(u.Rect, "bounds");
-    const a = overlay.rectToHost(hb, view, monPillRect(w, b));
-    overlay.showCard(w.ns, a, z(mon_card_w), monCardH(), &mon_card_ops);
+    const a = overlay.rectToHost(hb, view, r);
+    overlay.showCard(w.ns, a, z(mk(mon_card_w)), monCardH(), &mon_card_ops);
+}
+
+/// The status bar badge's hover: the same card, opened and kept as the sidebar pill does.
+pub fn monCardHover(w: *Win, view: objc.Object, r: u.Rect, entering: bool) void {
+    if (entering) {
+        if (overlay.cardShown(w.ns, &mon_card_ops)) overlay.cardKeep(w.ns) else monCardShowAt(w, view, r);
+    } else overlay.cardLeave(w.ns);
+}
+
+pub fn monCardKeep(w: *Win) void {
+    overlay.cardKeep(w.ns);
 }
 
 // Mouse
@@ -1490,7 +1663,7 @@ fn mouseMoved(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     const row: ?usize = if (h.part == .body or h.part == .close) h.row else null;
     const strip = h.part == .strip;
     const plus = h.part == .plus;
-    const mon = rectHas(monPillRect(w, u.obj(self).getProperty(u.Rect, "bounds")), p);
+    const mon = !monHidden() and rectHas(monPillRect(w, u.obj(self).getProperty(u.Rect, "bounds")), p);
     if (row != st.hover or strip != st.hover_strip or plus != st.hover_plus or mon != st.hover_mon) {
         if (mon and !st.hover_mon) (if (overlay.cardShown(w.ns, &mon_card_ops)) overlay.cardKeep(w.ns) else monCardShow(w, u.obj(self))) else if (mon) overlay.cardKeep(w.ns) else if (st.hover_mon) overlay.cardLeave(w.ns);
         st.hover_mon = mon;
@@ -1554,6 +1727,7 @@ fn buildItems(a: std.mem.Allocator, w: *Win, row: usize) ?[]const Item {
                     out.append(a, .{ .title = "Open Sub-agent Transcript", .children = kids }) catch return null;
                 }
             }
+            acctmenu.append(a, &out, w, id, T_MOVE, T_SWITCH) catch return null;
             if (chat_like) {
                 const icons = sub(a, presets.len + 2);
                 for (presets, 0..) |e, i| icons[i] = .{ .title = e, .tag = T_ICON + @as(i64, @intCast(i)), .checked = if (t.icon) |cur| std.mem.eql(u8, cur, e) else false };
@@ -1621,7 +1795,32 @@ fn buildItems(a: std.mem.Allocator, w: *Win, row: usize) ?[]const Item {
             out.append(a, .{ .title = "Ungroup", .tag = T_UNGROUP }) catch return null;
         },
     }
+    if (runtime.settings.styled_menus) decorate(out.items, row < w.rows.items.len and w.rows.items[row] == .tab and w.rows.items[row].tab == w.model.active);
     return out.items;
+}
+
+/// N3: an icon before each entry that has none, and the shortcut where there is one. Entries are told by their tag.
+/// The shortcut shows on Close Tab only for the active tab: ⌘W closes the active tab, not the row clicked (R4-9).
+fn decorate(items: []Item, active_row: bool) void {
+    for (items) |*it| {
+        if (it.rule or it.glyph.len > 0) continue;
+        switch (it.tag) {
+            T_KEEP => it.glyph = "checkmark",
+            T_RENAME, T_EDIT_GROUP => it.glyph = "pencil",
+            T_PIN => it.glyph = "pin",
+            T_MUTE => it.glyph = "bell.slash",
+            T_NEW_IN_GROUP, T_NEW_GROUP => it.glyph = "plus",
+            T_UNGROUP, T_REMOVE => it.glyph = "minus.circle",
+            T_CLOSE => {
+                it.glyph = "xmark";
+                it.destructive = true;
+                if (it.key.len == 0 and active_row) it.key = "\u{2318}W";
+            },
+            else => if (it.children.len > 0) {
+                if (std.mem.eql(u8, it.title, "Tab Colour")) it.glyph = "paintpalette" else if (std.mem.eql(u8, it.title, "Tab Icon")) it.glyph = "face.smiling" else if (std.mem.endsWith(u8, it.title, "to Group")) it.glyph = "folder.badge.plus" else if (std.mem.startsWith(u8, it.title, "Attach to")) it.glyph = "square.grid.2x2" else if (std.mem.startsWith(u8, it.title, "Open Sub-agent")) it.glyph = "person.2";
+            },
+        }
+    }
 }
 
 /// The context menu of a tab row, opened from another view (the horizontal strip). `p` is a point of `view`.
@@ -1689,6 +1888,10 @@ pub fn runMenu(w: *Win, tag: i64) void {
         T_MUTE => _ = notifications.toggleMute(w, id),
         T_EDIT_GROUP => return editGroup(w, id),
         T_SUB...T_SUB + 19 => return agents.openSubAgent(w, id, @intCast(tag - T_SUB)),
+        T_MOVE...T_SWITCH + acctmenu.span - 1 => {
+            _ = acctmenu.pick(w, id, tag, T_MOVE, T_SWITCH);
+            return;
+        },
         T_RENAME_GROUP => beginRenameGroup(w, id),
         T_NEW_GROUP => return commands.newGroupAround(w, id),
         T_REMOVE => m.removeFromGroup(id) catch {},
@@ -1787,8 +1990,17 @@ fn beginRename(w: *Win, is_group: bool, id: ws.Id, row: usize, current: []const 
     const b = w.side.getProperty(u.Rect, "bounds");
     const x: f64 = if (is_group) 6 + 8 + 10 + 6 + 14 + 6 else (if (w.model.groupOf(id) != null) 6 + 10 + 12 + 14 + 8 else 6 + 12 + 14 + 8);
     const pal = window.palette;
+    // R1 with N1: in a calm row the field sits on the title line, in a rounded box the row draws (drawCalmTab).
+    // With N1 off the calm frame still places the field on the title line, clear of the tile (R4-12), but draws no box.
+    const calm_frame = runtime.settings.calm_rows and !is_group;
+    const calm_edit = calm_frame and runtime.settings.inline_rename;
+    const calm_x = (if (w.model.groupOf(id) != null) z(S.member_indent) else 0) + z(S.list_pad) + z(S.calm_pad) + z(S.calm_tile) + z(S.calm_gap);
+    const frame = if (calm_frame)
+        u.Rect{ .x = calm_x, .y = geometry.rowTop(w.rows.items, row, st.scroll) + geometry.rowHeight(w.rows.items, row) * 0.34 - z(12), .w = @max(z(40), b.w - calm_x - z(S.list_pad) - z(S.calm_pad) - z(6)), .h = z(24) }
+    else
+        u.Rect{ .x = x - 4, .y = geometry.rowTop(w.rows.items, row, st.scroll) + (geometry.rowHeight(w.rows.items, row) - 24) / 2, .w = b.w - x - 8, .h = 24 };
     const field = u.cls("NSTextField").msgSend(objc.Object, "alloc", .{})
-        .msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = x - 4, .y = geometry.rowTop(w.rows.items, row, st.scroll) + (geometry.rowHeight(w.rows.items, row) - 24) / 2, .w = b.w - x - 8, .h = 24 }});
+        .msgSend(objc.Object, "initWithFrame:", .{frame});
     field.msgSend(void, "setStringValue:", .{u.strn(current).value});
     field.msgSend(void, "setFont:", .{u.cls("NSFont").msgSend(objc.Object, "systemFontOfSize:", .{look.font.body}).value});
     field.msgSend(void, "setTextColor:", .{col(pal.text, 1).value});
@@ -1797,6 +2009,11 @@ fn beginRename(w: *Win, is_group: bool, id: ws.Id, row: usize, current: []const 
     field.msgSend(void, "setBezeled:", .{false});
     field.msgSend(void, "setFocusRingType:", .{@as(u64, 1)}); // none
     field.msgSend(void, "setDelegate:", .{w.side.value});
+    if (runtime.settings.inline_rename) {
+        draw.styleInlineField(field, pal, look.font.body, !calm_edit);
+        // Calm row: the row draws the box, the field is plain text inside it.
+        if (calm_edit) field.getProperty(objc.Object, "layer").msgSend(void, "setBackgroundColor:", .{@as(?*anyopaque, null)});
+    }
     w.side.msgSend(void, "addSubview:", .{field.value});
     st.editing = .{ .field = field, .is_group = is_group, .id = id };
     focus.editor(field);
@@ -1816,6 +2033,8 @@ fn finishEdit(w: *Win, commit: bool) void {
     }
     e.field.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
     e.field.msgSend(void, "removeFromSuperview", .{});
+    // Ends the +1 of `alloc` in `beginEdit`; autorelease, so the field outlives the editor that is still resigning.
+    e.field.msgSend(void, "autorelease", .{});
     // The editor is still resigning; the model change and focus return follow right after.
     u.onMain(w, afterEdit);
 }

@@ -228,6 +228,7 @@ pub fn renameActive(w: *Win) void {
     field.msgSend(void, "setBezeled:", .{false});
     field.msgSend(void, "setFocusRingType:", .{@as(u64, 1)});
     field.msgSend(void, "setDelegate:", .{w.panel_view.value});
+    if (runtime.settings.inline_rename) draw.styleInlineField(field, pal, z(look.font.label), true);
     w.panel_view.msgSend(void, "addSubview:", .{field.value});
     editing = .{ .field = field, .uid = w.uid, .pane = id };
     redraw(w);

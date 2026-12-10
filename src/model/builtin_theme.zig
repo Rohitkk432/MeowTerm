@@ -25,10 +25,32 @@ pub const theme = tl.Theme{
 pub const cursor = c(0x4bbfb0);
 pub const selection_bg = c(0x2f5550);
 
+/// K2: Midnight Ink, the default of a install that chose no theme. The terminal card is #151a24; the ground the sidebar
+/// sits on (#0d1017) is a chrome colour (ui/theme.zig `ink`). The ANSI colours are those of the teal theme.
+pub const ink_theme = tl.Theme{ .bg = c(0x151a24), .fg = c(0xe8ecf6), .ansi = theme.ansi };
+pub const ink_cursor = c(0x7aa2ff);
+pub const ink_selection = c(0x2a3a66);
+
+/// Midnight Ink applies only when the user has not saved a theme of their own (a saved theme, "MeowTerm" included, is kept).
+/// A light/dark pair (`pair`) is the user's own choice, so it never gets Ink (R4-1).
+pub fn useInk(saved: ?[]const u8, enabled: bool, pair: bool) bool {
+    return enabled and saved == null and !pair;
+}
+
+/// The value to save when the user picks theme `name`: the built-in theme with Midnight Ink on is the unsaved default, so
+/// the key is removed and the saved result matches the card shown (R4-2).
+pub fn saveValue(picked: []const u8, ink_enabled: bool) ?[]const u8 {
+    return if (ink_enabled and std.mem.eql(u8, picked, tl.default_theme)) null else picked;
+}
+
 /// The theme as a Ghostty theme file.
 pub fn fileText(buf: []u8) ?[]const u8 {
+    return fileTextFor(buf, false);
+}
+
+pub fn fileTextFor(buf: []u8, ink: bool) ?[]const u8 {
     var w = std.Io.Writer.fixed(buf);
-    printFile(&w) catch return null;
+    printFile(&w, ink) catch return null;
     return w.buffered();
 }
 
@@ -38,9 +60,10 @@ fn hex(r: Rgb) [7]u8 {
     return o;
 }
 
-fn printFile(w: *std.Io.Writer) !void {
-    try w.print("background = {s}\nforeground = {s}\ncursor-color = {s}\nselection-background = {s}\nselection-foreground = {s}\n", .{ hex(theme.bg), hex(theme.fg), hex(cursor), hex(selection_bg), hex(theme.fg) });
-    for (theme.ansi, 0..) |a, i| try w.print("palette = {d}={s}\n", .{ i, hex(a) });
+fn printFile(w: *std.Io.Writer, ink: bool) !void {
+    const t = if (ink) ink_theme else theme;
+    try w.print("background = {s}\nforeground = {s}\ncursor-color = {s}\nselection-background = {s}\nselection-foreground = {s}\n", .{ hex(t.bg), hex(t.fg), hex(if (ink) ink_cursor else cursor), hex(if (ink) ink_selection else selection_bg), hex(t.fg) });
+    for (t.ansi, 0..) |a, i| try w.print("palette = {d}={s}\n", .{ i, hex(a) });
 }
 
 /// Finds the file of a custom theme by name (ghostty needs a path for it), or null when there is none of that name.
@@ -89,4 +112,22 @@ test "MeowTerm is the default theme and resolves with no themes folder" {
     try std.testing.expectEqualStrings("/s/MeowTerm.theme", resolve(&out, "MeowTerm", "/s/MeowTerm.theme", null).?);
     try std.testing.expectEqualStrings("Nord", resolve(&out, "Nord", "/s/MeowTerm.theme", null).?);
     try std.testing.expectEqualStrings("light:Nord,dark:/s/MeowTerm.theme", resolve(&out, "light:Nord,dark:MeowTerm", "/s/MeowTerm.theme", null).?);
+}
+
+test "Midnight Ink is the default only without a saved theme" {
+    try std.testing.expect(useInk(null, true, false));
+    try std.testing.expect(!useInk("MeowTerm", true, false));
+    try std.testing.expect(!useInk("Nord", true, false));
+    try std.testing.expect(!useInk(null, false, false));
+    // A light/dark pair keeps the user's themes (R4-1).
+    try std.testing.expect(!useInk(null, true, true));
+    try std.testing.expect(saveValue("MeowTerm", true) == null);
+    try std.testing.expectEqualStrings("MeowTerm", saveValue("MeowTerm", false).?);
+    try std.testing.expectEqualStrings("Nord", saveValue("Nord", true).?);
+    var buf: [1024]u8 = undefined;
+    const t = tl.parseTheme(fileTextFor(&buf, true).?);
+    try std.testing.expectEqual(c(0x151a24), t.bg);
+    try std.testing.expectEqual(c(0xe8ecf6), t.fg);
+    const old = tl.parseTheme(fileText(&buf).?);
+    try std.testing.expectEqual(c(0x1e2428), old.bg);
 }

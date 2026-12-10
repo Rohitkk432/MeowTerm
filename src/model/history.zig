@@ -370,6 +370,8 @@ pub const Sort = enum { updated, created, title, starred };
 pub const Query = struct {
     text: []const u8 = "",
     provider: ?Provider = null,
+    /// H4: only Claude sessions of this login (0 the main one). Null shows every login.
+    account: ?u8 = null,
     starred_only: bool = false,
     view: View = .live,
     scope_folder: ?[]const u8 = null,
@@ -458,6 +460,7 @@ fn flags(store: *const Store, s: Summary) struct { starred: bool, archived: bool
 /// Whether `s` is in the list for `q`, ignoring the view (live, archived, deleted).
 fn matchesFilters(store: *const Store, s: Summary, q: Query) bool {
     if (q.provider) |p| if (s.provider != p) return false;
+    if (q.account) |a| if (s.provider != .claude or s.account != a) return false;
     const f = flags(store, s);
     if (q.starred_only and !f.starred) return false;
     if (q.scope_folder) |folder| if (!std.mem.eql(u8, s.folder, folder)) return false;
@@ -507,6 +510,36 @@ pub fn filter(gpa: std.mem.Allocator, store: *const Store, sums: []const Summary
     };
     std.mem.sort(usize, out.items, Ctx{ .store = store, .sums = sums, .sort = q.sort }, Ctx.lt);
     return out.toOwnedSlice(gpa);
+}
+
+/// H4: how many sessions each agent chip and each login chip stands for.
+pub const max_logins = 8;
+pub const Counts = struct {
+    all: usize = 0,
+    by_provider: [3]usize = .{ 0, 0, 0 },
+    /// Claude sessions per login (index 0 the main login); logins past the last slot count in the last one.
+    by_account: [max_logins]usize = std.mem.zeroes([max_logins]usize),
+};
+
+/// Counts the sessions that pass every filter of `q` except the agent and the login, so a chip shows what it would list.
+pub fn chipCounts(store: *const Store, sums: []const Summary, q: Query) Counts {
+    var base = q;
+    base.provider = null;
+    base.account = null;
+    var c = Counts{};
+    for (sums) |s| {
+        const f = flags(store, s);
+        const in_view = switch (q.view) {
+            .live => !f.archived and !f.deleted,
+            .archived => f.archived and !f.deleted,
+            .deleted => f.deleted,
+        };
+        if (!in_view or !matchesFilters(store, s, base)) continue;
+        c.all += 1;
+        c.by_provider[@backingInt(s.provider)] += 1;
+        if (s.provider == .claude) c.by_account[@min(s.account, max_logins - 1)] += 1;
+    }
+    return c;
 }
 
 /// The count on the Archived toggle: archived sessions that match every filter but the view.
@@ -1330,4 +1363,35 @@ test "folded list parses one key per line" {
     parseFolded(gpa, "/w/a\n\n ? \r\n/w/b", &out);
     try std.testing.expectEqual(@as(usize, 3), out.items.len);
     try std.testing.expectEqualStrings("?", out.items[1]);
+}
+
+test "chip counts ignore the agent and login filters but keep the others" {
+    var store = Store.init(std.testing.allocator);
+    defer store.deinit();
+    const sums = [_]Summary{
+        .{ .provider = .claude, .id = "a", .title = "retry logic", .updated = 100, .created = 50 },
+        .{ .provider = .claude, .id = "b", .title = "retry docs", .updated = 90, .account = 1 },
+        .{ .provider = .kiro, .id = "c", .title = "retry tests", .updated = 80 },
+        .{ .provider = .kiro, .id = "d", .title = "other", .updated = 70 },
+    };
+    const c = chipCounts(&store, &sums, .{ .text = "retry", .provider = .kiro, .account = 1, .now = 200 });
+    try std.testing.expectEqual(@as(usize, 3), c.all);
+    try std.testing.expectEqual(@as(usize, 2), c.by_provider[@backingInt(Provider.claude)]);
+    try std.testing.expectEqual(@as(usize, 1), c.by_provider[@backingInt(Provider.kiro)]);
+    try std.testing.expectEqual(@as(usize, 1), c.by_account[0]);
+    try std.testing.expectEqual(@as(usize, 1), c.by_account[1]);
+}
+
+test "the login filter lists only that Claude login" {
+    var store = Store.init(std.testing.allocator);
+    defer store.deinit();
+    const sums = [_]Summary{
+        .{ .provider = .claude, .id = "a", .title = "x", .updated = 100 },
+        .{ .provider = .claude, .id = "b", .title = "y", .updated = 90, .account = 1 },
+        .{ .provider = .kiro, .id = "c", .title = "z", .updated = 80 },
+    };
+    const idx = try filter(std.testing.allocator, &store, &sums, .{ .account = 1, .now = 200 });
+    defer std.testing.allocator.free(idx);
+    try std.testing.expectEqual(@as(usize, 1), idx.len);
+    try std.testing.expectEqual(@as(usize, 1), idx[0]);
 }

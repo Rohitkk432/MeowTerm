@@ -1038,6 +1038,7 @@ fn beginRename(w: *Win, section: ws.Id) void {
         f.msgSend(void, "setBezeled:", .{false});
         f.msgSend(void, "setFocusRingType:", .{@as(u64, 1)});
         f.msgSend(void, "setDelegate:", .{field_delegate.?.value});
+        if (@import("../ghostty/runtime.zig").settings.inline_rename) draw.styleInlineField(f, pal(), z(look.font.label), true);
         ui.view.msgSend(void, "addSubview:", .{f.value});
         ui.rename = .{ .section = section, .field = f };
         _ = w.ns.msgSend(bool, "makeFirstResponder:", .{f.value});

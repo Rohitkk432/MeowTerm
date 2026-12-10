@@ -51,6 +51,7 @@ pub fn loadSettings() void {
     u.log("meowterm config loaded, {d} diagnostics", .{fresh.diags.len});
     if (settings_ready) settings.deinit();
     settings = fresh;
+    u.overlay_scrollers = fresh.overlay_scrollers;
     settings_ready = true;
     keys.rebuild(settings.binds);
     ws.title_mode = switch (settings.tab_title) {
@@ -124,6 +125,12 @@ fn customExtras() ?custom.Extras {
     return custom.parseExtras(text);
 }
 
+/// K2: the built-in theme is Midnight Ink while no theme is saved and the setting is on.
+pub fn inkOn() bool {
+    const pair = settings.theme_follow and settings.theme_light.len > 0 and settings.theme_dark.len > 0;
+    return builtin.useInk(settings.theme, settings.ink_default, pair);
+}
+
 /// `theme = <value>` for a saved or previewed theme. The built-in MeowTerm theme is written to a theme file in MeowTerm's
 /// own support folder and named by path, so it works with no Ghostty themes folder.
 fn themeLine(out: []u8, value: []const u8) []const u8 {
@@ -131,7 +138,7 @@ fn themeLine(out: []u8, value: []const u8) []const u8 {
     var pb: [700]u8 = undefined;
     var rb: [300]u8 = undefined;
     const file: []const u8 = if (supportFile(&fb, "MeowTerm.theme")) |p| blk: {
-        if (builtin.fileText(&pb)) |text| _ = paths.writeAll(p, text);
+        if (builtin.fileTextFor(&pb, inkOn())) |text| _ = paths.writeAll(p, text);
         break :blk p;
     } else "";
     const resolved = builtin.resolve(&rb, value, file, customLookup) orelse return "";
@@ -387,13 +394,17 @@ pub fn themePalette() theme.Palette {
         for (&ansi) |*dst| dst.* = fg;
     }
     var pal_out = theme.Palette.derive(bg, fg, &ansi);
-    if (customExtras()) |e| {
+    if (inkOn() and (preview == null or std.mem.eql(u8, preview.?, builtin.name)) and !pal_out.is_light) pal_out = theme.ink(pal_out);
+    const extras = customExtras();
+    if (extras) |e| {
         if (e.accent) |a| {
             pal_out.accent = theme.Color.rgb(a.r, a.g, a.b);
             pal_out.accent_fg = if (pal_out.accent.luminance() > 0.5) theme.Color.rgb(0x10, 0x14, 0x18) else theme.Color.rgb(0xff, 0xff, 0xff);
         }
         if (e.sidebar) |s| pal_out.sidebar = theme.Color.rgb(s.r, s.g, s.b);
     }
+    // S1: the sidebar, the title row and the gaps share one ground, a step away from the terminal card.
+    if (settings.calm_card) pal_out = theme.calmGround(pal_out, extras != null and extras.?.sidebar != null);
     return pal_out;
 }
 

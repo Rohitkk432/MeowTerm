@@ -25,6 +25,13 @@ const agentsinbox = @import("agentsinbox.zig");
 const groups = @import("../model/agentgroups.zig");
 const rowanim = @import("rowanim.zig");
 const statusbar = @import("statusbar.zig");
+const keymode = @import("keymode.zig");
+const sidebar = @import("sidebar.zig");
+const sysmon = @import("../app/sysmon.zig");
+const sysrate = @import("../app/sysrate.zig");
+const title_layout = @import("title_layout.zig");
+const calmrow = @import("../model/calmrow.zig");
+const gitwatch = @import("../agent/gitwatch.zig");
 
 const Win = window.Win;
 
@@ -123,6 +130,19 @@ pub fn redraw(w: *Win) void {
 /// the middle, `layoutPriority(-1)`: it gives way to the buttons and the strip). Null when nothing fits.
 const Label = struct { r: u.Rect, name: []const u8, path: []const u8 };
 
+/// T1 applies with vertical tabs only: the top-strip layout keeps its folder label and buttons (R4-7).
+pub fn calmOn() bool {
+    return runtime.settings.calm_title and runtime.settings.vertical_tabs;
+}
+
+/// Resize mode shows its hint in the title row (calm title) or in the status bar (when on); else it must not start.
+pub fn hintVisible() bool {
+    return calmOn() or statusbar.height() > 0;
+}
+
+/// The least room the centre draws in (name or folder); below it nothing is drawn.
+const min_room: f64 = 60;
+
 /// Works the row out for this window and width: the strip's width, then the room the name gets, and tells the
 /// geometry both, so every button's place is right for the draw, the clicks and the tooltips that follow.
 pub fn sync(w: *Win, width: f64, h: f64) ?Label {
@@ -135,6 +155,7 @@ pub fn sync(w: *Win, width: f64, h: f64) ?Label {
         span = (if (d.strip.name > 0) d.strip.name + z(look.strip.gap) else 0) + d.strip.visible + (if (d.strip.overflows) z(look.strip.gap + look.strip.overflow) else 0);
     }
     geometry.setTitleLayout(span, 0);
+    if (calmOn()) return null; // T1: the centred title replaces the folder name
     const path = w.model.folder orelse runtime.defaultFolder() orelse return null;
     const name = std.fs.path.basename(path);
     if (name.len == 0) return null;
@@ -209,6 +230,7 @@ fn pulseFactor() f64 {
 fn setLabels(w: *Win, width: f64) void {
     const wide = isWide(width);
     _ = w;
+    geometry.setCalmTitle(calmOn());
     const chip = chipText(width);
     const cw = if (chip.len > 0) @max(z(look.title_row.chip_h), draw.textWidth(chip, z(look.font.caption), .medium) + 2 * z(look.title_row.chip_pad)) else 0;
     geometry.setTitleLabels(if (wide) labelledW(label_awake) else 0, if (wide) labelledW(label_history) else 0, cw);
@@ -224,10 +246,11 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const lab = sync(w, b.w, b.h);
     // R7: the tabs sit in the row when the Settings switch "Vertical tabs" is off.
     if (!runtime.settings.vertical_tabs) tabstrip.drawStrip(w, b);
+    if (calmOn()) drawCentre(w, b, pal);
     if (lab) |l| draw.textCut(l.name, .middle, l.r.x, l.r.y + l.r.h / 2, l.r.w, z(look.font.label), pal.secondary);
     const size = look.z(look.title_row.button);
     const top = (b.h - size) / 2;
-    inline for (.{ geometry.TitleButton.new_tab, geometry.TitleButton.settings, geometry.TitleButton.history, geometry.TitleButton.awake, geometry.TitleButton.bell }) |btn| {
+    inline for (.{ geometry.TitleButton.new_tab, geometry.TitleButton.settings, geometry.TitleButton.history, geometry.TitleButton.awake, geometry.TitleButton.bell, geometry.TitleButton.more }) |btn| {
         const x = geometry.titleButtonX(b.w, btn);
         const hot = w.title_state.hover != null and w.title_state.hover.? == btn;
         // the reference design: the clock stays in the hover look while History is open.
@@ -247,6 +270,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             .awake => if (holding) "cup.and.heat.waves" else "cup.and.saucer",
             .waiting => "",
             .bell => "bell",
+            .more => "ellipsis",
             .chip0, .chip1, .chip2 => "",
         };
         // The cup is faint while off, secondary while it holds, the text colour on hover (StayAwakeButton.swift:27).
@@ -261,7 +285,9 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         if (btn == .bell and shown and notifications.unseen() > 0) draw.fillDot(x + size - z(7), top + z(7), z(look.notifications.dot), pal.accent);
     }
     // One chip per agent that is on, left of the cog: its logo and a dot for its sign-in state.
+    // R6-1 #1: not in the calm title, where the width is 0 (no hit area); the "..." menu offers the accounts there.
     for (0..agents.chipCount()) |i| {
+        if (geometry.titleButtonW(.chip0) == 0) break;
         const prov = agents.chipProvider(i) orelse break;
         const btn: geometry.TitleButton = switch (i) {
             0 => .chip0,
@@ -292,6 +318,65 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     }
 }
 
+/// UI fix 5: one line. The session name starts at the terminal card's left edge; the folder (and branch) sits at the right end of
+/// the free room in the secondary grey. The name is cut with an ellipsis before it reaches the folder or the buttons. While resize
+/// mode runs, its hint takes the folder's place (the bottom status bar that used to carry it is off by default).
+fn drawCentre(w: *Win, b: u.Rect, pal: theme.Palette) void {
+    const side = w.split.getProperty(u.Rect, "frame").x + w.column.getProperty(u.Rect, "frame").x;
+    const left = @max(side + z(look.space.sm), geometry.rowInsetX() + z(look.title_row.button) + z(look.space.lg));
+    // The room ends at the leftmost thing of the right-hand cluster: the account chips (width 0 in the calm title), the cog, bell, waiting chip, "..." and the buttons after them.
+    var right = title_layout.clusterLeft(b.w, &.{
+        .{ geometry.titleButtonX(b.w, .chip0), geometry.titleButtonW(.chip0) },
+        .{ geometry.titleButtonX(b.w, .settings), geometry.titleButtonW(.settings) },
+        .{ geometry.titleButtonX(b.w, .bell), geometry.titleButtonW(.bell) },
+        .{ geometry.titleButtonX(b.w, .waiting), geometry.titleButtonW(.waiting) },
+        .{ geometry.titleButtonX(b.w, .more), geometry.titleButtonW(.more) },
+        .{ geometry.titleButtonX(b.w, .awake), geometry.titleButtonW(.awake) },
+        .{ geometry.titleButtonX(b.w, .history), geometry.titleButtonW(.history) },
+    });
+    right -= z(look.space.lg);
+    // With the sidebar hidden and no status bar, CPU and memory sit at the right end of this row (same sample as the sidebar's).
+    if (sidebar.monInTitle(w)) {
+        var lb: [40]u8 = undefined;
+        const rd = sysmon.latest();
+        const t = sysrate.badgeText(&lb, rd.cpu, rd.mem_used);
+        const tw = draw.textWidth(t, z(look.font.label), .digits) + 2;
+        if (t.len > 0 and right - tw - left >= z(min_room) + z(look.space.lg)) {
+            draw.textMid(t, right - tw, b.h / 2, tw, z(look.font.label), pal.secondary, .digits);
+            right -= tw + z(look.space.lg);
+        }
+    }
+    // R6-1 #6: a narrow row still shows the name, cut with an ellipsis; `plan` drops the folder first.
+    if (right - left < z(look.space.xl)) return;
+    const fs = z(look.font.body);
+    const cy = b.h / 2;
+    var sub_buf: [160]u8 = undefined;
+    var sub: []const u8 = "";
+    if (w.model.activeCwd(w.model.active)) |cwd| {
+        const proj = std.fs.path.basename(cwd);
+        gitwatch.touch(cwd, false);
+        if (gitwatch.on_change == null) gitwatch.on_change = sidebar.onGitChange;
+        const branch = if (gitwatch.lookup(cwd)) |g| g.branch else "";
+        sub = calmrow.subline(&sub_buf, proj, null, .none, branch);
+    }
+    var hint = keymode.label(w);
+    if (hint) |m| {
+        // A narrow row gets the short hint instead of a clipped one.
+        if (draw.pillWidth(m, z(look.font.label), z(look.status_bar.block_pad)) > (right - left) * 0.7) hint = keymode.label_short;
+    }
+    const title = w.model.displayTitle(w.model.active);
+    const sfs = z(look.font.label);
+    const hint_w = if (hint) |m| draw.pillWidth(m, sfs, z(look.status_bar.block_pad)) else 0;
+    const name_nat: f64 = if (title.len > 0) draw.textWidth(title, fs, .rounded_semibold) + 2 else 0;
+    const plan = if (hint != null) title_layout.planHint(left, right, z(look.space.xl), name_nat, hint_w) else title_layout.plan(left, right, z(look.space.xl), z(min_room), name_nat, if (sub.len > 0) draw.textWidth(sub, sfs, .regular) + 2 else 0);
+    if (title.len > 0 and plan.name_w > 0) draw.textMid(title, left, cy, plan.name_w, fs, pal.text, .rounded_semibold);
+    if (plan.folder_w <= 0) return;
+    if (hint) |m| {
+        const bh = z(look.status_bar.block_h);
+        draw.pill(.{ .x = plan.folder_x, .y = cy - bh / 2, .w = plan.folder_w, .h = bh }, m, sfs, pal.accent, look.alpha.needs_pill * 2, pal.accent);
+    } else draw.textMid(sub, plan.folder_x, cy, plan.folder_w, sfs, pal.secondary, .regular);
+}
+
 fn pointOf(self: u.Id, event: u.Id) u.Point {
     return u.obj(self).msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(event).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
 }
@@ -309,6 +394,7 @@ fn mouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
             .awake => awakeMenu(w, u.obj(self), p),
             .waiting => agentsinbox.toggle(w),
             .bell => notifications.toggle(w),
+            .more => moreMenu(w, u.obj(self), p),
             .chip0 => if (agents.chipProvider(0)) |pv| accountui.show(w, pv),
             .chip1 => if (agents.chipProvider(1)) |pv| accountui.show(w, pv),
             .chip2 => if (agents.chipProvider(2)) |pv| accountui.show(w, pv),
@@ -343,10 +429,35 @@ fn mouseUp(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
 }
 
 const T_NEW_TAB = 1;
+const T_SETTINGS = 3;
+const T_BELL = 4;
+const T_ACCOUNT = 300;
 const T_NEW_BOARD = 2;
 const T_AWAKE = 100;
 const T_LID_OPEN = 110;
 const T_LID_CLOSED = 111;
+
+/// T1: the "..." button holds what the row no longer shows: Settings, the bell, and one entry per agent account.
+fn moreMenu(w: *Win, view: objc.Object, p: u.Point) void {
+    var items: [6]overlay.Item = undefined;
+    var n: usize = 0;
+    items[n] = .{ .title = "Settings", .glyph = "gearshape", .key = "\u{2318},", .tag = T_SETTINGS };
+    n += 1;
+    if (runtime.settings.notify_history) {
+        items[n] = .{ .title = "Notifications", .glyph = "bell", .tag = T_BELL };
+        n += 1;
+    }
+    for (0..agents.chipCount()) |i| {
+        const prov = agents.chipProvider(i) orelse break;
+        items[n] = .{ .title = switch (prov) {
+            .claude => "Claude account",
+            .kiro => "Kiro account",
+            .codex => "Codex account",
+        }, .glyph = "person.crop.circle", .tag = T_ACCOUNT + @as(i64, @backingInt(prov)) };
+        n += 1;
+    }
+    overlay.showMenu(w.ns, view, p, items[0..n], w, menuPicked);
+}
 
 /// A click on the cup: stay awake while the lid is open (Stay Awake, as ⌥⌘A does), or with it closed too
 /// (`pmset -a disablesleep`, behind the system's password prompt). Right-click still picks the Stay Awake mode.
@@ -363,6 +474,9 @@ fn menuPicked(ctx: ?*anyopaque, tag: i64) void {
     if (w.dead) return;
     switch (tag) {
         T_NEW_TAB => commands.newTab(w),
+        T_SETTINGS => settings.show(null),
+        T_BELL => notifications.toggle(w),
+        T_ACCOUNT...T_ACCOUNT + 2 => accountui.show(w, @fromBackingInt(@intCast(@as(u2, @intCast(tag - T_ACCOUNT))))),
         T_NEW_BOARD => boardui.newBoard(w),
         T_AS => _ = agents.startInNewTab(w, .claude, null, null) catch {},
         T_AS + 1...T_AS + 8 => {
@@ -446,11 +560,12 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
     // The words of the reference design's `.help` on each button.
     return switch (btn) {
         .new_tab => "New tab (⌘T)",
-        .settings => "Settings (⌥⌘,)",
+        .settings => "Settings (⌘,)",
         .history => "History",
         .awake => if (agents.lid_closed) "Awake with the lid closed, until turned off" else agents.awakeLine(&awake_tip),
         .waiting => "Agents inbox (⌥⌘U). ⇧⌘U jumps to the agent that has waited longest.",
         .bell => "Notifications",
+        .more => "Settings, notifications and accounts",
         .chip0 => if (agents.chipProvider(0)) |pv| accountui.tipText(&chip_tip, pv) else null,
         .chip1 => if (agents.chipProvider(1)) |pv| accountui.tipText(&chip_tip, pv) else null,
         .chip2 => if (agents.chipProvider(2)) |pv| accountui.tipText(&chip_tip, pv) else null,

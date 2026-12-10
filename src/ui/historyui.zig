@@ -16,6 +16,7 @@ const ov = @import("overlay_layout.zig");
 const hl = @import("history_layout.zig");
 const history = @import("../model/history.zig");
 const chipset = @import("../model/historychips.zig");
+const hv = @import("../model/historyview.zig");
 const manager = @import("../agent/manager.zig");
 const control = @import("../agent/control.zig");
 const chatsearch = @import("../agent/chatsearch.zig");
@@ -71,6 +72,27 @@ const Ui = struct {
     note_len: usize = 0,
     /// What the running search inside chats was started for (query, filters and the chats it reads).
     search_sig: u64 = 0,
+    /// The redesign picks (H1 to H7) that were on when the panel opened. A switch flipped while it is open applies at the next open.
+    v: Flags = .{},
+    /// H4: the Claude login the list is narrowed to (0 the main one), or null for every login.
+    account: ?u8 = null,
+    /// H4: chip counts over all folders, and the count of this window's folder.
+    counts: history.Counts = .{},
+    folder_n: usize = 0,
+    /// H2: the row the detail pane shows while the pointer is in the pane (the last row the pointer was over).
+    pin: ?usize = null,
+    /// H7: the row whose id was just copied; its button shows a check until the pointer leaves the row.
+    copied: ?usize = null,
+};
+
+const Flags = struct {
+    two_line: bool = false,
+    wide: bool = false,
+    group_sort: bool = false,
+    counts: bool = false,
+    time_tip: bool = false,
+    state_detail: bool = false,
+    hover_actions: bool = false,
 };
 
 var ui: ?*Ui = null;
@@ -182,6 +204,15 @@ fn open(w: *Win, modal: bool) void {
     const s = gpa.create(Ui) catch return;
     s.* = .{ .uid = w.uid, .modal = modal, .content = undefined, .search = undefined, .sel = history.Selection.init(gpa) };
     const c = &runtime.settings;
+    s.v = .{
+        .two_line = c.history_two_line,
+        .wide = c.history_wide,
+        .group_sort = c.history_group_sort,
+        .counts = c.history_chip_counts,
+        .time_tip = c.history_time_tip,
+        .state_detail = c.history_state_detail,
+        .hover_actions = c.history_hover_actions,
+    };
     s.sort = switch (c.history_sort) {
         .updated => .updated,
         .created => .created,
@@ -224,11 +255,22 @@ fn open(w: *Win, modal: bool) void {
 fn placeRect(w: *Win, s: *Ui, hb: ov.Rect) ov.Rect {
     _ = w;
     if (s.modal) return ov.modalRect(hb);
-    const pw = ov.historyPanelWidth(hb.w);
     const top = geometry.titleRowH() + 4;
-    const maxh = hb.h - top - hl.panel_bottom_margin;
-    const h = hl.panelHeight(s.grouped.lines.len, maxh);
-    return .{ .x = hb.w - pw - 10, .y = top, .w = pw, .h = h };
+    const edge = geometry.titleButtonX(hb.w, .history) + geometry.titleButtonW(.history);
+    // H2: 680 wide with a detail pane (the window's width less 16 at most; the pane only from 560).
+    if (s.v.wide) return ov.wideHistoryRect(hb.w, hb.h, top, edge, s.grouped.lines.len, extraTop(s), extraEmpty(s));
+    // P1: a 340 point card whose right edge is the History button's, at most 520 tall.
+    var r: ov.Rect = undefined;
+    var maxh = hb.h - top - hl.panel_bottom_margin;
+    if (runtime.settings.calm_history) {
+        r = ov.dropdownRect(hb.w, hb.h, top, edge, s.grouped.lines.len);
+        maxh = @min(520, maxh);
+    } else {
+        const pw = ov.historyPanelWidth(hb.w);
+        r = .{ .x = hb.w - pw - 10, .y = top, .w = pw, .h = 0 };
+    }
+    r.h = hl.panelHeightEx(s.grouped.lines.len, maxh, extraTop(s), extraEmpty(s));
+    return r;
 }
 
 /// The context is the state this panel was opened with; `open` closes a panel of another window first, so it is `ui`.
@@ -300,6 +342,7 @@ fn query(s: *const Ui, w: *Win) history.Query {
     return .{
         .text = s.query[0..s.qlen],
         .provider = s.provider,
+        .account = s.account,
         .starred_only = s.starred_only,
         .view = s.view,
         .scope_folder = if (s.scope_all) null else w.model.folder,
@@ -421,6 +464,15 @@ fn recompute(s: *Ui) void {
     s.visible = grouped.order;
     s.total = next.len;
     s.hover_group = null;
+    s.pin = null;
+    s.copied = null;
+    if (s.v.counts and !s.modal) {
+        var cq = query(s, w);
+        cq.scope_folder = null;
+        s.counts = history.chipCounts(manager.storePtr(), sums, cq);
+        cq.scope_folder = w.model.folder;
+        s.folder_n = if (cq.scope_folder == null) 0 else history.chipCounts(manager.storePtr(), sums, cq).all;
+    }
     s.sel.prune(sums, next);
     if (s.lit) |l| if (l >= s.visible.len) {
         s.lit = null;
@@ -442,7 +494,39 @@ fn resizePanel(s: *Ui) void {
 }
 
 fn listGeom(s: *const Ui) hl.ListGeom {
-    return if (s.modal) hl.modalList(s.size.h, manager.reset_notice) else hl.panelList(s.size.h);
+    return if (s.modal) hl.modalList(s.size.h, manager.reset_notice) else hl.panelListEx(s.size.h, extraTop(s));
+}
+
+/// H2: the list shares the width with a detail pane: always in a wide modal, in the wide popover from 560.
+fn hasPane(s: *const Ui) bool {
+    if (s.modal) return hl.wide(s.size.w);
+    return s.v.wide and hl.popHasPane(s.size.w);
+}
+
+fn paneW(s: *const Ui) f64 {
+    return if (s.modal) hl.detail_w else hl.pane_w;
+}
+
+fn paneTop(s: *const Ui) f64 {
+    return if (s.modal) hl.modalHeaderH() + hl.gap() else hl.pad();
+}
+
+/// H3 and H4: a second row of chips (login, sort) under the first. Not in the modal, which has its own filter row.
+fn hasRow2(s: *const Ui) bool {
+    return !s.modal and (s.v.group_sort or loginRowOn(s));
+}
+
+fn loginRowOn(s: *const Ui) bool {
+    return s.v.counts and manager.loginCount() > 0;
+}
+
+fn extraTop(s: *const Ui) f64 {
+    return if (hasRow2(s)) hl.chipRowH() else 0;
+}
+
+/// H6: the empty list has one more line (what each agent holds).
+fn extraEmpty(s: *const Ui) f64 {
+    return if (!s.modal and s.v.state_detail) hl.scaled(hl.state_extra_h) else 0;
 }
 
 fn rowFill(list_w: f64, y: f64) u.Rect {
@@ -451,13 +535,14 @@ fn rowFill(list_w: f64, y: f64) u.Rect {
 }
 
 fn listW(s: *const Ui) f64 {
-    return if (s.modal) hl.modalListW(s.size.w) else s.size.w;
+    if (s.modal) return hl.modalListW(s.size.w);
+    return if (hasPane(s)) hl.paneListW(s.size.w) else s.size.w;
 }
 
 /// the reference design `filters` / `searchBar`: one well, the full width of the list; the field sits between the magnifier and the buttons.
 fn wellRect(s: *const Ui) hl.Rect {
     const y: f64 = if (s.modal) hl.modalHeaderH() + hl.gap() else hl.pad();
-    const w: f64 = if (s.modal) hl.modalWellW(s.size.w) else s.size.w - 2 * hl.pad();
+    const w: f64 = if (s.modal) hl.modalWellW(s.size.w) else listW(s) - 2 * hl.pad();
     return .{ .x = hl.pad(), .y = y, .w = w, .h = hl.searchH() };
 }
 
@@ -480,9 +565,11 @@ fn selectedSummary(s: *Ui) ?history.Summary {
 
 // Chips: the agent filter, starred, archived, and in the modal date, sort, folder
 
-const ChipKind = enum { agent, starred, archived, deleted, scope, date, sort, expand, scope_this, scope_all, prov_claude, prov_kiro, prov_codex, empty_claude, empty_kiro, empty_codex, empty_settings, empty_clear };
-const Chip = struct { kind: ChipKind, r: u.Rect, label: [48]u8, len: usize, on: bool };
-const max_chips = 10;
+const ChipKind = enum { agent, starred, archived, deleted, scope, date, sort, expand, scope_this, scope_all, prov_claude, prov_kiro, prov_codex, empty_claude, empty_kiro, empty_codex, empty_settings, empty_clear, sort_updated, sort_created, login };
+/// `idx`: for a login chip the login (0 the main one, `login_any` for every login).
+const Chip = struct { kind: ChipKind, r: u.Rect, label: [48]u8, len: usize, on: bool, idx: u8 = 0 };
+const login_any: u8 = 255;
+const max_chips = 24;
 const extra_kinds = [_]ChipKind{ .deleted, .scope, .date, .sort };
 const max_extra_chips = extra_kinds.len;
 
@@ -536,6 +623,9 @@ fn chipName(s: *const Ui, c: *const Chip) []const u8 {
         .archived => if (s.view == .archived) "Show chats" else "Show archived chats",
         .scope => if (s.scope_all) "Show this folder only" else "Show all folders",
         .expand => "View details: select, archive or delete many chats",
+        .sort_updated => "Sort by last updated",
+        .sort_created => "Sort by created",
+        .login => "Filter by Claude login",
         else => c.label[0..c.len],
     };
 }
@@ -620,7 +710,10 @@ fn extraChips(s: *Ui, out: []Chip) usize {
 /// Every chip a click can hit: the well's buttons, then (modal) the extra filters.
 fn chips(s: *Ui, out: *[max_chips]Chip) usize {
     const n = wellChips(s, out);
-    if (!s.modal) return n + panelChips(s, out[n..]);
+    if (!s.modal) {
+        const n1 = n + panelChips(s, out[n..]);
+        return n1 + row2Chips(s, out[n1..]);
+    }
     return n + extraChips(s, out[n..]);
 }
 
@@ -633,8 +726,8 @@ fn panelChips(s: *Ui, out: []Chip) usize {
     const count = chipset.panelKinds(manager.enabled(.codex), &kinds);
     const y = hl.pad() + hl.searchH() + hl.gap();
     var x: f64 = hl.pad();
+    var widths: [chipset.max_panel]f64 = undefined;
     for (kinds[0..count], 0..) |pk, i| {
-        const label = chipset.label(pk);
         const k: ChipKind = switch (pk) {
             .scope_this => .scope_this,
             .scope_all => .scope_all,
@@ -642,25 +735,115 @@ fn panelChips(s: *Ui, out: []Chip) usize {
             .prov_kiro => .prov_kiro,
             .prov_codex => .prov_codex,
         };
-        var c = Chip{ .kind = k, .r = undefined, .label = undefined, .len = 0, .on = switch (k) {
-            // One choice in the row: a provider chip replaces the scope chips' highlight.
-            .scope_this => s.provider == null and !s.scope_all,
-            .scope_all => s.provider == null and s.scope_all,
-            .prov_claude => s.provider == .claude,
-            .prov_codex => s.provider == .codex,
-            else => s.provider == .kiro,
-        } };
-        chipLabel(&c, label);
+        var c = Chip{
+            .kind = k,
+            .r = undefined,
+            .label = undefined,
+            .len = 0,
+            .on = switch (k) {
+                // One choice in the row: a provider chip replaces the scope chips' highlight.
+                .scope_this => s.provider == null and !s.scope_all,
+                .scope_all => s.provider == null and s.scope_all,
+                .prov_claude => s.provider == .claude,
+                .prov_codex => s.provider == .codex,
+                else => s.provider == .kiro,
+            },
+        };
+        panelLabel(s, &c, pk);
         // "This folder" has nothing to show in a window without a folder.
         if (k == .scope_this and w != null and w.?.model.folder == null) c.on = false;
         // Measured in the face the chip is drawn in, so the highlighted (medium) chip is not cut or off-centre.
-        const wd = textChipW(label, null) + (if (c.on) @as(f64, 4) else @as(f64, 0));
-        if (i == 2) x += look.history.meta_gap;
-        c.r = .{ .x = x, .y = y, .w = wd, .h = hl.filterH() };
-        x += wd + look.space.sm;
+        widths[i] = textChipW(c.label[0..c.len], null) + (if (c.on) @as(f64, 4) else @as(f64, 0));
         out[i] = c;
     }
-    return count;
+    // H4: a chip that does not fit the width is left out rather than drawn past the edge.
+    const fit = if (s.v.counts) hv.fitCount(widths[0..count], look.space.sm, x, listW(s) - hl.pad() - (if (count > 2) look.history.meta_gap else 0)) else count;
+    for (0..fit) |i| {
+        if (i == 2) x += look.history.meta_gap;
+        out[i].r = .{ .x = x, .y = y, .w = widths[i], .h = hl.filterH() };
+        x += widths[i] + look.space.sm;
+    }
+    return fit;
+}
+
+/// The text of a panel chip: its name, and with H4 the number of chats it stands for.
+fn panelLabel(s: *const Ui, c: *Chip, pk: chipset.Kind) void {
+    const name = chipset.label(pk);
+    if (!s.v.counts) return chipLabel(c, name);
+    const n: ?usize = switch (pk) {
+        .scope_this => if (listW(s) >= 420 and s.folder_n > 0) s.folder_n else null,
+        .scope_all => s.counts.all,
+        .prov_claude => s.counts.by_provider[@backingInt(history.Provider.claude)],
+        .prov_kiro => s.counts.by_provider[@backingInt(history.Provider.kiro)],
+        .prov_codex => s.counts.by_provider[@backingInt(history.Provider.codex)],
+    };
+    if (n) |v| {
+        const txt = std.fmt.bufPrint(&c.label, "{s} {d}", .{ name, v }) catch return chipLabel(c, name);
+        c.len = txt.len;
+    } else chipLabel(c, name);
+}
+
+fn loginLabelW() f64 {
+    return draw.textWidth("Login", z(look.font.label), .regular) + look.space.md;
+}
+
+/// H3 and H4: the second row of the panel: login chips (any, main, each extra login) at the left, the
+/// Updated / Created toggle at the right. A login chip that would run into the toggle is left out.
+fn row2Chips(s: *Ui, out: []Chip) usize {
+    if (!hasRow2(s)) return 0;
+    const y = hl.pad() + hl.searchH() + hl.gap() + hl.chipRowH();
+    var n: usize = 0;
+    var limit = listW(s) - hl.pad();
+    if (s.v.group_sort) {
+        const names = [2][]const u8{ "Updated", "Created" };
+        const wu = textChipW(names[0], null) + (if (s.sort == .updated) @as(f64, 4) else @as(f64, 0));
+        const wc = textChipW(names[1], null) + (if (s.sort == .created) @as(f64, 4) else @as(f64, 0));
+        const xc = limit - wc;
+        const xu = xc - look.space.sm - wu;
+        out[n] = .{ .kind = .sort_updated, .r = .{ .x = xu, .y = y, .w = wu, .h = hl.filterH() }, .label = undefined, .len = 0, .on = s.sort == .updated };
+        chipLabel(&out[n], names[0]);
+        n += 1;
+        out[n] = .{ .kind = .sort_created, .r = .{ .x = xc, .y = y, .w = wc, .h = hl.filterH() }, .label = undefined, .len = 0, .on = s.sort == .created };
+        chipLabel(&out[n], names[1]);
+        n += 1;
+        limit = xu - look.space.md;
+    }
+    if (loginRowOn(s)) {
+        var cs: [history.max_logins + 1]Chip = undefined;
+        var ws: [history.max_logins + 1]f64 = undefined;
+        var k: usize = 0;
+        const logins = @min(@as(usize, manager.loginCount()) + 1, history.max_logins);
+        var i: usize = 0;
+        while (i <= logins) : (i += 1) {
+            // Slot 0 is "Any", then the main login, then the extra ones.
+            const acct: u8 = if (i == 0) login_any else @intCast(i - 1);
+            var c = Chip{ .kind = .login, .r = undefined, .label = undefined, .len = 0, .on = false, .idx = acct };
+            var nb: [32]u8 = undefined;
+            if (i == 0) {
+                chipLabel(&c, "Any");
+                c.on = s.account == null;
+            } else {
+                const name: []const u8 = if (acct == 0) "Main" else if (manager.loginInfo(acct)) |li| li.nameText() else "Login";
+                const cnt = s.counts.by_account[@min(acct, history.max_logins - 1)];
+                const txt = std.fmt.bufPrint(&nb, "{s} {d}", .{ name, cnt }) catch name;
+                chipLabel(&c, txt);
+                c.on = s.account != null and s.account.? == acct;
+            }
+            ws[k] = textChipW(c.label[0..c.len], null) + (if (c.on) @as(f64, 4) else @as(f64, 0));
+            cs[k] = c;
+            k += 1;
+        }
+        const x0 = hl.pad() + loginLabelW();
+        const fit = hv.fitCount(ws[0..k], look.space.sm, x0, limit);
+        var x = x0;
+        for (0..fit) |j| {
+            cs[j].r = .{ .x = x, .y = y, .w = ws[j], .h = hl.filterH() };
+            x += ws[j] + look.space.sm;
+            out[n] = cs[j];
+            n += 1;
+        }
+    }
+    return n;
 }
 
 /// A filter chip of the panel: teal wash and teal text while on, quiet secondary text off.
@@ -682,11 +865,16 @@ fn ageBoxW() f64 {
     return draw.textWidth("May 30", z(look.font.label), .regular) + 2;
 }
 
+/// The age column's width: with H1 it also holds the small "updated" label.
+fn ageColW(s: *const Ui) f64 {
+    return if (s.v.two_line and !s.modal) @max(ageBoxW(), draw.textWidth("updated", z(look.font.caption), .regular) + 2) else ageBoxW();
+}
+
 /// What a row keeps for its right side: the age (and in the wide modal the folder column) and the gaps.
 fn rightCols(s: *const Ui, w: f64, age_w: f64) f64 {
     var c = age_w + hl.rowInset() + look.history.trailing;
     if (s.modal and hl.wide(w)) c += z(look.history.folder_col) + look.space.md;
-    if (!s.modal) c = @max(c, 3 * hl.iconW() + hl.rowInset() + look.history.trailing_actions);
+    if (!s.modal) c = @max(c, @as(f64, if (s.v.hover_actions) hl.hover_actions else 3) * hl.iconW() + hl.rowInset() + look.history.trailing_actions);
     return c;
 }
 
@@ -722,7 +910,7 @@ fn drawIconChip(s: *const Ui, c: Chip, p: theme.Palette) void {
 /// Why the list is empty, from the state of the panel.
 fn emptyCause(s: *const Ui) history.EmptyCause {
     const needle = std.mem.trim(u8, s.query[0..s.qlen], " \t");
-    const filtered = needle.len > 0 or s.provider != null or s.starred_only or s.date != .any;
+    const filtered = needle.len > 0 or s.provider != null or s.account != null or s.starred_only or s.date != .any;
     const ready = (manager.enabled(.claude) and manager.installed(.claude)) or (manager.enabled(.kiro) and manager.installed(.kiro)) or (manager.enabled(.codex) and manager.installed(.codex));
     return history.emptyCause(manager.listingBusy(), s.view, filtered, ready);
 }
@@ -773,9 +961,41 @@ fn emptyChips(s: *const Ui, out: *[3]Chip) usize {
     return n;
 }
 
+/// H6: what each agent holds, from every session the scan found (no filter), or why it holds nothing.
+fn agentInfos(out: *[3]hv.AgentInfo) []const hv.AgentInfo {
+    const provs = [3]history.Provider{ .claude, .kiro, .codex };
+    for (provs, 0..) |pv, i| out[i] = .{ .name = control.providerName(pv), .state = hv.agentState(manager.enabled(pv), manager.installed(pv)), .count = 0 };
+    for (manager.sessions()) |sm| out[@backingInt(sm.provider)].count += 1;
+    return out[0..3];
+}
+
+/// H6 (loading): three grey placeholder rows, not animated.
+fn drawSkeleton(s: *const Ui, g: hl.ListGeom, p: theme.Palette) void {
+    const room = listW(s) - 2 * hl.rowContentX();
+    var i: usize = 0;
+    while (i < hv.skeleton_rows) : (i += 1) {
+        const y = g.top + @as(f64, @floatFromInt(i)) * hl.rowH(false);
+        const x = hl.rowContentX();
+        draw.fillRound(.{ .x = x, .y = y + (hl.rowFillH() - z(16)) / 2, .w = z(16), .h = z(16) }, look.radius.chip, p.text, 0.08);
+        const bx = x + z(16) + look.history.logo_gap;
+        const bw = room - z(16) - look.history.logo_gap;
+        draw.fillRound(.{ .x = bx, .y = hl.titleCy(y) - z(4), .w = bw * (if (i == 1) @as(f64, 0.5) else @as(f64, 0.68)), .h = z(8) }, 3, p.text, 0.08);
+        draw.fillRound(.{ .x = bx, .y = hl.metaCy(y) - z(3), .w = bw * 0.36, .h = z(6) }, 3, p.text, 0.06);
+    }
+}
+
 fn drawEmpty(s: *const Ui, g: hl.ListGeom, p: theme.Palette) void {
     const cause = emptyCause(s);
     const lw = listW(s);
+    const detail = s.v.state_detail and !s.modal;
+    var ib: [3]hv.AgentInfo = undefined;
+    var lb: [160]u8 = undefined;
+    if (detail and cause == .loading) {
+        drawSkeleton(s, g, p);
+        const line = hv.readingLine(&lb, agentInfos(&ib));
+        draw.textWrappedCentered(line, .{ .x = hl.pad(), .y = g.top + @as(f64, hv.skeleton_rows) * hl.rowH(false) + z(6), .w = lw - 2 * hl.pad(), .h = z(18) }, z(look.font.caption), p.tertiary, .regular);
+        return;
+    }
     // A real loader while the listing runs; the paw only when the list is truly empty. Drawn when the panel redraws (no timer).
     if (cause == .loading) {
         draw.spinner(lw / 2, g.top + z(18), z(22), p.tertiary, if (overlay.reduceMotion()) 0 else rowanim.spinnerStep(u.nowMs()));
@@ -785,6 +1005,17 @@ fn drawEmpty(s: *const Ui, g: hl.ListGeom, p: theme.Palette) void {
     var cs: [3]Chip = undefined;
     const n = emptyChips(s, &cs);
     for (cs[0..n], 0..) |c, i| draw.button(c.r, c.label[0..c.len], z(look.font.label), look.radius.chip, if (i == 0 and cause == .nothing) .primary else .normal, false, p);
+    if (detail) {
+        // Under the buttons: how many filters are on (when the cause is a filter), then what each agent holds.
+        var fb: [24]u8 = undefined;
+        var sb: [140]u8 = undefined;
+        const needle = std.mem.trim(u8, s.query[0..s.qlen], " \t");
+        const w = window.byUid(s.uid);
+        const nf = hv.activeFilters(needle.len > 0, s.provider != null, s.account != null, s.starred_only, s.date != .any, !s.scope_all and w != null and w.?.model.folder != null);
+        const ft = hv.filtersText(&fb, nf);
+        const line = std.fmt.bufPrint(&lb, "{s}{s}{s}", .{ ft, if (ft.len > 0) " \u{b7} " else "", hv.agentSummary(&sb, agentInfos(&ib)) }) catch "";
+        draw.textWrappedCentered(line, .{ .x = hl.pad(), .y = g.top + z(130), .w = lw - 2 * hl.pad(), .h = z(32) }, z(look.font.caption), p.tertiary, .regular);
+    }
 }
 
 fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
@@ -815,6 +1046,12 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         var pc: [chipset.max_panel]Chip = undefined;
         const np = panelChips(s, &pc);
         for (pc[0..np]) |c| drawFilterChip(c, p);
+        if (hasRow2(s)) {
+            var r2: [max_chips]Chip = undefined;
+            const n2 = row2Chips(s, &r2);
+            for (r2[0..n2]) |c| drawFilterChip(c, p);
+            if (loginRowOn(s)) draw.textMid("Login", hl.pad() + look.space.sm, hl.pad() + hl.searchH() + hl.gap() + hl.chipRowH() + hl.filterH() / 2, loginLabelW(), z(look.font.label), p.tertiary, .regular);
+        }
     }
     // Selection bar
     const g = listGeom(s);
@@ -829,7 +1066,9 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         drawEmpty(s, g, p);
     }
     var wb: [16]u8 = undefined;
-    const age_w = ageBoxW();
+    const now = fsutil.now();
+    // H1: the age column also holds the small "updated" label under the age.
+    const age_w = ageColW(s);
     const needle = std.mem.trim(u8, s.query[0..s.qlen], " \t");
     var want: [16]chatsearch.Target = undefined;
     var n_want: usize = 0;
@@ -894,12 +1133,17 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
                         lead = head.len;
                     }
                 }
-                const meta = history.metaLine(mb[lead..], sm.folder, sm.branch, chatsearch.countOf(sm.provider, sm.id), !(s.modal and hl.wide(b.w)));
+                // H1: the branch when it is a real one, then when the chat was created; the group heading already names the folder.
+                var cb2: [40]u8 = undefined;
+                const meta = if (s.v.two_line and !s.modal)
+                    hv.twoLineMeta(mb[lead..], "", sm.branch, hv.createdLine(&cb2, now, sm.created))
+                else
+                    history.metaLine(mb[lead..], sm.folder, sm.branch, chatsearch.countOf(sm.provider, sm.id), !(s.modal and hl.wide(b.w)));
                 draw.textMid(mb[0 .. lead + meta.len], x + chip_w, meta_cy, @max(0, room - chip_w), z(look.font.caption), p.tertiary, .regular);
             }
         }
         var rx = listW(s) - hl.rowInset() - look.history.trailing;
-        const age = history.ageText(&wb, fsutil.now(), sm.updated);
+        const age = history.ageText(&wb, now, sm.updated);
         const age_x = rx - draw.textWidth(age, z(look.font.label), .regular);
         if (s.modal) {
             draw.textMid(age, age_x, cy, age_w, z(look.font.label), p.secondary, .regular);
@@ -912,21 +1156,34 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             }
             if (starred) draw.symbolAt("star.fill", rx - z(6), cy, z(look.font.label), look.weight.regular, p.secondary, 1);
             if (sm.running) draw.fillDot(rx - z(22), cy, z(6), p.accent);
+        } else if (lit and s.v.hover_actions) {
+            // H7: resume, copy id, open folder, hide.
+            const left = hl.hoverLeft(listW(s));
+            const sym = [4][:0]const u8{ "return", if (s.copied != null and s.copied.? == i) "checkmark" else "doc.on.doc", "folder", if (s.view == .archived) "tray.and.arrow.up" else "archivebox" };
+            for (sym, 0..) |name, k| {
+                const ink = if (k == 0) p.accent else p.secondary;
+                draw.symbolAt(name, left + hl.iconW() * (@as(f64, @floatFromInt(k)) + 0.5), cy, z(look.font.caption), look.weight.regular, ink, 1);
+            }
         } else if (lit) {
             const left = listW(s) - hl.rowInset() - look.history.trailing_actions - 3 * hl.iconW();
             draw.symbolAt("pencil", left + hl.iconW() / 2, cy, z(look.font.caption), look.weight.regular, p.secondary, 1);
             draw.symbolAt(if (starred) "star.fill" else "star", left + hl.iconW() * 1.5, cy, z(look.font.caption), look.weight.regular, if (starred) p.accent else p.secondary, 1);
             draw.symbolAt(if (s.view == .archived) "tray.and.arrow.up" else "archivebox", left + hl.iconW() * 2.5, cy, z(look.font.caption), look.weight.regular, p.secondary, 1);
         } else {
-            draw.textMid(age, age_x, cy, age_w, z(look.font.label), p.secondary, .regular);
-            if (starred) draw.symbolAt("star.fill", age_x - look.space.md - z(6), cy, z(look.font.caption), look.weight.regular, p.accent, 1);
+            if (s.v.two_line) {
+                // The age on the title line, the label "updated" under it, both against the right edge.
+                draw.textMid(age, age_x, title_cy, age_w, z(look.font.label), p.secondary, .regular);
+                const lw = draw.textWidth("updated", z(look.font.caption), .regular);
+                draw.textMid("updated", rx - lw, hl.metaCy(y), age_w, z(look.font.caption), p.tertiary, .regular);
+            } else draw.textMid(age, age_x, cy, age_w, z(look.font.label), p.secondary, .regular);
+            if (starred) draw.symbolAt("star.fill", age_x - look.space.md - z(6), if (s.v.two_line) title_cy else cy, z(look.font.caption), look.weight.regular, p.accent, 1);
         }
     }
     draw.restoreState();
     // The Memory guard holds the message counts back while memory is short; the next draw asks again.
     const st = &runtime.settings;
     if (@import("../app/resources.zig").paused(fsutil.now(), st.memory_guard, st.memory_floor_mb) == null) chatsearch.requestCounts(want[0..n_want]);
-    if (s.modal and hl.wide(b.w)) drawDetail(s, b, sums, p);
+    if (hasPane(s)) drawDetail(s, b, sums, p);
 }
 
 fn groupName(g: history.Group) []const u8 {
@@ -956,11 +1213,31 @@ fn drawGroupHeader(s: *Ui, gi: usize, y: f64, p: theme.Palette) void {
     draw.textMid(groupName(g), x, cy, @max(0, right_edge - aw - cw - z(20) - x), z(look.font.body), p.text, .medium);
 }
 
+var tip_buf: [160]u8 = undefined;
+
+/// H5 and H7: over a row's time, both times; over a hover button, its name.
+fn rowTip(s: *Ui, it: usize, p: u.Point) ?[]const u8 {
+    if (s.modal or it >= s.visible.len) return null;
+    if (s.v.hover_actions and s.hover != null and s.hover.? == it) switch (hl.hoverActionAt(p.x, listW(s))) {
+        .go => return "Resume",
+        .copy_id => return if (s.copied != null and s.copied.? == it) "Copied" else "Copy id",
+        .open_folder => return "Open folder",
+        .hide => return if (s.view == .archived) "Restore" else if (manager.sessions()[s.visible[it]].running) "Running chats cannot be hidden" else "Hide",
+        .none => {},
+    };
+    // Only over the age column (as wide as the row draws it), not the empty space after it.
+    const age_right = listW(s) - hl.rowInset() - look.history.trailing;
+    if (!s.v.time_tip or p.x < age_right - ageColW(s) - z(24) or p.x > age_right) return null;
+    const sm = manager.sessions()[s.visible[it]];
+    const now = fsutil.now();
+    return hv.tipText(&tip_buf, now, sm.created, sm.updated, tzOffset(sm.created), tzOffset(sm.updated));
+}
+
 /// The tooltip of a section header: the full folder path.
 fn groupTip(self: u.Id, p: u.Point) ?[]const u8 {
     const s = uiOf(self) orelse return null;
     const ln = lineAtPoint(s, p) orelse return null;
-    if (ln.item != null) return null;
+    if (ln.item) |it| return rowTip(s, it, p);
     const g = s.grouped.groups[ln.group];
     return if (g.folder.len == 0) "Chats with no folder, or whose folder no longer exists" else g.folder;
 }
@@ -999,7 +1276,7 @@ fn selectButtons(s: *Ui, out: *[6]Chip) usize {
         i -= 1;
         const l = labels[i];
         if (l.len == 0) continue;
-        var c = Chip{ .kind = @enumFromInt(i), .r = undefined, .label = undefined, .len = 0, .on = if (i == 0) s.visible.len == 0 else s.sel.count() == 0 };
+        var c = Chip{ .kind = @fromBackingInt(@intCast(i)), .r = undefined, .label = undefined, .len = 0, .on = if (i == 0) s.visible.len == 0 else s.sel.count() == 0 };
         c.len = @min(l.len, c.label.len);
         @memcpy(c.label[0..c.len], l[0..c.len]);
         const wd = textChipW(l, "x");
@@ -1030,7 +1307,7 @@ fn drawSelectBar(s: *Ui, b: u.Rect, sums: []const history.Summary, p: theme.Pale
     var left_end: f64 = hl.pad();
     var right_start: f64 = listW(s) - hl.pad();
     for (bs[0..n]) |c| {
-        const idx: usize = @intFromEnum(c.kind);
+        const idx: usize = @backingInt(c.kind);
         drawTextChip(c.r, c.label[0..c.len], selectSymbol(s, idx), false, c.on, idx == 5, p);
         if (idx == 0) left_end = c.r.x + c.r.w else right_start = @min(right_start, c.r.x);
     }
@@ -1041,43 +1318,66 @@ fn drawSelectBar(s: *Ui, b: u.Rect, sums: []const history.Summary, p: theme.Pale
     draw.textMid(txt, x, hl.modalHeaderH() + hl.gap() + hl.searchH() + hl.gap() + hl.filterH() + hl.gap() + hl.filterH() / 2, @max(0, right_start - look.space.md - x), z(look.font.label), p.secondary, .regular);
 }
 
+/// The chat the detail pane shows: the modal's lit row; the popover's last hovered row, else the lit one, else the first.
+fn detailSel(s: *Ui) ?history.Summary {
+    if (s.modal) return selectedSummary(s);
+    const i = s.pin orelse s.lit orelse 0;
+    if (i >= s.visible.len) return null;
+    return manager.sessions()[s.visible[i]];
+}
+
+const Tm = extern struct { sec: c_int, min: c_int, hour: c_int, mday: c_int, mon: c_int, year: c_int, wday: c_int, yday: c_int, isdst: c_int, gmtoff: c_long, zone: ?[*:0]const u8 };
+extern "c" fn localtime_r(t: *const i64, out: *Tm) ?*Tm;
+
+/// The local zone's offset from UTC at `t`, in seconds (0 when the C library cannot tell).
+fn tzOffset(t: i64) i64 {
+    var tt = t;
+    var tm: Tm = undefined;
+    if (localtime_r(&tt, &tm) == null) return 0;
+    return tm.gmtoff;
+}
+
 fn drawDetail(s: *Ui, b: u.Rect, sums: []const history.Summary, p: theme.Palette) void {
-    const x = b.w - hl.detail_w - hl.pad() / 2;
-    const top = hl.modalHeaderH() + hl.gap();
+    _ = sums;
+    const dw = paneW(s);
+    const x = b.w - dw - hl.pad() / 2;
+    const top = paneTop(s);
     draw.fillRect(.{ .x = x - 8, .y = top, .w = look.stroke.hairline, .h = b.h - top - hl.pad() }, p.text, look.alpha.border);
-    const sm = selectedSummary(s) orelse {
-        draw.textMid("Select a chat to see its details.", x, top + 14, hl.detail_w, z(look.font.caption), p.tertiary, .regular);
+    const sm = detailSel(s) orelse {
+        draw.textMid(if (s.modal) "Select a chat to see its details." else "No chat to show.", x, top + 14, dw, z(look.font.caption), p.tertiary, .regular);
         return;
     };
     const store = manager.storePtr();
     var y = top + 8;
-    draw.textWrapped(history.displayTitle(store, sm), .{ .x = x, .y = y, .w = hl.detail_w - 8, .h = 48 }, z(look.font.body), p.text, .medium);
+    draw.textWrapped(history.displayTitle(store, sm), .{ .x = x, .y = y, .w = dw - 8, .h = 48 }, z(look.font.body), p.text, .medium);
     y += 54;
-    var tb: [96]u8 = undefined;
+    const now = fsutil.now();
+    var cb: [72]u8 = undefined;
+    var ub: [72]u8 = undefined;
     var an: [64]u8 = undefined;
     var ab: [128]u8 = undefined;
-    const rows = [_][2][]const u8{
+    const real_branch = sm.branch.len > 0 and !std.mem.eql(u8, sm.branch, "HEAD");
+    const rows = [hl.detail_rows][2][]const u8{
         .{ "Agent", if (sm.provider == .claude and sm.account > 0) (std.fmt.bufPrint(&ab, "{s}{s}", .{ manager.accountName(&an, sm.account), if (runtime.settings.borrowed_badge and manager.loginBorrowed(sm.account)) " \u{b7} borrowed (claude-multi)" else "" }) catch "Claude") else control.providerName(sm.provider) },
         .{ "Folder", sm.folder },
+        .{ "Branch", if (real_branch) sm.branch else "unknown" },
         .{ "Session", sm.id },
-        .{ "Created", hl.dateText(&tb, sm.created) },
+        .{ "Created", hv.whenText(&cb, now, sm.created, tzOffset(sm.created)) },
+        .{ "Updated", hv.whenText(&ub, now, sm.updated, tzOffset(sm.updated)) },
     };
     for (rows) |r| {
         draw.textMid(r[0], x, y + 8, 60, z(look.font.caption), p.tertiary, .regular);
-        draw.textMid(r[1], x + 64, y + 8, hl.detail_w - 72, z(look.font.caption), p.secondary, .regular);
+        draw.textMid(r[1], x + 64, y + 8, dw - 72, z(look.font.caption), p.secondary, .regular);
         y += 20;
     }
-    var ub: [24]u8 = undefined;
-    draw.textMid("Updated", x, y + 8, 60, z(look.font.caption), p.tertiary, .regular);
-    draw.textMid(hl.dateText(&ub, sm.updated), x + 64, y + 8, hl.detail_w - 72, z(look.font.caption), p.secondary, .regular);
-    y += 30;
-    for ([_][]const u8{ "Copy resume command", "Open" }, 0..) |label, i| {
+    y = hl.detailButtonsY(top);
+    const labels = [2][]const u8{ "Copy resume command", if (s.modal) "Open" else "Resume" };
+    for (labels, 0..) |label, i| {
         const r = u.Rect{ .x = x + @as(f64, @floatFromInt(i)) * 150, .y = y, .w = if (i == 0) 144 else 60, .h = 24 };
         draw.fillRound(r, look.radius.chip, p.surface_hover, 0.6);
         draw.strokeRound(r, look.radius.chip, p.text, look.alpha.border, look.stroke.hairline);
         draw.textMid(label, r.x + look.history.chip_pad, r.y + r.h / 2, r.w, z(look.font.caption), p.text, .regular);
     }
-    _ = sums;
 }
 
 // Mouse
@@ -1109,8 +1409,10 @@ fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const r: ?usize = if (ln) |l| l.item else null;
     const hg: ?usize = if (ln) |l| (if (l.item == null) l.group else null) else null;
     if (r != s.hover or hg != s.hover_group) {
+        if (r != s.hover) s.copied = null;
         s.hover = r;
         s.hover_group = hg;
+        if (r != null) s.pin = r;
         u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
     }
 }
@@ -1149,8 +1451,13 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     if (s.modal) {
         var bs: [6]Chip = undefined;
         const nb = selectButtons(s, &bs);
-        for (bs[0..nb]) |c| if (inRect(c.r, p)) return selectClick(s, w, @intFromEnum(c.kind));
+        for (bs[0..nb]) |c| if (inRect(c.r, p)) return selectClick(s, w, @backingInt(c.kind));
         if (hl.wide(s.size.w)) if (detailClick(s, w, p)) return;
+    }
+    // H2: a click in the detail pane works its buttons, and never opens a row.
+    if (!s.modal and hasPane(s) and p.x >= listW(s)) {
+        _ = detailClick(s, w, p);
+        return;
     }
     if (s.grouped.lines.len == 0) {
         var ec: [3]Chip = undefined;
@@ -1176,7 +1483,27 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
         }
         return u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
     }
-    switch (hl.actionAt(p.x, s.size.w)) {
+    if (s.v.hover_actions) {
+        // H7: the four buttons of the hovered row. A click anywhere else on the row resumes it.
+        if (s.hover != null) switch (hl.hoverActionAt(p.x, listW(s))) {
+            .go => {},
+            .copy_id => {
+                manager.copyText(sm.id);
+                s.copied = row;
+                return u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+            },
+            .open_folder => return revealFolder(sm.folder),
+            .hide => {
+                // A running chat cannot be hidden; the button's tooltip says so (the panel has no line for notes).
+                _ = manager.setArchived(sm, s.view != .archived);
+                return refresh(s);
+            },
+            .none => {},
+        };
+        overlay.closePopover(w.ns);
+        return openRow(w, sm);
+    }
+    switch (hl.actionAt(p.x, listW(s))) {
         .rename => if (s.hover != null) return beginRename(s, row),
         .star => {
             if (s.hover != null) {
@@ -1192,6 +1519,17 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     }
     overlay.closePopover(w.ns);
     openRow(w, sm);
+}
+
+/// H7: shows the chat's folder in Finder. A folder that is gone does nothing.
+fn revealFolder(folder: []const u8) void {
+    if (folder.len == 0) return;
+    var b: [1024]u8 = undefined;
+    const path = std.fmt.bufPrintSentinel(&b, "{s}", .{folder}, 0) catch return;
+    if (!fsutil.exists(path)) return;
+    const url = u.cls("NSURL").msgSend(objc.Object, "fileURLWithPath:", .{u.strn(folder).value});
+    const ws = u.cls("NSWorkspace").msgSend(objc.Object, "sharedWorkspace", .{});
+    _ = ws.msgSend(bool, "openURL:", .{url.value});
 }
 
 fn openRow(w: *Win, sm: history.Summary) void {
@@ -1242,11 +1580,27 @@ fn chipClick(s: *Ui, w: *Win, c: Chip) void {
             if (w.model.folder == null) return;
             s.scope_all = false;
             s.provider = null;
+            s.account = null;
             refresh(s);
         },
         .scope_all => {
             s.scope_all = true;
             s.provider = null;
+            s.account = null;
+            refresh(s);
+        },
+        .sort_updated, .sort_created => {
+            s.sort = if (c.kind == .sort_updated) .updated else .created;
+            s.scroll = 0;
+            refresh(s);
+        },
+        .login => {
+            // A login is a Claude filter in every folder, like the agent chips; "Any" keeps the agent as it is.
+            s.account = if (c.idx == login_any) null else c.idx;
+            if (s.account != null) {
+                s.provider = .claude;
+                s.scope_all = true;
+            }
             refresh(s);
         },
         .empty_claude, .empty_kiro, .empty_codex => {
@@ -1263,6 +1617,7 @@ fn chipClick(s: *Ui, w: *Win, c: Chip) void {
         },
         .empty_clear => {
             s.provider = null;
+            s.account = null;
             s.starred_only = false;
             s.date = .any;
             s.qlen = 0;
@@ -1276,6 +1631,7 @@ fn chipClick(s: *Ui, w: *Win, c: Chip) void {
                 else => .kiro,
             };
             s.provider = if (s.provider == p) null else p;
+            s.account = null;
             // The row is one choice: a provider chip means "this agent, in every folder"; switching it off returns to All.
             if (s.provider != null) s.scope_all = true;
             refresh(s);
@@ -1316,9 +1672,9 @@ fn menuPicked(_: ?*anyopaque, tag: i64) void {
     const w = window.byUid(s.uid) orelse return;
     if (tag >= T_ROW) return rowMenuPicked(s, w, tag - T_ROW);
     if (tag >= T_SORT) {
-        s.sort = @enumFromInt(@as(u2, @intCast(tag - T_SORT)));
+        s.sort = @fromBackingInt(@intCast(@as(u2, @intCast(tag - T_SORT))));
     } else if (tag >= T_DATE) {
-        s.date = @enumFromInt(@as(u2, @intCast(tag - T_DATE)));
+        s.date = @fromBackingInt(@intCast(@as(u2, @intCast(tag - T_DATE))));
     } else s.provider = if (tag == T_AGENT) null else if (tag == T_AGENT + 1) .claude else if (tag == T_AGENT + 3) .codex else .kiro;
     refresh(s);
     // The menu took the keyboard; give it back to the panel.
@@ -1474,6 +1830,11 @@ fn moveLit(s: *Ui, d: i32) bool {
     const cur: i64 = if (s.lit) |l| @intCast(l) else if (d > 0) -1 else @as(i64, @intCast(s.visible.len));
     const next = std.math.clamp(cur + d, 0, @as(i64, @intCast(s.visible.len)) - 1);
     s.lit = @intCast(next);
+    // The pane follows the keyboard row again (Enter and the pane's Resume then open the same chat).
+    s.pin = null;
+    // The pointer row would otherwise stay highlighted beside the lit row, with hover buttons for a different chat.
+    s.hover = null;
+    s.hover_group = null;
     s.scroll = hl.scrollTo(lineOf(s, s.lit.?), listGeom(s), s.scroll, hl.rowH(s.modal));
     s.content.msgSend(void, "setNeedsDisplay:", .{true});
     return true;
@@ -1629,11 +1990,11 @@ fn finishDelete(s: *Ui, with_files: bool) void {
     refresh(s);
 }
 
-/// Copy resume command / Open in the detail strip.
+/// Copy resume command / Open (Resume) in the detail strip or pane.
 fn detailClick(s: *Ui, w: *Win, p: u.Point) bool {
-    const sm = selectedSummary(s) orelse return false;
-    const x = s.size.w - hl.detail_w - hl.pad() / 2;
-    const y = hl.modalHeaderH() + hl.gap() + 8 + 54 + 5 * 20 + 30;
+    const sm = detailSel(s) orelse return false;
+    const x = s.size.w - paneW(s) - hl.pad() / 2;
+    const y = hl.detailButtonsY(paneTop(s));
     if (p.y < y or p.y > y + 24) return false;
     if (p.x >= x and p.x < x + 144) {
         const text = control.copyResume(gpa, sm.provider, sm.folder, sm.id, manager.loginDirOf(sm.account)) catch return true;

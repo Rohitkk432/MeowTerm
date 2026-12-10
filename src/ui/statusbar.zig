@@ -23,6 +23,8 @@ const ports_agent = @import("../agent/ports.zig");
 const ports_mod = @import("../model/ports.zig");
 const seg_mod = @import("../model/statusseg.zig");
 const battery_mod = @import("../app/sysbattery.zig");
+const sysmon = @import("../app/sysmon.zig");
+const sysrate = @import("../app/sysrate.zig");
 
 const Win = window.Win;
 const z = look.z;
@@ -32,7 +34,7 @@ var view_class: ?objc.Class = null;
 
 /// The row's height: 0 while the option is off.
 pub fn height() f64 {
-    return if (runtime.settings.status_bar) z(S.h) else 0;
+    return if (runtime.settings.status_bar) z(if (runtime.settings.calm_status_bar) S.calm_h else S.h) else 0;
 }
 
 /// A hidden view the root owns (the creator's reference is dropped after `addSubview:`).
@@ -43,11 +45,18 @@ pub fn create(w: *Win) objc.Object {
             .{ "acceptsFirstMouse:", acceptsFirstMouse },
             .{ "drawRect:", drawRect },
             .{ "mouseDown:", mouseDown },
+            .{ "mouseMoved:", mouseMoved },
+            .{ "mouseExited:", mouseExited },
         }, null);
         break :blk view_class.?;
     };
     const view = class.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = 100, .h = z(S.h) }});
     view.setInstanceVariable("mt_win", objc.Object.fromId(@as(u.Id, @ptrCast(w))));
+    // The badge's hover card: mouseEnteredAndExited | mouseMoved | activeAlways | inVisibleRect. The view keeps the area.
+    const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
+        .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), view.value, @as(?*anyopaque, null) });
+    view.msgSend(void, "addTrackingArea:", .{area.value});
+    area.msgSend(void, "release", .{});
     view.msgSend(void, "setHidden:", .{true});
     view.msgSend(void, "setAutoresizingMask:", .{@as(u64, 2)}); // grows with the window's width, stays at the bottom
     return view;
@@ -79,9 +88,15 @@ fn acceptsFirstMouse(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) bool {
 const PortHit = struct { rect: u.Rect, port: u16 };
 /// One hit list per window (a few windows are kept, the oldest slot is reused), so a click in window A still finds its
 /// ports after window B drew.
-const HitSet = struct { win: u64 = 0, n: usize = 0, hits: [ports_mod.max]PortHit = undefined };
+const HitSet = struct { win: u64 = 0, n: usize = 0, hits: [ports_mod.max]PortHit = undefined, badge: ?u.Rect = null, badge_hot: bool = false };
 var hit_sets: [4]HitSet = @splat(.{});
 var hit_next: usize = 0;
+
+/// The set of window `win` without taking a slot: pointer events must not evict another window's set.
+fn findSet(win: u64) ?*HitSet {
+    for (&hit_sets) |*h| if (h.win == win) return h;
+    return null;
+}
 
 fn hitSetFor(win: u64) *HitSet {
     for (&hit_sets) |*h| if (h.win == win) return h;
@@ -89,6 +104,12 @@ fn hitSetFor(win: u64) *HitSet {
     hit_next = (hit_next + 1) % hit_sets.len;
     h.* = .{ .win = win };
     return h;
+}
+
+/// The pointer is over the CPU and memory badge of window `win` (the sidebar refreshes the open card then).
+pub fn badgeHot(win: u64) bool {
+    for (&hit_sets) |*h| if (h.win == win) return h.badge_hot;
+    return false;
 }
 
 /// The last minute the clock and battery were read; the manager's one-second poll calls `tick`.
@@ -156,6 +177,22 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         draw.pill(r, needs, fs, pal.warning, look.alpha.needs_pill * 2, pal.warning);
         right = r.x - z(S.gap);
     }
+    // B1: "CPU 11% \u{b7} 12.2G", short, from the sidebar's own two second sample (no timer here). Hovering it opens the
+    // System usage card, which the sidebar's footer pill no longer does while this bar is on.
+    hs.badge = null;
+    if (cfg.calm_status_bar) {
+        const rd = sysmon.latest();
+        var lb: [40]u8 = undefined;
+        const t = sysrate.badgeText(&lb, rd.cpu, rd.mem_used);
+        const tw = draw.textWidth(t, fs, .regular) + 2;
+        if (t.len > 0 and right - tw > x + z(60)) {
+            draw.textMid(t, right - tw, cy, tw, fs, pal.secondary, .regular);
+            hs.badge = .{ .x = right - tw - z(4), .y = 0, .w = tw + z(8), .h = b.h };
+            right -= tw + z(S.gap) * 2;
+        }
+    }
+    // The badge went (narrow bar, setting off) while its card was open: close the card now, not at the next move.
+    if (hs.badge == null and hs.badge_hot) leave(w, hs);
     // Right to left: clock, battery, usage (3q-B).
     if (cfg.status_time) {
         var tb: [8]u8 = undefined;
@@ -179,8 +216,10 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     }
     if (cfg.status_usage) if (agents.entryOfTab(w, w.model.active)) |e| {
         var ub: [64]u8 = undefined;
-        const t = notch.inlineText(&ub, agents.slotOfEntry(e));
-        const tw = @min(draw.textWidth(t, fs, .regular) + 2, z(150));
+        var lb: [96]u8 = undefined;
+        const base = notch.inlineText(&ub, agents.slotOfEntry(e));
+        const t = if (agents.accountLabelOf(e)) |nm| (std.fmt.bufPrint(&lb, "{s} \u{b7} {s}", .{ nm, base }) catch base) else base;
+        const tw = @min(draw.textWidth(t, fs, .regular) + 2, z(190));
         if (right - tw > x + z(60)) {
             draw.textMid(t, right - tw, cy, tw, fs, pal.secondary, .regular);
             right -= tw + z(S.gap) * 2;
@@ -219,6 +258,30 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         hs.n += 1;
         x += tw + z(S.gap);
     };
+}
+
+fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const w = winOf(self) orelse return;
+    const v = u.obj(self);
+    const pt = v.msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
+    const hs = findSet(w.uid) orelse return;
+    const r = hs.badge orelse return leave(w, hs);
+    const inside = pt.x >= r.x and pt.x <= r.x + r.w and pt.y >= r.y and pt.y <= r.y + r.h;
+    if (inside and !hs.badge_hot) {
+        hs.badge_hot = true;
+        sidebar.monCardHover(w, v, r, true);
+    } else if (inside) sidebar.monCardKeep(w) else leave(w, hs);
+}
+
+fn leave(w: *Win, hs: *HitSet) void {
+    if (!hs.badge_hot) return;
+    hs.badge_hot = false;
+    sidebar.monCardHover(w, w.status_view, .{ .x = 0, .y = 0, .w = 0, .h = 0 }, false);
+}
+
+fn mouseExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    const w = winOf(self) orelse return;
+    if (findSet(w.uid)) |hs| leave(w, hs);
 }
 
 fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {

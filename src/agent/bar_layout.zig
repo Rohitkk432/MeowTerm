@@ -13,7 +13,7 @@ pub const pad: f64 = look.agent_bar.pad;
 /// The session id keeps at least this much room, else it is hidden.
 pub const session_min: f64 = 90;
 
-pub const Part = enum { account, mode, model, usage, effort, session, context, remote, stop, reload, awake, gauge, meters, queue };
+pub const Part = enum { account, mode, model, usage, effort, session, context, remote, stop, reload, awake, gauge, meters, queue, more };
 const n_parts = @typeInfo(Part).@"enum".field_names.len;
 
 pub const Size = struct {
@@ -53,7 +53,7 @@ pub const Plan = struct {
 };
 
 const left_parts = [_]Part{ .account, .mode, .model, .usage, .effort };
-const right_parts = [_]Part{ .queue, .context, .remote, .stop, .reload, .awake, .gauge, .meters };
+const right_parts = [_]Part{ .queue, .context, .remote, .stop, .reload, .awake, .gauge, .meters, .more };
 
 fn visible(p: Part, level: u8) bool {
     return switch (p) {
@@ -194,6 +194,17 @@ test "the session id hides when it has no room, and hit testing finds parts" {
     try t.expectEqual(@as(?Part, .model), wide.partAt(m.x + 5));
     try t.expectEqual(@as(?Part, null), wide.partAt(0));
     try t.expectEqual(@as(?Part, null), wide.partAt(m.x + m.w + 1));
+}
+
+test "G1: the more button is the last part on the right" {
+    var i = Input{};
+    i.set(.model, 100, 26);
+    i.set(.context, 90, 90);
+    i.set(.more, 24, 24);
+    const p = plan(600, i);
+    const m = p.find(.more).?;
+    try t.expectEqual(600 - pad, m.x + m.w);
+    try t.expect(p.find(.context).?.x + p.find(.context).?.w <= m.x);
 }
 
 test "absent parts take no room" {
