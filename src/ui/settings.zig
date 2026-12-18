@@ -38,6 +38,7 @@ const multiui = @import("multiui.zig");
 const pluginsui = @import("pluginsui.zig");
 const onboard = @import("../agent/onboard.zig");
 const multi = @import("../agent/multi.zig");
+const remote = @import("../ipc/remote.zig");
 const trustflow = @import("trustflow.zig");
 const L = look.settings;
 const gpa = std.heap.c_allocator;
@@ -835,6 +836,47 @@ fn buildMultiAccounts(doc: objc.Object, y_in: f64, width: f64, bin: ?[]const u8)
     return y_in + total + L.detail_gap;
 }
 
+var phone_ids: [8][8]u8 = undefined;
+
+fn cbPhoneRevoke(ctx: ?*anyopaque, _: f64, _: bool) void {
+    const i = @intFromPtr(ctx) - 1;
+    if (i < 8) remote.revokeDevice(&phone_ids[i]);
+    queueRebuild();
+}
+
+fn cbPhoneInput(ctx: ?*anyopaque, _: f64, _: bool) void {
+    const i = @intFromPtr(ctx) - 1;
+    if (i >= 8) return;
+    var dv: [8]remote.DeviceView = undefined;
+    const n = remote.deviceList(&dv);
+    for (dv[0..n]) |d| if (std.mem.eql(u8, &d.id, &phone_ids[i])) remote.setDeviceInput(&d.id, !d.input);
+    queueRebuild();
+}
+
+/// The paired phones: name, last seen, an Input switch and Revoke for each.
+fn buildPhoneDevices(doc: objc.Object, y_in: f64, width: f64) f64 {
+    var dv: [8]remote.DeviceView = undefined;
+    const n = remote.deviceList(&dv);
+    var y = cardHead(doc, y_in, width, "Paired phones");
+    const rows: usize = @max(n, 1);
+    const cd = card(doc, .{ .x = L.detail_pad, .y = y, .w = width, .h = L.note_row_h * @as(f64, @floatFromInt(rows)) });
+    if (n == 0) rowText(cd, width, 0, L.note_row_h, "No phone paired", "Show a pairing code, then scan it with the phone camera.", true, 0);
+    const now = @import("../agent/fsutil.zig").now();
+    for (dv[0..n], 0..) |d, i| {
+        const ry = L.note_row_h * @as(f64, @floatFromInt(i));
+        phone_ids[i] = d.id;
+        var nb: [120]u8 = undefined;
+        const note = std.fmt.bufPrint(&nb, "{s} \u{b7} seen {d} min ago \u{b7} {s}", .{ if (d.connected) "Connected" else "Not connected", @divTrunc(@max(now - d.last_seen, 0), 60), if (d.input) "can type" else "read-only" }) catch "";
+        rowText(cd, width, ry, L.note_row_h, d.name[0..d.name_len], note, i + 1 == n, 200);
+        const rv = setctl.button(.{ .x = width - L.row_pad_x - 70, .y = ry + (L.note_row_h - 24) / 2, .w = 70, .h = 24 }, "Revoke", .danger, @ptrFromInt(i + 1), cbPhoneRevoke);
+        cd.msgSend(void, "addSubview:", .{rv.value});
+        const inp = setctl.button(.{ .x = width - L.row_pad_x - 70 - 8 - 96, .y = ry + (L.note_row_h - 24) / 2, .w = 96, .h = 24 }, if (d.input) "Input: on" else "Input: off", .normal, @ptrFromInt(i + 1), cbPhoneInput);
+        cd.msgSend(void, "addSubview:", .{inp.value});
+    }
+    y += L.note_row_h * @as(f64, @floatFromInt(rows));
+    return y + L.detail_gap;
+}
+
 fn cbOpenPlugins(_: ?*anyopaque, _: f64, _: bool) void {
     select(.plugins);
 }
@@ -930,6 +972,7 @@ fn buildItemsPage(p: Page, doc: objc.Object, width: f64) f64 {
     }
     if (p == .agents) return buildAgents(doc, y, width, plain[0..np], adv[0..na]);
     y = cardsOf(doc, y, width, plain[0..np]);
+    if (p == .phone) y = buildPhoneDevices(doc, y, width);
     if (na == 0) return y;
     y = disclosure(doc, y, width, na);
     if (adv_open[@intFromEnum(p)]) y = cardsOf(doc, y, width, adv[0..na]);
@@ -1724,6 +1767,12 @@ fn resetPageConfirmed(_: ?*anyopaque) void {
 /// The Status row of an agent card: whether its CLI is found and, for Codex, whether it has signed in. Only
 /// the existence of Codex's sign-in file is checked, never its content.
 fn infoText(key: []const u8, buf: []u8) []const u8 {
+    if (std.mem.eql(u8, key, "remote-status")) {
+        const sn = remote.snapshot();
+        if (!sn.enabled) return "Off: nothing is listening";
+        if (sn.bind_failed) return sn.bind_error;
+        return std.fmt.bufPrint(buf, "Listening on 127.0.0.1:{d} \u{b7} {d} phone{s} paired", .{ sn.port, sn.devices, if (sn.devices == 1) "" else "s" }) catch "On";
+    }
     if (std.mem.eql(u8, key, "info-skill-claude")) return @import("skillui.zig").status(.claude);
     if (std.mem.eql(u8, key, "info-skill-kiro")) return @import("skillui.zig").status(.kiro);
     if (std.mem.startsWith(u8, key, "health-")) return healthText(key, buf);
@@ -1782,6 +1831,22 @@ fn cbAction(ctx: ?*anyopaque, _: f64, _: bool) void {
     if (std.mem.eql(u8, key, "update-check")) updater.checkNow(true);
     if (std.mem.eql(u8, key, "open-notifications")) show(.notifications);
     if (std.mem.eql(u8, key, "open-log-folder")) openLogFolder();
+    if (std.mem.eql(u8, key, "remote-show-code")) {
+        const w = wnd.current() orelse return overlay.alert(win.?, "No terminal window", "Open a terminal window first; the pairing card opens in it.");
+        @import("remoteui.zig").showPairing(w);
+    }
+    if (std.mem.eql(u8, key, "remote-setup")) {
+        const w = wnd.current() orelse return overlay.alert(win.?, "No terminal window", "Open a terminal window first; the Phone card opens in it.");
+        @import("remoteui.zig").show(w);
+    }
+    if (std.mem.eql(u8, key, "remote-kill")) remote.killSwitch();
+    if (std.mem.eql(u8, key, "remote-open-audit")) {
+        var sb: [500]u8 = undefined;
+        if (paths.supportDir(&sb)) |dir| {
+            const url = u.cls("NSURL").msgSend(objc.Object, "fileURLWithPath:", .{u.strn(dir).value});
+            _ = u.cls("NSWorkspace").msgSend(objc.Object, "sharedWorkspace", .{}).msgSend(bool, "openURL:", .{url.value});
+        }
+    }
     if (std.mem.startsWith(u8, key, "skill-")) {
         const w = wnd.current() orelse return overlay.alert(win.?, "No terminal window", "Open a terminal window first; the question opens in it.");
         @import("skillui.zig").start(w, if (std.mem.eql(u8, key, "skill-claude")) .claude else .kiro);

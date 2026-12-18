@@ -16,6 +16,10 @@ const droptext = @import("../model/droptext.zig");
 const objc = u.objc;
 const gpa = std.heap.c_allocator;
 
+/// While set (main thread only), Ghostty's "open this file" action stores the path here instead of opening it (actions.zig).
+pub var capture_path: ?[]u8 = null;
+pub var capture_len: usize = 0;
+
 const MOD_CAPS: u64 = 1 << 16;
 const MOD_SHIFT: u64 = 1 << 17;
 const MOD_CTRL: u64 = 1 << 18;
@@ -102,6 +106,20 @@ pub const Surface = struct {
         defer c.ghostty_surface_free_text(h, &text);
         if (text.text == null or text.text_len == 0) return alloc.alloc(u8, 0) catch null;
         return alloc.dupe(u8, text.text[0..text.text_len]) catch null;
+    }
+
+    /// Asks Ghostty to write the whole screen, history included, as VT text (colours and styles kept) into a temporary file, and
+    /// returns that file's path in `buf` (the caller reads it, then deletes it and its folder). Null when Ghostty wrote nothing.
+    /// Main thread only: the file is made with the renderer locked, so the cost grows with the scrollback.
+    pub fn dumpScreenVt(self: *const Surface, buf: []u8) ?[]const u8 {
+        const h = self.handle orelse return null;
+        capture_path = buf;
+        capture_len = 0;
+        defer capture_path = null;
+        const act = "write_screen_file:open,vt";
+        _ = c.ghostty_surface_binding_action(h, act.ptr, act.len);
+        if (capture_len == 0) return null;
+        return buf[0..capture_len];
     }
 
     /// The process that has the terminal in the foreground (the shell, or the CLI running in it); 0 when unknown.

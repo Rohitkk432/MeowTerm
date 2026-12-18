@@ -32,6 +32,13 @@ var preview_buf: [128]u8 = undefined;
 var preview: ?[]const u8 = null;
 /// Called after every reload, for the menu's key equivalents.
 pub var on_reload: ?*const fn () void = null;
+/// The phone remote's nudge: set only while a remote runs, called from `wakeup` (any thread) for output of any terminal.
+var on_output = std.atomic.Value(usize).init(0);
+
+/// Main thread; `wakeup` reads it on any thread, so the pointer travels as an atomic word.
+pub fn setOutputHook(hook: ?*const fn () void) void {
+    on_output.store(if (hook) |h| @intFromPtr(h) else 0, .release);
+}
 
 const resources_default = "/Applications/Ghostty.app/Contents/Resources/ghostty";
 
@@ -428,6 +435,8 @@ fn tick(_: ?*anyopaque) callconv(.c) void {
 // surfaces) is one queued tick, which drains all the work they announced.
 fn wakeup(_: ?*anyopaque) callconv(.c) void {
     applog.bump(&applog.counters.wakeups);
+    const hook = on_output.load(.acquire);
+    if (hook != 0) @as(*const fn () void, @ptrFromInt(hook))();
     if (tick_pending.swap(true, .acq_rel)) return;
     applog.bump(&applog.counters.wakeups_posted);
     u.onMain(null, tick);

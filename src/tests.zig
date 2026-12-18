@@ -69,6 +69,7 @@ test {
     _ = @import("agent/multi.zig");
     _ = @import("agent/acctmap.zig");
     _ = @import("agent/acctswitch.zig");
+    _ = @import("agent/multiresume.zig");
     _ = @import("agent/onboard.zig");
     _ = @import("agent/tally.zig");
     _ = @import("agent/control.zig");
@@ -125,6 +126,15 @@ test {
     _ = @import("model/mdlayout.zig");
     _ = @import("model/viewerframe.zig");
     _ = @import("agent/firstrun.zig");
+    _ = @import("model/remote.zig");
+    _ = @import("model/remote_setup.zig");
+    _ = @import("ipc/remote_ts.zig");
+    _ = @import("model/rhttp.zig");
+    _ = @import("model/qr.zig");
+    _ = @import("ipc/remote_core.zig");
+    _ = @import("ipc/remote_types.zig");
+    _ = @import("ipc/remote_ansi.zig");
+    _ = @import("ipc/remote_test.zig");
 }
 
 // The history panel's view class once had no `mt_ptr` instance variable: every read of its state returned

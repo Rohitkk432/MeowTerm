@@ -2,6 +2,20 @@
 
 All notable changes to MeowTerm are recorded here. The version is set in `build.zig.zon`.
 
+## 0.8.0
+
+Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install this update from Settings > Updates.
+
+### Added
+
+- Remote Phone: a phone button in the title row and one setup card that checks Tailscale, signs in, links MeowTerm with Serve and pairs a phone by QR. A paired phone has full control.
+- Phone page: bottom tabs (Sessions, Terminal, Devices), grouped sessions, New session, the terminal theme colours, provider logos, Fit and Wrap, and Add to Home Screen.
+- claude-multi tabs remember their account and resume with `claude-multi <name> --resume <id>` after a restart.
+
+### Fixed
+
+- Text typed on the phone is sent exactly as typed, with no `!` prefix.
+
 ## 0.7.1
 
 Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install this update from Settings > Updates.

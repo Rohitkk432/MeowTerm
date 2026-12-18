@@ -169,7 +169,7 @@ pub fn titleRowH() f64 {
     return look.z(look.title_row.h);
 }
 
-pub const TitleButton = enum { new_tab, settings, history, awake, waiting, bell, chip0, chip1, chip2, more };
+pub const TitleButton = enum { new_tab, settings, history, awake, waiting, bell, chip0, chip1, chip2, phone, more };
 
 /// T1: settings, the bell and the account chips live behind one "..." button left of Stay Awake. Set by `titlerow.sync`.
 var calm_title = false;
@@ -218,9 +218,16 @@ pub fn setAccountChips(n: usize) void {
     chip_n = @min(n, 3);
 }
 
-/// Room the account chips take left of the cog, with the gap before each.
+/// The phone remote's chip (a square like the account chips, always the last one before the cog); set by `titlerow.sync`.
+var phone_on = false;
+
+pub fn setPhoneChip(on: bool) void {
+    phone_on = on;
+}
+
+/// Room the account chips and the phone chip take left of the cog, with the gap before each.
 fn chipsTotal() f64 {
-    return @as(f64, @floatFromInt(chip_n)) * (look.z(look.title_row.button) + look.z(look.space.xs));
+    return @as(f64, @floatFromInt(chip_n + @intFromBool(phone_on))) * (look.z(look.title_row.button) + look.z(look.space.xs));
 }
 
 pub fn setBell(on: bool) void {
@@ -244,6 +251,7 @@ pub fn titleButtonW(b: TitleButton) f64 {
         .chip0 => if (chip_n > 0 and !calm_title) size else 0,
         .chip1 => if (chip_n > 1 and !calm_title) size else 0,
         .chip2 => if (chip_n > 2 and !calm_title) size else 0,
+        .phone => if (phone_on and !calm_title) size else 0,
         .settings => if (calm_title) 0 else size,
         .more => moreW(),
         else => size,
@@ -277,6 +285,7 @@ pub fn titleButtonX(width: f64, b: TitleButton) f64 {
         .chip0 => titleButtonX(width, .settings) - chipsTotal(),
         .chip1 => titleButtonX(width, .chip0) + size + gap,
         .chip2 => titleButtonX(width, .chip0) + 2 * (size + gap),
+        .phone => titleButtonX(width, .settings) - gap - size,
         .new_tab => stripX0() + (if (strip_span > 0) strip_span + gap else 0),
     };
 }
@@ -311,7 +320,7 @@ pub fn titleButtonAt(width: f64, x: f64, y: f64) ?TitleButton {
     const size = look.z(look.title_row.button);
     const top = (titleRowH() - size) / 2;
     if (y < top or y >= top + size) return null;
-    inline for (.{ TitleButton.new_tab, TitleButton.settings, TitleButton.history, TitleButton.awake, TitleButton.waiting, TitleButton.bell, TitleButton.chip0, TitleButton.chip1, TitleButton.chip2, TitleButton.more }) |b| {
+    inline for (.{ TitleButton.new_tab, TitleButton.settings, TitleButton.history, TitleButton.awake, TitleButton.waiting, TitleButton.bell, TitleButton.chip0, TitleButton.chip1, TitleButton.chip2, TitleButton.phone, TitleButton.more }) |b| {
         const bx = titleButtonX(width, b);
         const bw = titleButtonW(b);
         if (bw > 0 and x >= bx and x < bx + bw and !(b == .new_tab and plus_in_sidebar)) return b;
@@ -334,6 +343,32 @@ test "T1: with the calm title only history, awake and the more button remain" {
     const more = titleButtonX(900, .more);
     try std.testing.expectEqual(titleButtonX(900, .awake) - 4 - titleButtonW(.more), more);
     try std.testing.expectEqual(TitleButton.more, titleButtonAt(900, more + 3, 20).?);
+}
+
+test "the phone chip sits just left of the cog, after the account chips, and no chip overlaps another" {
+    defer setPhoneChip(false);
+    defer setAccountChips(0);
+    setAccountChips(2);
+    setPhoneChip(true);
+    const size = look.z(look.title_row.button);
+    const gap = look.z(look.space.xs);
+    const settings = titleButtonX(900, .settings);
+    try std.testing.expectEqual(settings - gap - size, titleButtonX(900, .phone));
+    try std.testing.expectEqual(titleButtonX(900, .chip1) + size + gap, titleButtonX(900, .phone));
+    // Left to right: chip0, chip1, phone, settings, with a gap and no overlap.
+    try std.testing.expect(titleButtonX(900, .chip0) + size <= titleButtonX(900, .chip1));
+    try std.testing.expect(titleButtonX(900, .chip1) + size <= titleButtonX(900, .phone));
+    try std.testing.expect(titleButtonX(900, .phone) + size <= settings);
+    try std.testing.expectEqual(TitleButton.phone, titleButtonAt(900, titleButtonX(900, .phone) + 3, 20).?);
+    // The free room for the folder name ends left of the leftmost chip, so the phone chip adds its width to the cluster.
+    const room_with = stripRoomEnd(900);
+    setPhoneChip(false);
+    try std.testing.expectEqual(room_with + size + gap, stripRoomEnd(900));
+    // The calm title hides it, like the account chips.
+    setPhoneChip(true);
+    setCalmTitle(true);
+    defer setCalmTitle(false);
+    try std.testing.expectEqual(@as(f64, 0), titleButtonW(.phone));
 }
 
 test "an agent row is taller and moves the rows below it" {

@@ -1,0 +1,723 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0d1017">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MeowTerm">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<title>MeowTerm Remote</title>
+<style>
+:root{--bg:#0d1017;--panel:#0d1017;--panel2:#151a24;--surf:#181e2b;--line:rgba(174,183,203,.14);--text:#e8ecf6;--mute:#8892aa;--sec:#aeb7cb;--acc:#7aa2ff;--accfg:#0b1412;--ok:#7fd69a;--warn:#f2c36b;--bad:#ff7f93;--term:#0a0c10;--termfg:#d6dae3;--chip:#232c3f}
+:root[data-theme=light]{--bg:#eef0f4;--panel:#ffffff;--panel2:#f3f4f8;--surf:#ffffff;--sec:#3d4658;--line:#d7dbe4;--text:#161a22;--mute:#5b6577;--acc:#2f5bd8;--accfg:#ffffff;--ok:#12805a;--warn:#9a6700;--bad:#c62828;--term:#f7f8fa;--termfg:#1c2230;--chip:#e6e9f1}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--text);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+button{font:inherit;color:inherit;cursor:pointer}
+.frame{max-width:640px;margin:0 auto;height:100dvh;background:var(--panel);display:flex;flex-direction:column;position:relative;overflow:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
+html{background:var(--bg)}
+.a2hs{display:flex;gap:8px;align-items:flex-start;margin:8px 12px 0;padding:10px 12px;background:var(--panel2);border:1px solid var(--line);border-radius:12px;font-size:13px}.a2hs span{flex:1}
+header.top{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);min-height:52px}
+header.top h1{font-size:17px;margin:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.iconbtn{background:var(--chip);border:1px solid var(--line);border-radius:10px;min-width:40px;height:40px;padding:0 10px}
+main{flex:1;overflow:auto;overscroll-behavior:contain}
+nav.tabs{display:flex;border-top:1px solid var(--line);background:var(--panel);padding-bottom:env(safe-area-inset-bottom)}
+nav.tabs button{flex:1;background:none;border:0;padding:8px 2px 10px;color:var(--mute);font-size:12px;position:relative;min-height:52px}
+nav.tabs button[aria-current=true]{color:var(--acc);font-weight:600}
+nav.tabs .badge{position:absolute;top:4px;left:calc(50% + 6px);background:var(--bad);color:#fff;border-radius:9px;font-size:11px;padding:0 5px;min-width:18px}
+.pad{padding:12px}
+.row{display:flex;align-items:center;gap:10px}
+.card{background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:10px}
+.mute{color:var(--mute)}.small{font-size:13px}.tiny{font-size:12px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.chip{background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13px;min-height:34px}
+.chip:active{background:var(--acc);color:var(--accfg)}
+.chip[aria-pressed=true]{background:var(--acc);color:var(--accfg);border-color:var(--acc)}
+.pill{display:inline-block;border-radius:999px;padding:1px 8px;font-size:12px;background:var(--chip);border:1px solid var(--line);color:var(--mute)}
+.pill.friend{color:var(--warn);border-color:var(--warn)}
+.btn{background:var(--chip);border:1px solid var(--line);border-radius:12px;padding:10px 14px;min-height:44px}
+.btn.primary{background:var(--acc);color:var(--accfg);border-color:var(--acc);font-weight:600}
+.btn.danger{background:var(--bad);color:#fff;border-color:var(--bad);font-weight:600}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.logo{width:40px;height:40px;border-radius:11px;display:grid;place-items:center;font-weight:700;color:#fff;flex:none;background:var(--chip)}
+.logo img{width:62%;height:62%;display:block}
+/* Same tile colours as the Mac sidebar (ui/tiles.zig): Claude's own mark on cream, white marks on Kiro purple and Codex green. */
+.logo.claude{background:#f3ede4}.logo.kiro{background:#7b52e0}.logo.codex{background:#0e7f63}.logo.shell{background:#1d2433}
+.logo.kiro img{width:68%;height:68%}.logo.codex img{width:60%;height:60%}
+.logo svg{width:58%;height:58%;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.logo.shell svg{width:62%;height:62%;stroke:#7ee0b5;stroke-width:2.4}
+.logo.sm{width:28px;height:28px;border-radius:8px}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:none}
+.dot.working{background:var(--acc);animation:pulse 1.4s infinite}.dot.needs{background:var(--warn)}.dot.done{background:var(--ok)}.dot.idle,.dot.none{background:var(--mute)}
+@keyframes pulse{50%{opacity:.35}}
+.srow{display:flex;gap:10px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:14px;background:var(--panel2);margin-bottom:8px;width:100%;text-align:left}
+.srow .mid{flex:1;min-width:0}
+.srow .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.term{background:var(--term);color:var(--termfg);font:12px/1.35 ui-monospace,Menlo,Consolas,monospace;padding:10px;overflow:auto;white-space:pre;flex:1;min-height:120px;margin:0;-webkit-text-size-adjust:100%}
+.term.wrap{white-space:pre-wrap;overflow-wrap:anywhere;overflow-x:hidden;font-size:13px}
+.shead{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:8px 12px}
+.shead .chip{flex:none;min-height:36px}
+button,input{touch-action:manipulation}
+.sview{display:flex;flex-direction:column;height:100%}
+.keys{display:flex;gap:5px;padding:6px 8px 0;border-top:1px solid var(--line)}
+.keys .chip{flex:1 1 0;min-width:0;min-height:44px;padding:0 2px;border-radius:12px;font-size:13px;white-space:nowrap;text-align:center}
+.keys .chip.wide{flex:1.5 1 0}
+.keys .chip.w2{flex:1.4 1 0}
+.promptbox{display:flex;gap:8px;padding:8px 10px}
+.promptbox .btn{min-width:68px}
+.promptbox input{flex:1;min-height:44px;background:var(--term);color:var(--termfg);border:1px solid var(--line);border-radius:12px;padding:10px;font:16px ui-monospace,Menlo,monospace;min-width:0}
+.sugg{display:flex;gap:6px;overflow-x:auto;padding:6px 10px 0}
+.sugg .chip{flex:none;font-family:ui-monospace,Menlo,monospace;border-color:var(--acc);max-width:80vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sheet-bg{position:absolute;inset:0;background:#0009;display:flex;align-items:flex-end;z-index:20}
+.sheet{background:var(--panel);width:100%;border-radius:20px 20px 0 0;padding:16px;border-top:1px solid var(--line);max-height:90%;overflow:auto}
+textarea.cmd,.cmd{display:block;width:100%;background:var(--term);color:var(--termfg);border:1px solid var(--line);border-radius:10px;padding:10px;font:16px ui-monospace,Menlo,monospace;word-break:break-all}
+.warnbox{border:1px solid var(--bad);background:#ff6b6b18;border-radius:10px;padding:10px;margin:10px 0}
+.infobox{border:1px solid var(--warn);background:#f0b42914;border-radius:10px;padding:10px;margin:10px 0}
+.toast{position:absolute;left:12px;right:12px;bottom:70px;background:var(--text);color:var(--bg);padding:10px 14px;border-radius:12px;z-index:40;text-align:center}
+.field{background:var(--term);color:var(--termfg);border:1px solid var(--line);border-radius:10px;padding:10px;font:16px ui-monospace,Menlo,monospace;width:100%}
+h2{font-size:13px;margin:14px 0 6px;color:var(--mute);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.frameview{width:100%;height:60vh;border:1px solid var(--line);border-radius:12px;background:#fff}
+.conn{text-align:center;font-size:12px;background:var(--warn);color:#000;padding:4px 8px}
+@media (prefers-reduced-motion:reduce){.dot.working{animation:none}}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+[hidden]{display:none!important}
+.hero{text-align:center;padding:18px 8px 6px}.hero .badge-ic{width:64px;height:64px;border-radius:18px;background:var(--acc);color:var(--accfg);display:grid;place-items:center;margin:0 auto 12px}
+.badge-ic .ic{width:34px;height:34px}.hero h2.big{font-size:21px;margin:0 0 6px;color:var(--text);text-transform:none;letter-spacing:0;font-weight:700}
+.ic{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.steps{list-style:none;margin:10px 0;padding:0}
+.stp{display:flex;gap:12px;position:relative;padding-bottom:14px}
+.stp:not(:last-child)::before{content:"";position:absolute;left:15px;top:34px;bottom:2px;width:2px;background:var(--line)}
+.stp.done:not(:last-child)::before{background:var(--ok)}
+.stp .disc{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;flex:none;border:2px solid var(--line);color:var(--mute);background:var(--panel)}
+.stp.active .disc{border-color:var(--acc);color:var(--acc);background:color-mix(in srgb,var(--acc) 14%,transparent)}
+.stp.done .disc{background:var(--ok);border-color:var(--ok);color:#fff}
+.stp .disc .ic{width:17px;height:17px}
+.stp b{display:block;font-size:15px}.stp.pending b{color:var(--mute)}
+.stp p{margin:2px 0 0;font-size:13px;color:var(--mute)}
+.fx{animation:fxin .35s ease-out both}.fx2{animation:fxin .35s .08s ease-out both}.fx3{animation:fxin .35s .16s ease-out both}
+@keyframes fxin{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+.okcheck{width:84px;height:84px;display:block;margin:6px auto 10px}
+.okcheck circle{fill:var(--ok);transform-origin:center;animation:pop .4s ease-out both}
+.okcheck path{fill:none;stroke:#fff;stroke-width:5;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:40;stroke-dashoffset:40;animation:draw .5s .3s ease-out forwards}
+@keyframes draw{to{stroke-dashoffset:0}}@keyframes pop{from{transform:scale(.4);opacity:0}to{transform:none;opacity:1}}
+.note{display:flex;gap:10px;align-items:flex-start;font-size:13px;color:var(--mute);padding:10px 12px;border:1px dashed var(--line);border-radius:12px;margin:8px 0}
+.empty{text-align:center;padding:36px 16px;color:var(--mute)}.empty .ic{width:44px;height:44px;margin-bottom:10px;opacity:.7}
+.conn{display:flex;align-items:center;justify-content:center;gap:6px}.conn .ic{width:13px;height:13px}
+.lost{text-align:center;padding:26px 8px 8px}.lost .badge-ic{background:var(--warn);color:#000}
+@media (prefers-reduced-motion:reduce){.fx,.fx2,.fx3,.spin,.okcheck circle,.okcheck path{animation:none!important}.okcheck path{stroke-dashoffset:0}}
+
+/* ---- variant A: bottom tabs, large titles, grouped sessions, sheet (docs frames a1-a5) ---- */
+nav.tabs{padding:6px 8px calc(6px + env(safe-area-inset-bottom));background:var(--panel2)}
+nav.tabs button{display:flex;flex-direction:column;align-items:center;gap:3px;font-weight:600;padding:4px 2px;min-height:52px}
+nav.tabs .ic{width:24px;height:24px}
+nav.tabs .badge{top:0;left:calc(50% + 4px);background:var(--warn);color:#1a1405;font-weight:700}
+.bigt{font-size:32px;font-weight:700;letter-spacing:-.02em;margin:0;padding:18px 20px 0}
+.sub{display:flex;align-items:center;gap:8px;padding:6px 20px 0;color:var(--sec);font-size:15px}
+.sub .dot{width:9px;height:9px}.dot.off{background:var(--bad)}.dot.ok{background:var(--ok)}
+.sessv{min-height:100%;display:flex;flex-direction:column}
+.glabel{margin:22px 20px 6px;font-size:13px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:.08em}
+.arow{display:flex;align-items:center;gap:14px;width:100%;padding:10px 20px;background:none;border:0;text-align:left;color:inherit}
+.arow .logo{width:42px;height:42px;border-radius:11px}
+.arow .mid{flex:1;min-width:0}
+.arow .t{display:block;font-size:17px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.arow .f{display:block;font:13px ui-monospace,Menlo,monospace;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.arow .r{text-align:right;flex:none}
+.arow .r b{font-size:14px;font-weight:600;display:inline-flex;align-items:center;gap:6px}
+.arow .r i{display:block;font-style:normal;font-size:13px;color:var(--mute)}
+.arow+.arow{position:relative}.arow+.arow::before{content:"";position:absolute;left:76px;right:0;top:0;border-top:1px solid var(--line)}
+.arow:active{background:var(--panel2)}
+.st-needs{color:var(--warn)}.st-working{color:var(--acc)}.st-done{color:var(--ok)}.st-idle,.st-none{color:var(--mute)}
+.dot.working{background:var(--acc)}
+.fabrow{position:sticky;bottom:16px;display:flex;justify-content:flex-end;padding:16px 16px 0;pointer-events:none;margin-top:auto}
+.fab{pointer-events:auto;height:50px;border-radius:25px;background:var(--acc);color:var(--accfg);border:0;display:flex;align-items:center;gap:8px;padding:0 20px 0 14px;font-weight:700;font-size:16px;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+.fab .ic{width:22px;height:22px;stroke-width:2.2}
+.sheet-bg{background:#0008}
+.sheet{background:var(--surf);border-radius:26px 26px 0 0;padding:8px 18px calc(18px + env(safe-area-inset-bottom));animation:sup .25s ease-out both}
+@keyframes sup{from{transform:translateY(40px);opacity:0}to{transform:none;opacity:1}}
+.grab{width:44px;height:5px;border-radius:3px;background:var(--line);margin:4px auto 6px;background:rgba(174,183,203,.3)}
+.sheet h2.st{font-size:22px;color:var(--text);text-transform:none;letter-spacing:-.01em;margin:8px 0 0}
+.sheet .lab{font-size:13px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:.08em;margin:16px 0 8px}
+.agrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.apick{background:var(--panel2);border:2px solid transparent;border-radius:16px;padding:12px 4px 10px;display:flex;flex-direction:column;align-items:center;gap:8px;font-weight:600;font-size:15px;color:var(--sec)}
+.apick .logo{width:44px;height:44px}
+.apick[aria-pressed=true]{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 12%,var(--panel2));color:var(--text)}
+.flist{background:var(--panel2);border-radius:16px;overflow:hidden}
+.frow{display:flex;align-items:center;gap:12px;width:100%;padding:14px 14px;background:none;border:0;border-top:1px solid var(--line);text-align:left;color:var(--text);font:15px ui-monospace,Menlo,monospace;min-height:48px}
+.frow:first-child{border-top:0}.frow .ic{color:var(--sec)}.frow span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.frow.link{color:var(--acc);font-family:inherit;font-size:16px}.frow.link .ic{color:var(--acc)}
+.frow[aria-pressed=true] .ck{color:var(--acc)}.frow .ck{visibility:hidden;width:20px;height:20px}.frow[aria-pressed=true] .ck{visibility:visible}
+.sheet .btn.primary{width:100%;margin-top:14px;min-height:52px;font-size:17px;border-radius:16px}
+.thead{display:flex;align-items:center;gap:10px;padding:10px 12px 10px;border-bottom:1px solid var(--line);position:relative}
+.swbtn{flex:1;min-width:0;display:flex;align-items:center;gap:10px;background:var(--panel2);border:1px solid var(--line);border-radius:16px;padding:6px 12px 6px 8px;font-size:17px;font-weight:600;text-align:left}
+.swbtn .logo{width:30px;height:30px;border-radius:9px}.swbtn .tt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.swbtn .ic{width:18px;height:18px;color:var(--mute)}
+.thead #shead{flex:none;font-size:14px;font-weight:600;display:flex;align-items:center;gap:6px;white-space:nowrap}
+.thead #shead .f{display:none}
+.thead .chip{border-radius:999px;min-height:40px;min-width:52px}
+.pop{position:absolute;left:12px;right:12px;top:calc(100% - 4px);z-index:30;background:var(--surf);border:1px solid var(--line);border-radius:22px;box-shadow:0 14px 40px rgba(0,0,0,.5);overflow:hidden}
+.pop .lab{font-size:13px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:.08em;padding:16px 18px 6px}
+.pop .arow{padding:10px 18px}.pop .arow.cur{background:color-mix(in srgb,var(--acc) 14%,transparent)}
+.pop .arow+.arow::before{left:70px}.pop .arow .logo{width:38px;height:38px}
+.pop .newrow{border-top:1px solid var(--line);color:var(--acc);font-weight:700;font-size:17px;display:flex;align-items:center;gap:12px;width:100%;background:none;border-left:0;border-right:0;border-bottom:0;padding:16px 18px}
+.popbg{position:absolute;inset:0;z-index:25;background:#0006}
+.promptbox{padding:8px 12px 10px}
+.promptbox input{border-radius:22px;padding:10px 16px;background:var(--panel2);color:var(--text);min-height:48px}
+.sendb{flex:none;width:48px;height:48px;border-radius:50%;background:var(--acc);color:var(--accfg);border:0;display:grid;place-items:center;padding:0}
+.sendb[disabled]{opacity:.45}.sendb .ic{width:22px;height:22px;stroke-width:2.4}
+.keys .chip{background:var(--panel2)}
+.sugg .chip{border-radius:999px}
+.kv{background:var(--panel2);border:1px solid var(--line);border-radius:18px;margin:12px 16px 0;overflow:hidden}
+.kv>div{display:flex;justify-content:space-between;gap:12px;padding:15px 16px;border-top:1px solid var(--line)}
+.kv>div:first-child{border-top:0}.kv span{color:var(--mute)}.kv b{font-weight:500;text-align:right;min-width:0;overflow-wrap:anywhere}
+.macc{display:flex;align-items:center;gap:16px;background:var(--panel2);border:1px solid var(--line);border-radius:22px;margin:16px 16px 0;padding:20px}
+.macc .ring{width:58px;height:58px;border-radius:50%;border:2px solid color-mix(in srgb,var(--ok) 50%,transparent);background:color-mix(in srgb,var(--ok) 12%,transparent);display:grid;place-items:center;color:var(--ok);flex:none}
+.macc .ring.off{border-color:var(--bad);background:none;color:var(--bad)}
+.macc h2{font-size:22px;color:var(--text);text-transform:none;letter-spacing:0;margin:0}
+.glab2{margin:24px 20px 8px;font-size:13px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:.08em}
+.prow{display:flex;align-items:center;gap:14px;background:var(--panel2);border:1px solid var(--line);border-radius:18px;margin:8px 16px 0;padding:14px 16px;width:calc(100% - 32px);color:inherit;text-align:left}
+.prow .ic{color:var(--sec)}.prow .mid{flex:1;min-width:0}.prow .mid b{display:block;font-weight:600;font-size:16px}.prow .mid small{color:var(--mute);font-size:14px}
+.prow.btnrow{justify-content:center;color:var(--bad);font-weight:600;font-size:17px}.prow.btnrow .ic{color:var(--bad)}
+.prow .rev{color:var(--bad);font-weight:600;background:none;border:0;padding:6px}
+.prow .go{color:var(--mute)}
+.dpad{padding-bottom:24px}.macc .ic{width:30px;height:30px}
+@media (prefers-reduced-motion:reduce){.sheet{animation:none}}
+</style>
+</head>
+<body>
+<div class="frame" id="app">
+  <header class="top" hidden>
+    <button class="iconbtn" id="back" aria-label="Back" hidden>&#8592;</button>
+    <h1 id="title">MeowTerm</h1>
+    <button class="iconbtn" id="theme" aria-label="Toggle light or dark">&#9680;</button>
+  </header>
+  <div id="a2hs" class="a2hs" hidden></div>
+  <main id="view" tabindex="-1"></main>
+  <nav class="tabs" id="nav" aria-label="Main" hidden></nav>
+</div>
+<script>
+"use strict";
+const $=(s,r=document)=>r.querySelector(s);
+const view=$("#view"),title=$("#title"),back=$("#back"),nav=$("#nav"),app=$("#app");
+const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const STANDALONE=!!(navigator.standalone||(window.matchMedia&&matchMedia("(display-mode: standalone)").matches));
+const S={rtok:0,fseq:0,lastList:"",me:null,sessions:[],route:{name:"sessions"},filter:"all",ws:null,wsOk:false,screen:"",chips:[],session:null,timer:null,paired:false};
+const ago=s=>s<60?"just now":s<3600?Math.floor(s/60)+" min":Math.floor(s/3600)+" h";
+/* Program glyphs for plain terminal tabs: the Mac names them by SF Symbol (agent/program.zig); these are 24x24 stroke look-alikes. */
+const PG={"square.and.pencil":"M4 20h4L18 10l-4-4L4 16zM13 7l4 4","shippingbox":"M3 8l9-5 9 5v8l-9 5-9-5zM3 8l9 5 9-5M12 13v8","arrow.triangle.branch":"M6 4v10M6 18a2 2 0 100 .01M18 7a2 2 0 100 .01M18 9c0 5-12 3-12 5","hexagon":"M12 3l8 4.5v9L12 21l-8-4.5v-9z","chevron.left.forwardslash.chevron.right":"M8 7l-5 5 5 5M16 7l5 5-5 5M14 5l-4 14","network":"M12 3a9 9 0 100 18 9 9 0 000-18M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18","chart.bar":"M5 20V10M12 20V4M19 20v-7","book":"M4 5h7a2 2 0 012 2v13a2 2 0 00-2-2H4zM20 5h-7a2 2 0 00-2 2","gearshape.2":"M12 8a4 4 0 100 8 4 4 0 000-8M12 2v3M12 19v3M2 12h3M19 12h3","hammer":"M14 4l6 6-3 3-6-6zM12 10L4 18l2 2 8-8","rectangle.split.3x1":"M3 5h18v14H3zM9 5v14M15 5v14","cylinder":"M5 6c0-2 14-2 14 0v12c0 2-14 2-14 0zM5 6c0 2 14 2 14 0M5 12c0 2 14 2 14 0","antenna.radiowaves.left.and.right":"M12 12v9M8 8a5.5 5.5 0 018 0M5 5a10 10 0 0114 0"};
+const SHELLG='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8l5 4-5 4M14 17h4"/></svg>';
+/* The agent or program tile, as on the Mac: provider marks come from /api/logo (the Mac's own files), a shell gets the prompt tile. */
+function tile(s,sm){
+  const c=sm?" sm":"";
+  if(s.agent==="claude"||s.agent==="kiro"||s.agent==="codex")return `<span class="logo ${s.agent}${c}" aria-hidden="true"><img src="/api/logo/${s.agent}.svg" alt=""></span>`;
+  if(s.prog&&Object.hasOwn(PG,s.prog))return `<span class="logo${c}" style="${s.pfill?"background:"+esc(s.pfill):""}" aria-hidden="true"><svg viewBox="0 0 24 24" ${s.pfill?"":'style="stroke:var(--text)"'}><path d="${PG[s.prog]}"/></svg></span>`;
+  return `<span class="logo shell${c}" aria-hidden="true">${SHELLG}</span>`;
+}
+const ST={working:"Working",needs:"Needs you",done:"Done",idle:"Idle",none:"Idle"};
+/* /Users/me/x -> ~/x, as the Mac shows paths. */
+const tilde=p=>String(p||"").replace(/^\/Users\/[^/]+(?=\/|$)/,"~").replace(/^\/home\/[^/]+(?=\/|$)/,"~");
+
+
+const I=(d,c)=>`<svg class="ic ${c||""}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+const IC={
+ phone:I('<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>'),
+ net:I('<circle cx="12" cy="5" r="2.2"/><circle cx="5" cy="18" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M12 7.2v5m0 0-5.5 4m5.5-4 5.5 4"/>'),
+ user:I('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5"/>'),
+ qr:I('<rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><path d="M14 14h3v3m3 0v3h-3m-3 0v-3"/>'),
+ check:I('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
+ moon:I('<path d="M20 14.5A8 8 0 019.5 4 8 8 0 1020 14.5z"/>'),
+ wifi:I('<path d="M2.5 9a14 14 0 0119 0M5.5 12.5a9.5 9.5 0 0113 0M9 16a5 5 0 016 0"/><circle cx="12" cy="19" r=".8"/>'),
+ term:I('<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M7 10l3 2.5L7 15m5 0h4"/>'),
+ spin:I('<path d="M12 3a9 9 0 019 9"/>',"spin"),
+ mac:I('<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/>'),
+ stack:I('<rect x="4" y="3.5" width="16" height="7" rx="2.5"/><rect x="4" y="13.5" width="16" height="7" rx="2.5"/>'),
+ plus:I('<path d="M12 5v14M5 12h14"/>'),
+ chev:I('<path d="M6 9l6 6 6-6"/>'),
+ right:I('<path d="M9 6l6 6-6 6"/>'),
+ folder:I('<path d="M3.5 7.5a2 2 0 012-2h4l2 2.5h7a2 2 0 012 2v7a2 2 0 01-2 2h-13a2 2 0 01-2-2z"/>'),
+ search:I('<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>'),
+ up:I('<path d="M12 19V5M6 11l6-6 6 6"/>'),
+ out:I('<path d="M10 4H6a2 2 0 00-2 2v12a2 2 0 002 2h4M15 8l4 4-4 4M19 12H9"/>'),
+ bolt:I('<path d="M13 3L5 13h6l-1 8 8-10h-6z"/>'),
+ sun:I('<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"/>')
+};
+const stepper=a=>`<ol class="steps">${a.map(([st,ic,h,t])=>`<li class="stp ${st}"><span class="disc">${st==="done"?IC.check:ic}</span><div><b>${h}</b><p>${t}</p></div></li>`).join("")}</ol>`;
+const OVER_TS=/\.ts\.net$/.test(location.hostname)||/^100\./.test(location.hostname);
+const ANYWHERE=`<div class="note">${IC.moon}<span>Works from anywhere you have internet. The Mac must be awake with MeowTerm open.</span></div>`;
+const TS_HELP=`${stepper([["pending",IC.phone,"Install Tailscale","Free, from the App Store (iPhone) or Play Store (Android). It makes a private network between your own devices."],["pending",IC.user,"Sign in with the same account as on the Mac","Google, Microsoft, Apple or GitHub, whichever you used on the Mac."],["pending",IC.net,"Turn the VPN on","Open Tailscale and switch it on. Then open this page again."]])}`;
+
+/* ---------- api ---------- */
+async function api(path,body){
+  const o={credentials:"same-origin",headers:{}};
+  if(body!==undefined){o.method="POST";o.headers["Content-Type"]="application/json";o.body=JSON.stringify(body)}
+  let r;
+  try{r=await fetch(path,o)}catch(e){throw {status:0,error:"The Mac is unreachable. Is Tailscale on, and the Mac awake?"}}
+  let j={};try{j=await r.json()}catch(e){}
+  if(r.status===401&&path!=="/api/pair"){S.paired=false;closeWs();go({name:"pair"});throw {status:401,error:"not paired"}}
+  if(!r.ok)throw {status:r.status,error:j.error||("error "+r.status)};
+  return j;
+}
+function toast(m){const t=document.createElement("div");t.className="toast";t.textContent=m;t.setAttribute("role","status");app.append(t);setTimeout(()=>t.remove(),2600)}
+const fail=e=>toast(e&&e.error?e.error:"Something went wrong");
+function sheet(html){
+  const bg=document.createElement("div");bg.className="sheet-bg";bg.innerHTML='<div class="sheet" role="dialog" aria-modal="true">'+html+'</div>';
+  app.append(bg);const close=()=>bg.remove();
+  bg.addEventListener("click",e=>{if(e.target===bg)close()});
+  return {el:bg,close};
+}
+function copy(text){
+  const done=()=>toast("Copied");
+  if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(text).then(done,()=>fb());else fb();
+  function fb(){const t=document.createElement("textarea");t.value=text;document.body.append(t);t.select();try{document.execCommand("copy");done()}catch(e){toast("Copy not available")}t.remove()}
+}
+/* ---------- websocket ---------- */
+function openWs(){
+  if(S.ws||!S.paired)return;
+  const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws");
+  S.ws=ws;
+  ws.onopen=()=>{S.wsOk=true;setConn();if(S.route.name==="session")ws.send(JSON.stringify({t:"sub",key:S.route.key}))};
+  ws.onclose=()=>{
+    const was=S.wsOk;S.ws=null;S.wsOk=false;setConn();
+    if(!S.paired)return;
+    /* A socket that never opened may have been refused (revoked, expired): ask once, and stop for good on a 401 (api() shows the pairing page). */
+    if(was)setTimeout(openWs,3000);else api("/api/me").then(()=>setTimeout(openWs,3000),e=>{if(!(e&&e.status===401))setTimeout(openWs,5000)});
+  };
+  ws.onerror=()=>{};
+  ws.onmessage=ev=>{
+    let m;try{m=JSON.parse(ev.data)}catch(e){return}
+    if(m.t==="sessions"){S.sessions=m.sessions;const r=S.route.name;
+      /* The list is replaced only when it changed (logos are not fetched again and nothing flickers). */
+      if(r==="sessions"&&JSON.stringify(m.sessions)+S.wsOk===S.lastList){}else if((r==="sessions"||r==="approvals")&&!$(".sheet-bg"))render();else if(r==="session")refreshSessionHeader();renderNav()}
+    else if(m.t==="screen"&&S.route.name==="session"&&m.key===S.route.key){S.fseq++;S.screen=m.text;if(m.col!==undefined)S.col=m.col;setTerm(m.text);colNote();scheduleChips()}
+  };
+}
+function closeWs(){if(S.ws){const w=S.ws;S.ws=null;w.onclose=null;w.close()}S.wsOk=false;setConn()}
+function setConn(){const ml=$("#macl");if(ml&&S.me)ml.innerHTML=macLine().replace(/^<div[^>]*>|<\/div>$/g,"");let c=$(".conn");if(S.paired&&!S.wsOk){if(!c){c=document.createElement("div");c.className="conn";c.innerHTML=IC.spin+"Reconnecting to your Mac...";$("header.top").after(c)}}else if(c)c.remove()}
+let chipTimer=null;
+function scheduleChips(){if(chipTimer)return;chipTimer=setTimeout(async()=>{chipTimer=null;if(S.route.name!=="session")return;try{const key=S.route.key,seq=S.fseq;const j=await api("/api/session?key="+encodeURIComponent(key));if(S.route.name!=="session"||S.route.key!==key)return;S.chips=j.chips;S.session=j.session;if(j.theme)S.theme=j.theme;
+    /* A screen frame that came while this was on its way is newer: keep it, update only the chips and the header. */
+    if(seq===S.fseq){S.col=j.col;setTerm(j.screen);colNote()}paintChips();refreshSessionHeader()}catch(e){}},1500)}
+/* When the Mac could not give colours for this screen, say so instead of showing plain text silently. */
+function colNote(){const n=$("#colnote");if(n)n.hidden=S.col!==false}
+
+/* ---------- navigation ---------- */
+const TABS=[["sessions","Sessions",IC.stack],["terminal","Terminal",IC.term],["devices","Devices",IC.mac]];
+/* Pages that are not one of the three tabs: they show the top bar with a back arrow and count as "Devices". */
+const DEEP={more:"devices",approvals:"more",artifacts:"more",ports:"more",accounts:"more",audit:"more",artifact:"artifacts",portview:"ports"};
+function pendingCount(){return S.sessions.filter(s=>s.approval).length}
+function lastKey(){try{return localStorage.getItem("mt-last")||""}catch(e){return ""}}
+function renderNav(){
+  nav.hidden=!S.paired||S.route.name==="pair";
+  const r=S.route.name;
+  const cur=r==="session"?"terminal":r==="sessions"?"sessions":"devices";
+  const n=S.sessions.filter(s=>s.state==="needs"||s.approval).length;
+  nav.innerHTML=TABS.map(([k,l,ic])=>`<button data-go="${k}" aria-current="${cur===k}">${ic}${l}${k==="sessions"&&n?`<span class="badge">${n}</span>`:""}</button>`).join("");
+}
+/* The Terminal tab opens the last-opened session; if that is gone, the first one that needs you, else the newest. */
+async function openTerminal(){
+  if(!S.sessions.length){try{S.sessions=(await api("/api/sessions")).sessions}catch(e){return}}
+  let k=lastKey();
+  if(!S.sessions.some(s=>s.key===k)){const f=S.sessions.slice().sort(byState)[0];k=f?f.key:""}
+  go({name:"session",key:k});
+}
+nav.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;if(b.dataset.go==="terminal")openTerminal();else go({name:b.dataset.go})});
+back.addEventListener("click",()=>{const r=S.route.name;go({name:DEEP[r]||"sessions"})});
+$("#theme").addEventListener("click",()=>{const r=document.documentElement;const dark=r.dataset.theme!=="light";r.dataset.theme=dark?"light":"dark";try{localStorage.setItem("mt-theme",r.dataset.theme)}catch(e){}});
+(function(){let t=null;try{t=localStorage.getItem("mt-theme")}catch(e){}document.documentElement.dataset.theme=t||(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark")})();
+function go(r){
+  if(S.route.name==="session"&&S.ws&&S.wsOk)S.ws.send(JSON.stringify({t:"unsub"}));
+  S.route=r;S.screen="";S.chips=[];render();
+}
+async function render(){
+  const r=S.route;
+  const deep=!!DEEP[r.name];
+  $("header.top").hidden=!deep||!S.paired;
+  back.hidden=!deep||!S.paired;
+  renderNav();
+  document.querySelectorAll(".sheet-bg,.pop,.popbg").forEach(e=>e.remove());
+  view.onclick=null;
+  /* Each render takes a token; a view that awaited and finds a newer render running writes nothing (no stale page or handler). */
+  const tok=++S.rtok;
+  try{await VIEWS[S.paired?r.name:"pair"](r,tok)}catch(e){if(tok===S.rtok&&e&&e.status!==401){
+    /* A page that failed must be painted again by the next list push, even an equal one. */
+    S.lastList="";view.innerHTML=`<div class="pad"><div class="warnbox">${esc(e.error||"Could not load")}</div><button class="btn" id="retry">Try again</button></div>`;const b=$("#retry");if(b)b.onclick=render}}
+}
+const VIEWS={};
+
+/* ---------- pairing ---------- */
+VIEWS.pair=function(){
+  title.textContent="Connect to your Mac";
+  const m=/[#&]p=([0-9a-f]{32})/.exec(location.hash);
+  const code=m?m[1]:"";
+  const guess=/iPhone/.test(navigator.userAgent)?"iPhone":/iPad/.test(navigator.userAgent)?"iPad":/Android/.test(navigator.userAgent)?"Android phone":"Phone";
+  view.innerHTML=`<div class="pad">
+    <div class="hero fx"><div class="badge-ic">${IC.term.replace('class="ic ','class="ic big ')}</div><h2 class="big">Use your Mac's agents from here</h2>
+    <p class="small mute" style="margin:0">Tailscale is a free private network between your own devices. Only phones signed in to your account can reach this Mac.</p></div>
+    <div class="card fx2">${stepper([
+      [OVER_TS?"done":"active",IC.phone,OVER_TS?"Tailscale is on":"Turn on Tailscale on this phone",OVER_TS?"You reached your Mac, so Tailscale works on this phone.":"Install Tailscale (App Store or Play Store), sign in with the SAME account as on the Mac, and turn the VPN on."],
+      ["active",IC.qr,"Enter the pairing code","On the Mac click the Phone chip, then Show pairing code. Scan it with this phone's camera, or paste it below."],
+      ["pending",IC.check,"Done","Your sessions appear here."]])}
+    <label class="tiny mute" for="code">Pairing code</label>
+    <input class="field" id="code" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="text" maxlength="200" value="${esc(code)}" placeholder="32 characters">
+    <label class="tiny mute" for="dname" style="display:block;margin-top:10px">Name of this phone</label>
+    <input class="field" id="dname" maxlength="40" value="${esc(guess)}">
+    <p class="row"><button class="btn primary" id="pairgo">Pair</button><button class="btn" id="pastebtn" type="button">Paste code or link</button></p>${STANDALONE?'<p class="tiny mute">This installed app keeps its own sign-in, separate from Safari. Get a new code on the Mac, copy it, then tap Paste.</p>':""}<div id="perr" class="small" role="alert" style="color:var(--bad)"></div></div>
+    <div class="fx3">${ANYWHERE}<p class="tiny mute" style="text-align:center">A code lasts 2 minutes and works once.</p></div></div>`;
+  const go1=async()=>{
+    $("#perr").textContent="";
+    try{await api("/api/pair",{token:$("#code").value.trim(),name:$("#dname").value.trim()});history.replaceState(null,"",location.pathname);paired_ok()}
+    catch(e){$("#perr").textContent=e.error||"Could not pair"}
+  };
+  $("#pairgo").onclick=go1;
+  const hex=t=>{const x=/[0-9a-f]{32}/i.exec(t||"");return x?x[0].toLowerCase():""};
+  $("#code").oninput=e=>{const h=hex(e.target.value);if(h&&h!==e.target.value)e.target.value=h};
+  $("#pastebtn").onclick=async()=>{try{const h=hex(await navigator.clipboard.readText());if(h){$("#code").value=h;go1()}else $("#perr").textContent="No pairing code in the clipboard."}catch(e){$("#perr").textContent="Paste is not allowed here. Long-press the code box and paste."}};
+  if(code)setTimeout(go1,50);
+};
+/* Success: a drawn check mark, then the sessions list. */
+function paired_ok(){
+  const still=matchMedia("(prefers-reduced-motion: reduce)").matches;
+  view.innerHTML=`<div class="pad"><div class="hero"><svg class="okcheck" viewBox="0 0 84 84" aria-hidden="true"><circle cx="42" cy="42" r="40"/><path d="M26 43l11 11 21-23"/></svg><h2 class="big fx">Connected</h2><p class="small mute fx2" style="margin:0">This phone is paired with your Mac.</p></div></div>`;
+  setTimeout(boot,still?200:1300);
+}
+
+/* ---------- sessions ---------- */
+function loginChip(s){return s.agent==="claude"&&s.login?(s.login==="own"?'<span class="pill">own login</span>':`<span class="pill friend">${esc(s.login)}${s.borrowed?" (borrowed)":""}</span>`):""}
+const GROUPS=[["needs","Needs you",["needs"]],["working","Working",["working"]],["recent","Recent",["done","idle","none"]]];
+const ORDER={needs:0,working:1,done:2,idle:3,none:4};
+/* Sort by state, then newest; a state this page does not know sorts last and shows under "Other". */
+const byState=(a,b)=>(ORDER[a.state]??9)-(ORDER[b.state]??9)||a.secs-b.secs;
+function arow(s){
+  return `<button class="arow" data-s="${esc(s.key)}">${tile(s)}<span class="mid"><span class="t">${esc(s.title)}</span><span class="f">${esc(tilde(s.folder))}</span></span><span class="r"><b class="st-${esc(s.state)}"><span class="dot ${esc(s.state)}" aria-hidden="true"></span>${ST[s.state]||""}</b><i>${s.state==="none"?"":ago(s.secs)}</i></span></button>`;
+}
+function macLine(){return `<div class="sub" id="macl"><span class="dot ${S.wsOk?"ok":"off"}" aria-hidden="true"></span><span>${esc(S.me.mac||"Mac")} · ${S.wsOk?"connected":"reconnecting"}</span></div>`}
+VIEWS.sessions=async function(r,tok){
+  if(!S.sessions.length||!S.wsOk)S.sessions=(await api("/api/sessions")).sessions;if(tok!==S.rtok)return;
+  const list=S.sessions.slice().sort(byState);
+  S.lastList=JSON.stringify(S.sessions)+S.wsOk;
+  const known=GROUPS.flatMap(g=>g[2]);
+  const groups=[...GROUPS,["other","Other",null]].map(([k,l,st])=>{const g=list.filter(s=>st?st.includes(s.state):!known.includes(s.state));return g.length?`<div class="glabel">${l}</div>`+g.map(arow).join(""):""}).join("");
+  view.innerHTML=`<div class="sessv"><h1 class="bigt">Sessions</h1>${macLine()}
+    ${groups||'<div class="empty">'+IC.term+'<p style="margin:0">No sessions yet.<br><span class="small">Tap New session, or open a terminal tab in MeowTerm.</span></p></div>'}
+    <div class="fabrow"><button class="fab" id="newbtn">${IC.plus}New session</button></div></div>`;
+  view.onclick=e=>{if(e.target.closest("#newbtn"))return newSession();const b=e.target.closest("[data-s]");if(b)go({name:"session",key:b.dataset.s})};
+};
+/* New session: pick an agent the Mac has turned on and a folder (its recent ones, or a path typed here); the Mac opens the tab. */
+async function newSession(){
+  let o;try{o=await api("/api/new-options")}catch(e){return fail(e)}
+  const ro=!S.me.device.input;
+  const folders=[];(o.folders.length?o.folders:S.sessions.map(s=>s.folder)).forEach(f=>{if(f&&!folders.includes(f)&&folders.length<5)folders.push(f)});
+  const names={claude:"Claude",codex:"Codex",kiro:"Kiro",shell:"Shell"};
+  let agent=o.agents[0]||"shell",folder=folders[0]||"",typing=false;
+  const sh=sheet(`<div class="grab"></div><h2 class="st">New session</h2>
+    <div class="lab">Agent</div><div class="agrid" id="ag"></div>
+    <div class="lab">Folder on the Mac</div><div class="flist" id="fl"></div>
+    ${ro?'<div class="infobox small">Read-only: turn Input on for this phone on the Mac to start sessions.</div>':""}
+    <button class="btn primary" id="go" ${ro?"disabled":""}></button>`);
+  const paint=()=>{
+    $("#ag",sh.el).innerHTML=o.agents.map(a=>`<button class="apick" data-a="${a}" aria-pressed="${a===agent}">${tile({agent:a})}${names[a]||a}</button>`).join("");
+    $("#fl",sh.el).innerHTML=folders.map((f,i)=>`<button class="frow" data-f="${i}" aria-pressed="${!typing&&f===folder}">${IC.folder}<span>${esc(tilde(f))}</span>${IC.check.replace('class="ic ','class="ic ck ')}</button>`).join("")+
+      `<button class="frow link" data-other="1">${IC.search}<span>Choose another folder...</span>${IC.right}</button>`+
+      (typing?`<div style="padding:10px 14px"><input class="field" id="fpath" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" maxlength="500" placeholder="/Users/you/project" value="${esc(folder)}" aria-label="Folder path on the Mac"></div>`:"");
+    $("#go",sh.el).textContent="Start "+(names[agent]||agent)+" in MeowTerm";
+    const fp=$("#fpath",sh.el);if(fp)fp.oninput=()=>{folder=fp.value.trim()};
+  };
+  paint();
+  sh.el.onclick=e=>{
+    if(e.target===sh.el)return sh.close();
+    const a=e.target.closest("[data-a]");if(a){agent=a.dataset.a;return paint()}
+    const f=e.target.closest("[data-f]");if(f){folder=folders[+f.dataset.f];typing=false;return paint()}
+    if(e.target.closest("[data-other]")){typing=!typing;paint();const fp=$("#fpath",sh.el);if(fp)fp.focus();return}
+  };
+  $("#go",sh.el).onclick=async()=>{
+    const b=$("#go",sh.el);if(!folder){toast("Pick a folder first");return}
+    b.disabled=true;b.textContent="Starting...";
+    let before;try{before=new Set((await api("/api/sessions")).sessions.map(s=>s.key))}catch(e){before=new Set(S.sessions.map(s=>s.key))}
+    let made;try{made=await api("/api/new-session",{agent,folder})}catch(x){fail(x);b.disabled=false;paint();return}
+    const real=made&&made.folder||folder;
+    sh.close();toast("Opening on the Mac...");
+    /* The Mac names the tab a moment later: look for a new key a few times (no standing timer), then open it. */
+    for(let i=0;i<5;i++){
+      await new Promise(r=>setTimeout(r,i?900:500));
+      try{S.sessions=(await api("/api/sessions")).sessions}catch(e){return}
+      /* A new tab in the chosen folder (the Mac may show it with ~ or a resolved path): not one someone else opened meanwhile. */
+      /* The Mac answers with the folder it resolved (symlinks, ..): the new tab shows that path, maybe with ~ for home. */
+      const n=S.sessions.find(s=>!before.has(s.key)&&(s.folder===real||s.folder===folder||tilde(s.folder)===tilde(real)))||null;
+      if(n){if(S.route.name==="sessions"||S.route.name==="session")go({name:"session",key:n.key});return}
+    }
+    if(S.route.name==="sessions")render();
+  };
+}
+function refreshSessionHeader(){
+  const h=$("#shead");if(!h)return;
+  const s=S.sessions.find(x=>x.key===S.route.key)||S.session;if(!s)return;
+  h.innerHTML=`<span class="dot ${esc(s.state)}"></span><span class="st-${esc(s.state)}">${ST[s.state]||""}</span>`;
+  const t=$("#swtt");if(t)t.textContent=s.title;
+}
+/* The session switcher: a popover under the header with every session and a New session row. */
+function openSwitcher(){
+  if($(".pop"))return closeSwitcher();
+  const list=S.sessions.slice().sort(byState);
+  const bg=document.createElement("div");bg.className="popbg";bg.onclick=closeSwitcher;
+  const pop=document.createElement("div");pop.className="pop";pop.setAttribute("role","menu");
+  pop.innerHTML=`<div class="lab">Switch session</div>`+list.map(s=>`<button class="arow ${s.key===S.route.key?"cur":""}" role="menuitem" data-s="${esc(s.key)}">${tile(s)}<span class="mid"><span class="t">${esc(s.title)}</span><span class="f">${esc(tilde(s.folder))}</span></span><span class="r"><span class="dot ${esc(s.state)}" aria-label="${ST[s.state]||""}"></span></span></button>`).join("")+`<button class="newrow" data-new="1">${IC.plus}New session</button>`;
+  pop.onclick=e=>{if(e.target.closest("[data-new]")){closeSwitcher();return newSession()}const b=e.target.closest("[data-s]");if(b){closeSwitcher();if(b.dataset.s!==S.route.key)go({name:"session",key:b.dataset.s})}};
+  const th=$(".thead");app.append(bg);th.append(pop);
+}
+function closeSwitcher(){document.querySelectorAll(".pop,.popbg").forEach(e=>e.remove())}
+function paintChips(){
+  const el=$("#sugg");if(!el)return;
+  const ro=!S.me.device.input;
+  el.innerHTML=(ro?"":'<button class="chip" data-sh="1" title="Opt-in: type one line as a shell command (adds ! in an agent tab)">Run shell cmd</button>')+S.chips.map((g,i)=>`<button class="chip" data-g="${i}" title="Suggested command">! ${esc(g.cmd)}</button>`).join("");
+  const h=$("#shint");if(h)h.hidden=!S.chips.length;
+  el.onclick=e=>{if(e.target.closest("[data-sh]"))return openCmd("",false);const b=e.target.closest("[data-g]");if(b)openCmd(S.chips[+b.dataset.g].cmd,ro)};
+}
+VIEWS.session=async function(r,tok){
+  if(!r.key){view.innerHTML=`<div class="sessv"><h1 class="bigt">Terminal</h1><div class="empty">${IC.term}<p style="margin:0">No session open yet.<br><span class="small">Start one, or pick it on the Sessions tab.</span></p><p><button class="btn primary" id="n0">New session</button></p></div></div>`;$("#n0").onclick=newSession;return}
+  const j=await api("/api/session?key="+encodeURIComponent(r.key));if(tok!==S.rtok)return;
+  S.session=j.session;S.screen=j.screen;S.chips=j.chips;S.theme=j.theme||null;S.col=j.col;S.rendered=null;
+  title.textContent=j.session.title;
+  try{localStorage.setItem("mt-last",r.key)}catch(e){}
+  const ro=!S.me.device.input;
+  view.innerHTML=`<div class="sview">
+    <div class="thead"><button class="swbtn" id="swbtn" aria-haspopup="menu" aria-label="Switch session">${tile(j.session)}<span class="tt" id="swtt"></span>${IC.chev}</button><div id="shead"></div><button class="chip" id="wrapbtn" aria-pressed="false" title="Fit shows the Mac's width scaled down. Wrap reflows lines to this screen for reading."></button></div>
+    ${ro?'<div class="infobox small" style="margin:8px 10px 0">Read-only. On the Mac: Settings > Phone remote, then turn Input on for this phone.</div>':""}
+    <div class="tiny mute" id="colnote" style="padding:4px 12px" role="status" hidden>Colours are not available for this screen right now; showing plain text.</div>
+    <pre class="term" id="term" tabindex="0" aria-label="Terminal output" role="log"></pre>
+    <div class="sugg" id="sugg" aria-label="Suggested ! commands"></div>
+    <div class="tiny mute" id="shint" style="padding:2px 12px" hidden>Found in the agent's last reply. Tapping opens a sheet; nothing is typed yet.</div>
+    <div class="keys" id="keys" role="group" aria-label="Quick keys">${[["Esc","esc"],["Tab","tab"],["\u21e7Tab","shift-tab","w2"],["Ctrl-C","ctrl-c","wide"],["\u2190","left"],["\u2193","down"],["\u2191","up"],["\u2192","right"],["Enter","enter","wide"]].map(([l,k,w])=>`<button class="chip ${w||""}" data-k="${k}" ${ro?"disabled":""}>${l}</button>`).join("")}</div>
+    <form class="promptbox" id="pf"><input id="pi" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send" placeholder="${ro?"Read-only":j.session.agent==="shell"?"Type here, sent as typed":"Type to the agent"}" ${ro?"disabled":""} aria-label="Prompt"><button class="sendb" aria-label="Send" ${ro?"disabled":""}>${IC.up}</button></form></div>`;
+  S.cols=0;initTerm();setTerm(j.screen,true);
+  refreshSessionHeader();paintChips();colNote();
+  if(S.ws&&S.wsOk)S.ws.send(JSON.stringify({t:"sub",key:r.key}));
+  $("#keys").onclick=async e=>{const b=e.target.closest("[data-k]");if(!b||b.disabled)return;try{await api("/api/key",{key:r.key,name:b.dataset.k})}catch(x){fail(x)}};
+  $("#swbtn").onclick=openSwitcher;
+  $("#pf").onsubmit=async e=>{
+    e.preventDefault();const v=$("#pi").value.trim();if(!v||ro)return;
+    /* Exactly what was typed, then Return: no "!" is added and nothing is routed to shell mode. */
+    try{await api("/api/send",{key:r.key,text:v,enter:true});$("#pi").value=""}catch(x){fail(x)}
+  };
+};
+/* A line for the shell, or a ! line: typed on the Mac at once. Only when the Mac-approval setting is on does the Mac answer first. */
+async function runBang(key,cmd,st){
+  const say=m=>{if(st)st.textContent=m;else toast(m)};
+  try{
+    const r=await api("/api/bang",{key,cmd});
+    let status=r.status;
+    while(status==="waiting"){say("Waiting for Allow on the Mac (60 s, then it counts as No)...");await new Promise(x=>setTimeout(x,1000));status=(await api("/api/bang-status",{id:String(r.id)})).status}
+    if(status==="sent"){toast("Typed into the terminal");const pi=$("#pi");if(pi)pi.value="";scheduleChips();return true}
+    say(status==="denied"?"Denied on the Mac. Nothing was typed.":status==="timeout"?"No answer on the Mac in 60 seconds. Nothing was typed.":"Could not type it (the tab is gone?).");
+  }catch(e){say(e.error||"Failed")}
+  return false;
+}
+/* The sheet for a suggested command: edit it, then Run (it is typed at once). */
+function openCmd(cmd,readonly){
+  const key=S.route.key,shell=S.session&&S.session.agent==="shell";
+  const sh=sheet(`<h3 style="margin:0 0 8px">Run in "${esc(S.session?S.session.title:"")}"</h3>
+    <label class="tiny mute" for="cmdbox">Command (you can edit it)</label>
+    <textarea class="cmd" id="cmdbox" rows="2" spellcheck="false" autocapitalize="off" autocomplete="off">${esc(cmd)}</textarea>
+    <div class="small mute" style="margin:8px 0">${shell?"It is typed into the shell of this tab, then Return.":"It is typed as <code>! command</code> into the real terminal of this tab, then Return."} ${S.me.mac_approval?"The Mac asks you first.":""}</div>
+    <div class="row" style="flex-wrap:wrap"><button class="btn primary" id="run">Run</button><button class="btn" id="cp">Copy</button><button class="btn" id="cx">Cancel</button></div><div id="st" class="small" style="margin-top:8px" role="status"></div>`);
+  const box=$("#cmdbox",sh.el),st=$("#st",sh.el),run=$("#run",sh.el);
+  const check=()=>{run.disabled=readonly||!box.value.trim();if(readonly)st.textContent="Read-only: Run is off for this phone."};
+  box.oninput=check;check();
+  $("#cp",sh.el).onclick=()=>copy(box.value.trim());
+  $("#cx",sh.el).onclick=()=>sh.close();
+  run.onclick=async()=>{
+    run.disabled=true;st.textContent="Sending...";
+    if(await runBang(key,box.value.trim(),st))sh.close();else run.disabled=false;
+  };
+}
+
+/* ---------- terminal view: fit to width (default) or wrap ---------- */
+/* The Mac sends the screen as text only, with no column count. The phone takes the longest line it has seen in this session
+   (at least 40) as the width, and scales the font so that many columns fit; below TERM_MIN px it stops shrinking and scrolls sideways. */
+const TERM_MIN=5.5,TERM_MAX=14;
+let charW=0.6;
+function wrapKey(){return "mt-wrap-"+(S.me&&S.me.device?S.me.device.id:"")}
+function wrapOn(){try{return localStorage.getItem(wrapKey())==="1"}catch(e){return false}}
+function initTerm(){
+  const b=$("#wrapbtn");if(!b)return;
+  const paint=()=>{const w=wrapOn();b.textContent=w?"Wrap":"Fit";b.setAttribute("aria-pressed",String(w))};
+  b.onclick=()=>{try{localStorage.setItem(wrapKey(),wrapOn()?"0":"1")}catch(e){}paint();setTerm(S.screen,false,true)};
+  paint();
+  const m=document.createElement("span");m.style.cssText="position:absolute;visibility:hidden;font:100px ui-monospace,Menlo,Consolas,monospace";m.textContent="0".repeat(20);document.body.append(m);
+  const w=m.getBoundingClientRect().width/20;m.remove();if(w>10)charW=w/100;
+  if(!window.__termResize){window.__termResize=1;window.addEventListener("resize",()=>{if(S.route.name==="session")setTerm(S.screen,false,true)})}
+}
+/* The Mac sends the screen as text with `ESC[...m` colour codes only (remote_ansi.zig): every colour is already RGB. */
+const SGR=/\x1b\[([0-9;]*)m/g,PLAINRE=/\x1b\[[0-9;]*m/g;
+function penCss(p){
+  if(!p)return "";
+  const th=S.theme||{},c=[];let fg=p.fg,bg=p.bg;
+  if(p.inv){const f=fg||th.fg||"var(--termfg)",b=bg||th.bg||"var(--term)";fg=b;bg=f}
+  if(fg)c.push("color:"+fg);if(bg)c.push("background:"+bg);
+  if(p.bold)c.push("font-weight:700");if(p.faint)c.push("opacity:.6");if(p.italic)c.push("font-style:italic");
+  const d=[p.under?"underline":"",p.strike?"line-through":""].filter(Boolean).join(" ");if(d)c.push("text-decoration:"+d);
+  return c.join(";");
+}
+function parsePen(str,pen){
+  const a=str===""?[0]:str.split(";").map(Number);let p=Object.assign({},pen);
+  for(let i=0;i<a.length;i++){const v=a[i];
+    if(v===0)p={};else if(v===1)p.bold=1;else if(v===2)p.faint=1;else if(v===3)p.italic=1;else if(v===4)p.under=1;else if(v===7)p.inv=1;else if(v===9)p.strike=1;
+    else if(v===22){p.bold=0;p.faint=0}else if(v===23)p.italic=0;else if(v===24)p.under=0;else if(v===27)p.inv=0;else if(v===29)p.strike=0;
+    else if(v===39)p.fg=null;else if(v===49)p.bg=null;
+    else if((v===38||v===48)&&a[i+1]===2&&i+4<a.length){const col=`rgb(${a[i+2]|0},${a[i+3]|0},${a[i+4]|0})`;if(v===38)p.fg=col;else p.bg=col;i+=4}
+    else if((v===38||v===48)&&a[i+1]===5){const n=a[i+2],th=(S.theme&&S.theme.ansi)||[];if(n<16&&th[n]){if(v===38)p.fg=th[n];else p.bg=th[n]}i+=2}
+    else if(v>=30&&v<=37&&S.theme&&S.theme.ansi)p.fg=S.theme.ansi[v-30];else if(v>=40&&v<=47&&S.theme&&S.theme.ansi)p.bg=S.theme.ansi[v-40];
+    else if(v>=90&&v<=97&&S.theme&&S.theme.ansi)p.fg=S.theme.ansi[v-90+8];else if(v>=100&&v<=107&&S.theme&&S.theme.ansi)p.bg=S.theme.ansi[v-100+8];
+  }
+  return p;
+}
+function paintTerm(t,raw){
+  const fr=document.createDocumentFragment();let pen={},last=0,m;SGR.lastIndex=0;
+  const put=x=>{if(!x)return;const css=penCss(pen);if(!css){fr.append(document.createTextNode(x));return}const sp=document.createElement("span");sp.style.cssText=css;sp.textContent=x;fr.append(sp)};
+  while((m=SGR.exec(raw))){put(raw.slice(last,m.index));last=SGR.lastIndex;pen=parsePen(m[1],pen)}
+  put(raw.slice(last));t.replaceChildren(fr);
+}
+function setTerm(text,toEnd,relayout){
+  S.screen=text;const t=$("#term");if(!t)return;
+  /* The Mac's terminal colours: its background, foreground and 16 colours, from its own config. */
+  const th=S.theme;if(th){t.style.setProperty("--term",th.bg);t.style.setProperty("--termfg",th.fg);t.style.caretColor=th.cursor}
+  const atEnd=toEnd||t.scrollHeight-t.scrollTop-t.clientHeight<40;
+  const plain=text.replace(PLAINRE,"");
+  const wrap=wrapOn();
+  let cols=S.cols||40;
+  if(!wrap)for(const l of plain.split("\n")){const n=[...l.replace(/\s+$/,"")].length;if(n>cols)cols=n}
+  S.cols=cols;
+  t.classList.toggle("wrap",wrap);
+  if(wrap)t.style.fontSize="";
+  else{const avail=t.clientWidth-20;const px=Math.min(TERM_MAX,Math.max(TERM_MIN,Math.floor(avail/(cols*charW)*10)/10));t.style.fontSize=px+"px"}
+  if(relayout||S.rendered!==text){paintTerm(t,text);S.rendered=text}
+  if(atEnd)t.scrollTop=t.scrollHeight;
+}
+
+/* ---------- approvals ---------- */
+VIEWS.approvals=async function(r,tok){
+  title.textContent="Approvals";
+  S.sessions=(await api("/api/sessions")).sessions;renderNav();if(tok!==S.rtok)return;
+  const list=S.sessions.filter(s=>s.approval);const ro=!S.me.device.input;
+  view.innerHTML=`<div class="pad">${list.length?list.map(s=>`<div class="card"><div class="row">${tile(s)}<div><strong>${esc(s.title)}</strong><br>${loginChip(s)}</div></div>
+    <pre class="term" style="margin:8px 0;border-radius:10px;min-height:0;max-height:200px;white-space:pre-wrap">${esc(s.approval)}</pre>
+    <div class="tiny mute">Read from the terminal screen, so check it is what you expect. Never approved automatically.</div>
+    <div class="row" style="margin-top:10px"><button class="btn primary" data-a="${esc(s.key)}" data-v="1" ${ro?"disabled":""}>Allow</button><button class="btn" data-a="${esc(s.key)}" data-v="0" ${ro?"disabled":""}>Deny</button><button class="btn" data-o="${esc(s.key)}">Open</button></div></div>`).join(""):'<p class="mute">Nothing is waiting for you.</p>'}
+    ${ro?'<div class="infobox small">Read-only: Allow and Deny need Input turned on for this phone on the Mac.</div>':""}</div>`;
+  view.onclick=async e=>{const b=e.target.closest("button");if(!b||b.disabled)return;if(b.dataset.o)return go({name:"session",key:b.dataset.o});
+    if(b.dataset.a){try{await api("/api/approve",{key:b.dataset.a,allow:b.dataset.v==="1"});toast(b.dataset.v==="1"?"Allowed":"Denied");setTimeout(render,600)}catch(x){fail(x)}}};
+};
+
+/* ---------- artifacts ---------- */
+VIEWS.artifacts=async function(r,tok){
+  title.textContent="Artifacts";
+  const j=await api("/api/artifacts");if(tok!==S.rtok)return;
+  if(!j.available){view.innerHTML=`<div class="pad"><div class="card"><strong>No artifacts here</strong><p class="small mute">${esc(j.reason)}</p></div></div>`;return}
+  view.innerHTML=`<div class="pad"><div class="small mute" style="margin-bottom:8px">From the index MeowTerm kept for Claude and Kiro. Read-only, shown in a sandbox.</div>${j.items.map(a=>`<button class="srow" data-x="${esc(a.id)}">${tile({agent:a.source==="kiro"?"kiro":"claude"})}<span class="mid"><span class="t">${esc(a.title||a.id)}</span><span class="tiny mute">${esc(a.source)} · ${esc(a.kind)} · ${a.mtime?new Date(a.mtime*1000).toLocaleDateString():""}</span></span><span aria-hidden="true">&#8250;</span></button>`).join("")||'<p class="mute">The index is empty.</p>'}</div>`;
+  view.onclick=e=>{const b=e.target.closest("[data-x]");if(b)go({name:"artifact",id:b.dataset.x})};
+};
+VIEWS.artifact=async function(r,tok){
+  const a=await api("/api/artifact?id="+encodeURIComponent(r.id));if(tok!==S.rtok)return;
+  title.textContent=a.title||"Artifact";
+  view.innerHTML=`<div class="pad"><div class="infobox tiny">Shown in a sandbox: scripts can run, but it cannot read your login, reach the network or open other pages.</div>
+    <iframe class="frameview" sandbox="allow-scripts" referrerpolicy="no-referrer" title="${esc(a.title)}" id="fr"></iframe></div>`;
+  const csp="<!doctype html><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:\">";
+  const html=(a.kind==="html"||a.kind==="htm")?a.text:"<pre style='white-space:pre-wrap;font:14px ui-monospace,Menlo,monospace;margin:12px'>"+esc(a.text)+"</pre>";
+  $("#fr").srcdoc=csp+html;
+};
+
+/* ---------- ports ---------- */
+VIEWS.ports=async function(r,tok){
+  title.textContent="Ports";
+  if(!S.me.proxy){view.innerHTML='<div class="pad"><div class="card"><strong>Local sites are off</strong><p class="small mute">Turn them on in MeowTerm Settings > Phone remote.</p></div></div>';return}
+  const j=await api("/api/ports");if(tok!==S.rtok)return;
+  const by={};j.ports.forEach(p=>(by[p.key]=by[p.key]||{title:p.title,list:[]}).list.push(p));
+  view.innerHTML=`<div class="pad"><div class="small mute" style="margin-bottom:8px">Web servers started in your terminal tabs. Only these ports can be opened, only on the Mac itself.</div>${Object.keys(by).map(k=>`<h2>${esc(by[k].title)}</h2>`+by[k].list.map(p=>`<div class="card"><div class="row"><strong style="flex:1">:${p.port}</strong><span class="pill">${esc(p.name)}</span></div><div class="row" style="margin-top:8px"><button class="btn primary" data-o="${p.port}">Open here</button><button class="btn" data-n="${p.port}">New tab</button></div></div>`).join("")).join("")||'<p class="mute">No web server found in the foreground of a tab. A server sent to the background is not listed.</p>'}</div>`;
+  view.onclick=async e=>{const b=e.target.closest("button");if(!b)return;const port=+(b.dataset.o||b.dataset.n);if(!port)return;
+    try{const t=await api("/api/proxy-ticket",{port});if(b.dataset.n){window.open(t.url,"_blank","noopener");return}go({name:"portview",url:t.url,port})}catch(x){fail(x)}};
+};
+VIEWS.portview=function(r){
+  title.textContent=":"+r.port;
+  view.innerHTML=`<div class="pad"><div class="infobox tiny">Opened through MeowTerm. Pages that use absolute paths such as /assets may not load.</div><iframe class="frameview" sandbox="allow-scripts allow-forms allow-popups" referrerpolicy="no-referrer" title="Local site" src="${esc(r.url)}"></iframe></div>`;
+};
+
+/* ---------- devices: the Mac, this phone, paired phones, and the pages that used to be tabs ---------- */
+VIEWS.devices=async function(r,tok){
+  const [j,acc]=await Promise.all([api("/api/devices"),api("/api/accounts").catch(()=>null)]);
+  let ms=null;try{const t1=performance.now();await api("/api/me");ms=Math.round(performance.now()-t1)}catch(e){}if(tok!==S.rtok)return;
+  const m=S.me,ts=OVER_TS,route=(ts?"Tailscale":"Local network")+" · "+location.hostname;
+  const light=document.documentElement.dataset.theme==="light";
+  const awake=acc&&acc.awake?acc.awake:"";
+  view.innerHTML=`<div class="dpad"><h1 class="bigt">Devices</h1>
+    <div class="macc"><span class="ring ${S.wsOk?"":"off"}">${IC.mac.replace('class="ic ','class="ic big ')}</span><div><h2>${esc(m.mac||"Mac")}</h2><div class="${S.wsOk?"st-done":"st-needs"}" style="display:flex;align-items:center;gap:8px;margin-top:4px"><span class="dot ${S.wsOk?"ok":"off"}"></span>${S.wsOk?"Connected":"Reconnecting"}${ms!=null?" · "+ms+" ms":""}</div></div></div>
+    <div class="kv"><div><span>Route</span><b>${esc(route)}</b></div>${awake?`<div><span>Mac</span><b>${esc(awake)}</b></div>`:""}<div><span>Input</span><b>${m.device.input?"On for this phone":"Off (read-only)"}</b></div><div><span>Ask on Mac before !</span><b>${m.mac_approval?"On":"Off"}</b></div><div><span>Signs out after</span><b>${m.idle_hours} h idle · ${m.max_days} days</b></div><div><span>Build</span><b>${esc(m.build)}</b></div></div>
+    <div class="glab2">Paired phones</div>
+    ${j.devices.map(d=>`<div class="prow">${IC.phone}<div class="mid"><b>${esc(d.name)}</b><small>${d.me?"This phone · seen now":"Seen "+ago(Math.max(0,Date.now()/1000-d.last_seen))+" ago"} · Input ${d.input?"on":"off"}</small></div>${d.me?"":`<button class="rev" data-r="${esc(d.id)}" aria-label="Revoke ${esc(d.name)}">Revoke</button>`}</div>`).join("")}
+    <div class="glab2">More</div>
+    <button class="prow" data-go="more">${IC.bolt}<div class="mid"><b>Approvals · Artifacts · Ports</b><small>Accounts and the audit log too${pendingCount()?" · "+pendingCount()+" waiting":""}</small></div><span class="go">${IC.right}</span></button>
+    <button class="prow" id="thm">${light?IC.moon:IC.sun}<div class="mid"><b>${light?"Dark":"Light"} appearance</b><small>This phone only</small></div></button>
+    <div style="height:14px"></div>
+    <button class="prow btnrow" id="lo">${IC.out}Sign this phone out</button></div>`;
+  view.onclick=async e=>{
+    const g=e.target.closest("[data-go]");if(g)return go({name:g.dataset.go});
+    if(e.target.closest("#thm")){$("#theme").click();return render()}
+    if(e.target.closest("#lo")){try{await api("/api/logout",{})}catch(x){}S.paired=false;closeWs();return go({name:"pair"})}
+    const b=e.target.closest("[data-r]");if(!b)return;
+    try{await api("/api/devices/revoke",{id:b.dataset.r});toast("Revoked");render()}catch(x){fail(x)}};
+};
+VIEWS.more=function(){
+  title.textContent="More";
+  view.innerHTML=`<div class="pad">${[["approvals","Approvals",pendingCount()?pendingCount()+" waiting for you":"Allow or deny what an agent asks"],["artifacts","Artifacts","Files agents made on the Mac"],["ports","Ports","Local web servers from your tabs"],["accounts","Accounts","Logins used by your Claude tabs"],["audit","Audit log","What this remote did"]].map(([k,t,d])=>`<button class="srow" data-go="${k}"><span class="mid"><span class="t">${t}</span><span class="tiny mute">${d}</span></span><span aria-hidden="true">&#8250;</span></button>`).join("")}</div>`;
+  view.onclick=e=>{const b=e.target.closest("[data-go]");if(b)go({name:b.dataset.go})};
+};
+VIEWS.accounts=async function(r,tok){
+  title.textContent="Accounts";
+  const j=await api("/api/accounts");if(tok!==S.rtok)return;
+  view.innerHTML=`<div class="pad"><h2>Logins</h2>${j.accounts.map(a=>`<div class="card"><strong>${esc(a.name)}</strong> ${a.borrowed?'<span class="pill friend">borrowed</span>':""}<div class="tiny mute">${esc(a.email||"")}${a.signed_in===true?" · signed in":a.signed_in===false?" · signed out":""}</div></div>`).join("")||'<p class="mute">No extra logins found.</p>'}
+    <h2>Claude tabs</h2>${j.sessions.map(s=>`<button class="srow" data-s="${esc(s.key)}"><span class="mid"><span class="t">${esc(s.title)}</span></span><span class="pill ${s.login!=="own"?"friend":""}">${esc(s.login||"?")}</span></button>`).join("")||'<p class="mute">No Claude tab is open.</p>'}
+    <h2>Stay awake</h2><div class="small">${esc(j.awake)}</div><p class="tiny mute">Viewing only. Moving a chat to another login is done on the Mac.</p></div>`;
+  view.onclick=e=>{const b=e.target.closest("[data-s]");if(b)go({name:"session",key:b.dataset.s})};
+};
+VIEWS.audit=async function(r,tok){
+  title.textContent="Audit log";
+  const j=await api("/api/audit");if(tok!==S.rtok)return;
+  view.innerHTML=`<div class="pad">${j.lines.map(l=>`<div class="card tiny"><strong>${esc(l.act)}</strong> · ${esc(l.dev)}<br><span class="mute">${new Date(l.t*1000).toLocaleString()}</span>${l.detail?`<br><code style="word-break:break-all">${esc(l.detail)}</code>`:""}</div>`).join("")||'<p class="mute">Nothing yet.</p>'}</div>`;
+};
+
+/* ---------- Add to Home Screen hint (dismissible, remembered) ---------- */
+let deferredInstall=null;
+function showA2hs(){
+  const el=$("#a2hs");if(!el||STANDALONE||!S.paired)return;
+  try{if(localStorage.getItem("mt-a2hs"))return}catch(e){}
+  const ios=/iPhone|iPad|iPod/.test(navigator.userAgent);
+  if(!ios&&!deferredInstall)return;
+  el.innerHTML=ios?`<span>Add to Home Screen: tap Share, then <b>Add to Home Screen</b>. The app asks you to pair again once.</span><button class="chip" id="a2x" aria-label="Dismiss">Hide</button>`
+    :`<span>Install MeowTerm as an app.</span><button class="chip" id="a2i">Install</button><button class="chip" id="a2x" aria-label="Dismiss">Hide</button>`;
+  el.hidden=false;
+  const hide=()=>{el.hidden=true;try{localStorage.setItem("mt-a2hs","1")}catch(e){}};
+  $("#a2x").onclick=hide;
+  const i=$("#a2i");if(i)i.onclick=async()=>{const d=deferredInstall;deferredInstall=null;el.hidden=true;if(d){d.prompt();try{await d.userChoice}catch(e){}}};
+}
+window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferredInstall=e;showA2hs()});
+window.addEventListener("appinstalled",()=>{const el=$("#a2hs");if(el)el.hidden=true});
+
+/* ---------- start ---------- */
+async function boot(){
+  try{
+    S.me=await api("/api/me");S.paired=true;
+    if(S.route.name==="pair")S.route={name:"sessions"};
+    openWs();render();showA2hs();
+  }catch(e){
+    if(e&&e.status===401){S.paired=false;S.route={name:"pair"};render()}
+    else{S.paired=false;view.innerHTML=`<div class="pad"><div class="lost fx"><div class="hero" style="padding:0"><div class="badge-ic">${IC.wifi}</div><h2 class="big">Can't reach your Mac</h2><p class="small mute" style="margin:0">${esc(e.error||"No answer.")}</p></div></div><div class="card fx2"><b>Check these, in order</b>${stepper([["active",IC.mac,"The Mac is awake","MeowTerm is open and the Mac is not asleep."],["active",IC.phone,"Tailscale is on, on this phone","Open the Tailscale app and switch it on. Sign in with the SAME account as on the Mac."],["pending",IC.net,"Try again","Works from anywhere with internet."]])}<button class="btn primary" onclick="boot()">Try again</button></div></div>`}
+  }
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&S.paired){if(!S.ws)openWs();if((S.route.name==="sessions"||S.route.name==="approvals")&&!$(".sheet-bg"))render()}});
+boot();
+</script>
+</body>
+</html>

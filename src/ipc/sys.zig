@@ -3,6 +3,9 @@
 const std = @import("std");
 
 pub const AF_UNIX: c_int = 1;
+pub const AF_INET: c_int = 2;
+pub const SO_REUSEADDR: c_int = 0x0004;
+pub const SHUT_RDWR: c_int = 2;
 pub const SOCK_STREAM: c_int = 1;
 pub const SOL_SOCKET: c_int = 0xffff;
 pub const SO_RCVTIMEO: c_int = 0x1006;
@@ -19,6 +22,7 @@ pub const EAGAIN: c_int = 35;
 pub extern "c" fn socket(domain: c_int, kind: c_int, protocol: c_int) c_int;
 pub extern "c" fn socketpair(domain: c_int, kind: c_int, protocol: c_int, sv: *[2]c_int) c_int;
 pub extern "c" fn close(fd: c_int) c_int;
+pub extern "c" fn dup(fd: c_int) c_int;
 pub extern "c" fn pipe(fds: *[2]c_int) c_int;
 pub extern "c" fn bind(fd: c_int, addr: *const anyopaque, len: u32) c_int;
 pub extern "c" fn listen(fd: c_int, backlog: c_int) c_int;
@@ -42,6 +46,21 @@ pub extern "c" fn realpath(path: [*:0]const u8, resolved: [*]u8) ?[*:0]u8;
 pub extern "c" fn getcwd(buf: [*]u8, size: usize) ?[*]u8;
 pub extern "c" fn poll(fds: [*]PollFd, n: c_uint, timeout_ms: c_int) c_int;
 pub extern "c" fn __error() *c_int;
+pub extern "c" fn shutdown(fd: c_int, how: c_int) c_int;
+pub extern "c" fn usleep(us: c_uint) c_int;
+
+/// An IPv4 address of the loopback interface (`127.0.0.1`) and a port, for the phone remote and its proxy.
+pub const SockAddrIn = extern struct {
+    len: u8 = @sizeOf(SockAddrIn),
+    family: u8 = @intCast(AF_INET),
+    port: u16 = 0,
+    addr: u32 = 0,
+    zero: [8]u8 = @splat(0),
+};
+
+pub fn loopback(port: u16) SockAddrIn {
+    return .{ .port = std.mem.nativeToBig(u16, port), .addr = std.mem.nativeToBig(u32, 0x7f000001) };
+}
 
 pub const PollFd = extern struct { fd: c_int, events: i16, revents: i16 };
 pub const POLLIN: i16 = 1;
@@ -68,10 +87,10 @@ pub fn addrFor(path: []const u8) ?SockAddrUn {
 
 /// True when `path` is an existing directory.
 pub fn isDir(path: [*:0]const u8) bool {
-    const fd = open(path, O_RDONLY | O_DIRECTORY);
-    if (fd < 0) return false;
-    _ = close(fd);
-    return true;
+    // stat, not open: a folder that can be entered but not listed (mode --x) is still a folder.
+    var st: std.c.Stat = undefined;
+    if (std.c.stat(path, &st) != 0) return false;
+    return std.c.S.ISDIR(st.mode);
 }
 
 /// Writes all of `bytes`, or false on any error.

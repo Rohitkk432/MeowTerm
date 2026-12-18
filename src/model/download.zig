@@ -30,7 +30,7 @@ pub const State = enum {
 };
 
 /// Who gets the answer when an item finishes.
-pub const Owner = enum { update, group_icon };
+pub const Owner = enum { update, group_icon, tailscale };
 
 pub const max_err = 120;
 

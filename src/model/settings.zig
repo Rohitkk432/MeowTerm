@@ -16,6 +16,8 @@ pub const Page = enum {
     agents,
     /// Built-in and added plugins: list at the left, detail at the right (model/plugins.zig).
     plugins,
+    /// The phone remote: master switch, expiry, approval rules, paired phones (ipc/remote.zig).
+    phone,
     notifications,
     /// What macOS lets MeowTerm do, one row per permission it uses (app/perms.zig).
     permissions,
@@ -34,6 +36,7 @@ pub const Page = enum {
             .text => "Text",
             .agents => "Agents",
             .plugins => "Plugins",
+            .phone => "Phone remote",
             .notifications => "Notifications",
             .permissions => "Permissions",
             .shortcuts => "Shortcuts",
@@ -52,6 +55,7 @@ pub const Page = enum {
             .text => "Size of the whole interface and the terminal font.",
             .agents => "Switch Claude, Codex and Kiro on or off, set how each starts, and the bar and History they share.",
             .plugins => "Add-ons that ship with MeowTerm or that you install. Each one has its own switch and settings.",
+            .phone => "Use your agent sessions from your phone over your private Tailscale network. Off until you turn it on.",
             .notifications => "Sounds and Dock bounces while MeowTerm is in the background.",
             .permissions => "What macOS lets MeowTerm do, and a button for each one that is not on.",
             .shortcuts => "Every key MeowTerm knows, and where it comes from.",
@@ -70,6 +74,7 @@ pub const Page = enum {
             .text => "textformat.size",
             .agents => "sparkles",
             .plugins => "puzzlepiece.extension",
+            .phone => "iphone",
             .notifications => "bell",
             .permissions => "hand.raised",
             .shortcuts => "keyboard",
@@ -88,6 +93,7 @@ pub const Page = enum {
             .text => 0xFF9F0A,
             .agents => 0xFF375F,
             .plugins => 0x7AA2FF,
+            .phone => 0x5AC8FA,
             .notifications => 0xFF453A,
             .permissions => 0x30D158,
             .shortcuts => 0x636366,
@@ -185,6 +191,9 @@ pub fn cardNote(card: []const u8) []const u8 {
         .{ "In-app cards", "Cards inside the window for events in other tabs." },
         .{ "Phone webhook", "Sends a short line to a URL you choose. Nothing is sent while it is off." },
         .{ "Notifications centre", "The list behind the bell in the title row." },
+        .{ "Phone remote", "Nothing listens until the switch is on. The server only answers on this Mac (127.0.0.1); you reach it with tailscale serve, never Funnel." },
+        .{ "Phone safety", "Each paired phone starts read-only. Typing needs the Input switch on its row below." },
+        .{ "Phone surfaces", "Each part of the phone page switches off on its own." },
         .{ "claude-multi", "Settings of the claude-multi plugin: which surfaces show other logins and where a chat can move to another one." },
         .{ "Plugins page", "How this page itself looks. Each part switches off on its own." },
         .{ "Popups", "The look of every small floating surface." },
@@ -358,6 +367,23 @@ pub const items = [_]Item{
     .{ .page = .plugins, .advanced = true, .card = "Plugins page", .title = "Settings sheet", .note = "Per-plugin settings open in a sheet. Off: they sit inside the detail pane.", .key = "plugin-sheet", .kind = .toggle, .default = "true" },
     .{ .page = .plugins, .advanced = true, .card = "Plugins page", .title = "Three groups", .note = "Built in, Available and Installed headings in the list. Off: one flat list.", .key = "plugin-groups", .kind = .toggle, .default = "true" },
     .{ .page = .plugins, .advanced = true, .card = "Plugins page", .title = "Not-in-this-build card", .note = "A chip and next steps when this build has no copy of a plugin. Off: the earlier card with only Hide.", .key = "plugin-missing-chip", .kind = .toggle, .default = "true" },
+    .{ .page = .phone, .card = "Phone remote", .title = "Set up phone remote", .note = "Install and connect Tailscale, then pair a phone. Opens the Phone card.", .key = "remote-setup", .kind = .{ .action = "Open setup" }, .default = "" },
+    .{ .page = .phone, .card = "Phone remote", .title = "Enable phone remote", .note = "Starts the local server. Off: no port is open (the Phone button stays in the title row).", .key = "remote-enabled", .kind = .toggle, .default = "false" },
+    .{ .page = .phone, .card = "Phone remote", .title = "Status", .key = "remote-status", .kind = .info, .default = "" },
+    .{ .page = .phone, .card = "Phone remote", .title = "Pairing code", .note = "A one-time code with a QR picture, valid for 2 minutes and for one phone.", .key = "remote-show-code", .kind = .{ .action = "Show pairing code" }, .default = "", .needs = "remote-enabled" },
+    .{ .page = .phone, .card = "Phone remote", .title = "Kill switch", .note = "Revokes every phone at once and stops the server. The switch above turns off.", .key = "remote-kill", .kind = .{ .action = "Revoke all and stop" }, .default = "", .needs = "remote-enabled" },
+    .{ .page = .phone, .card = "Phone remote", .title = "Title-row chip", .note = "The Phone button beside the account chips, shown even while the remote is off. It opens the setup card.", .key = "remote-chip", .kind = .toggle, .default = "true" },
+    .{ .page = .phone, .advanced = true, .card = "Phone safety", .title = "Read-only for new phones", .note = "Off: a newly paired phone has full control. On: it can look but not type until you turn Input on for it.", .key = "remote-readonly-default", .kind = .toggle, .default = "false", .needs = "remote-enabled" },
+    .{ .page = .phone, .advanced = true, .card = "Phone safety", .title = "Ask on this Mac before a ! command", .note = "Off: a ! line from a paired phone is typed at once. On: it is typed only after you press Allow here, and a shell tab takes lines only from the command sheet.", .key = "remote-mac-approval", .kind = .toggle, .default = "false", .needs = "remote-enabled" },
+    .{ .page = .phone, .advanced = true, .card = "Phone safety", .title = "Idle expiry", .note = "A phone that has not been seen for this long must pair again.", .key = "remote-idle-hours", .kind = .{ .slider = .{ .min = 1, .max = 72, .step = 1, .unit = " h" } }, .default = "24", .needs = "remote-enabled" },
+    .{ .page = .phone, .advanced = true, .card = "Phone safety", .title = "Absolute expiry", .note = "A pairing ends after this many days, however often the phone is used.", .key = "remote-max-days", .kind = .{ .slider = .{ .min = 1, .max = 90, .step = 1, .unit = " d" } }, .default = "30", .needs = "remote-enabled" },
+    .{ .page = .phone, .advanced = true, .card = "Phone surfaces", .title = "! command chips", .note = "Commands the agent suggests (lines starting with !) appear as chips on the phone.", .key = "remote-bang-chips", .kind = .toggle, .default = "true", .needs = "remote-enabled" },
+    .{ .page = .phone, .advanced = true, .card = "Phone surfaces", .title = "Local sites (Ports)", .note = "Open web servers started by your tabs, through /p/PORT/. Only those ports, only on 127.0.0.1.", .key = "remote-proxy", .kind = .toggle, .default = "true", .needs = "remote-enabled" },
+    .{ .page = .phone, .advanced = true, .card = "Phone surfaces", .title = "Artifacts", .note = "A read-only list of the artifacts MeowTerm indexed earlier, shown in a sandbox.", .key = "remote-artifacts", .kind = .toggle, .default = "true", .needs = "remote-enabled" },
+    .{ .page = .phone, .advanced = true, .card = "Phone remote", .title = "Port", .note = "Empty: 7681 in MeowTerm, 7691 in MeowTerm Dev. Changing it restarts the server.", .key = "remote-port", .kind = .text, .default = "", .needs = "remote-enabled" },
+    .{ .page = .phone, .advanced = true, .card = "Phone remote", .title = "Run Tailscale from MeowTerm", .note = "On: the card reads Tailscale's status by itself, and runs up or serve only when you press a button. Off: MeowTerm only looks for the app and shows a command to copy.", .key = "remote-tailscale-run", .kind = .toggle, .default = "true" },
+    .{ .page = .phone, .advanced = true, .card = "Phone remote", .title = "Tailscale host name", .note = "Only if Tailscale does not tell MeowTerm: name.tailnet.ts.net, used for the pairing link.", .key = "remote-host", .kind = .text, .default = "", .needs = "remote-enabled" },
+    .{ .page = .phone, .advanced = true, .card = "Phone remote", .title = "Audit log", .note = "Every login, key, typed ! command and decision, with the device and time. Never tokens or typed prompts.", .key = "remote-open-audit", .kind = .{ .action = "Open log folder" }, .default = "", .needs = "remote-enabled" },
     .{ .page = .agents, .card = "Claude", .title = "Plugins tab", .note = "claude-multi lives in Settings > Plugins. Off: its card comes back here, under Claude.", .key = "plugins-tab", .kind = .toggle, .default = "true", .needs = "agent-enabled-claude" },
     .{ .page = .agents, .card = "Codex", .title = "Use Codex", .note = "Off by default. On adds Codex's launch button, History filter and ring.", .key = "agent-enabled-codex", .kind = .toggle, .default = "false" },
     .{ .page = .agents, .card = "Codex", .title = "Status", .key = "info-codex", .kind = .info, .default = "" },
@@ -547,6 +573,18 @@ pub fn valueOf(cfg: *const config.Config, key: []const u8, buf: []u8) []const u8
     if (eql(u8, key, "acct-entry-tabstrip")) return boolStr(cfg.acct_entry_tabstrip);
     if (eql(u8, key, "acct-entry-agentbar")) return boolStr(cfg.acct_entry_agentbar);
     if (eql(u8, key, "acct-entry-history")) return boolStr(cfg.acct_entry_history);
+    if (eql(u8, key, "remote-enabled")) return boolStr(cfg.remote_enabled);
+    if (eql(u8, key, "remote-port")) return if (cfg.remote_port == 0) "" else (std.fmt.bufPrint(buf, "{d}", .{cfg.remote_port}) catch "");
+    if (eql(u8, key, "remote-idle-hours")) return std.fmt.bufPrint(buf, "{d}", .{cfg.remote_idle_hours}) catch "24";
+    if (eql(u8, key, "remote-max-days")) return std.fmt.bufPrint(buf, "{d}", .{cfg.remote_max_days}) catch "30";
+    if (eql(u8, key, "remote-readonly-default")) return boolStr(cfg.remote_readonly_default);
+    if (eql(u8, key, "remote-mac-approval")) return boolStr(cfg.remote_mac_approval);
+    if (eql(u8, key, "remote-chip")) return boolStr(cfg.remote_chip);
+    if (eql(u8, key, "remote-tailscale-run")) return boolStr(cfg.remote_tailscale_run);
+    if (eql(u8, key, "remote-host")) return cfg.remote_host;
+    if (eql(u8, key, "remote-proxy")) return boolStr(cfg.remote_proxy);
+    if (eql(u8, key, "remote-artifacts")) return boolStr(cfg.remote_artifacts);
+    if (eql(u8, key, "remote-bang-chips")) return boolStr(cfg.remote_bang_chips);
     if (eql(u8, key, "plugins-tab")) return boolStr(cfg.plugins_tab);
     if (eql(u8, key, "plugin-sheet")) return boolStr(cfg.plugin_sheet);
     if (eql(u8, key, "plugin-groups")) return boolStr(cfg.plugin_groups);
@@ -725,7 +763,7 @@ test "every value a control can write parses without a diagnostic and reads back
         switch (it.kind) {
             .toggle => for (bool_values) |v| try roundTrip(gpa, it.key, v, &buf),
             .folder => try roundTrip(gpa, it.key, "~/Developer", &buf),
-            .text => try roundTrip(gpa, it.key, if (std.mem.eql(u8, it.key, "webhook-url")) "https://example.com/t" else "name-1", &buf),
+            .text => try roundTrip(gpa, it.key, if (std.mem.eql(u8, it.key, "webhook-url")) "https://example.com/t" else if (std.mem.eql(u8, it.key, "remote-port")) "7700" else "name-1", &buf),
             .action, .info => {},
             .popup => |p| {
                 try std.testing.expectEqual(p.values.len, p.labels.len);

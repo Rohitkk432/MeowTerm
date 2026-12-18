@@ -264,6 +264,25 @@ pub const Config = struct {
     plugins_hidden: []const u8 = "",
     /// P3: `flat` (1 px hairline, small radii) or `classic` (the earlier rounded look) for menus, cards, popovers, toasts, tooltips and the rename field.
     popup_style: PopupStyle = .flat,
+    /// Phone remote (docs/mobile-remote-build-report.md). Off by default: with `remote_enabled` false no socket is open at all.
+    /// `remote_port` 0 means the build's own default (7681 main, 7691 dev). Idle and absolute device expiry are in hours and days.
+    remote_enabled: bool = false,
+    remote_port: u16 = 0,
+    remote_idle_hours: u32 = 24,
+    remote_max_days: u32 = 30,
+    remote_readonly_default: bool = false,
+    remote_mac_approval: bool = false,
+    remote_chip: bool = true,
+    remote_phone_tailscale: bool = false,
+    /// The Phone remote welcome screen was shown once (written by the Get started button).
+    remote_welcome_seen: bool = false,
+    /// Phone remote v2: MeowTerm runs the Tailscale CLI (read-only status by itself; `up` and `serve` only on a button). Off: the old
+    /// behaviour, a file check and a command to copy. `remote_host` is a manual name (`name.tailnet.ts.net`) for the link when Tailscale gives none.
+    remote_tailscale_run: bool = true,
+    remote_host: []const u8 = "",
+    remote_proxy: bool = true,
+    remote_artifacts: bool = true,
+    remote_bang_chips: bool = true,
     /// The one-card Welcome (ui/onboarding.zig) and its parts. Off: the older first-run dialog.
     welcome_card: bool = true,
     welcome_animation: bool = true,
@@ -685,6 +704,46 @@ fn applyAgentKey(cfg: *Config, a: std.mem.Allocator, key: []const u8, value: []c
         cfg.plugins_hidden = a.dupe(u8, value) catch return "out of memory";
     } else if (eql(u8, key, "popup-style")) {
         cfg.popup_style = std.meta.stringToEnum(PopupStyle, value) orelse return "expected flat or classic";
+    } else if (eql(u8, key, "remote-enabled")) {
+        cfg.remote_enabled = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "remote-port")) {
+        if (value.len == 0) {
+            cfg.remote_port = 0;
+        } else {
+            const n = std.fmt.parseInt(u16, value, 10) catch return "expected a port from 1024 to 65535";
+            if (n < 1024) return "expected a port from 1024 to 65535";
+            cfg.remote_port = n;
+        }
+    } else if (eql(u8, key, "remote-idle-hours")) {
+        const n = std.fmt.parseInt(u32, value, 10) catch return "expected hours from 1 to 72";
+        if (n < 1 or n > 72) return "must be between 1 and 72";
+        cfg.remote_idle_hours = n;
+    } else if (eql(u8, key, "remote-max-days")) {
+        const n = std.fmt.parseInt(u32, value, 10) catch return "expected days from 1 to 90";
+        if (n < 1 or n > 90) return "must be between 1 and 90";
+        cfg.remote_max_days = n;
+    } else if (eql(u8, key, "remote-readonly-default")) {
+        cfg.remote_readonly_default = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "remote-mac-approval")) {
+        cfg.remote_mac_approval = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "remote-chip")) {
+        cfg.remote_chip = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "remote-phone-tailscale")) {
+        cfg.remote_phone_tailscale = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "remote-welcome-seen")) {
+        cfg.remote_welcome_seen = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "remote-tailscale-run")) {
+        cfg.remote_tailscale_run = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "remote-host")) {
+        if (value.len > 120) return "too long";
+        for (value) |c| if (!(std.ascii.isAlphanumeric(c) or c == '.' or c == '-')) return "expected a host name like name.tailnet.ts.net";
+        cfg.remote_host = a.dupe(u8, value) catch return "out of memory";
+    } else if (eql(u8, key, "remote-proxy")) {
+        cfg.remote_proxy = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "remote-artifacts")) {
+        cfg.remote_artifacts = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "remote-bang-chips")) {
+        cfg.remote_bang_chips = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "account-chip")) {
         cfg.account_chip = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "borrowed-badge")) {
@@ -1122,6 +1181,36 @@ test "round 2 settings: anything that sends data or opens something is off by de
     try std.testing.expectEqual(@as(usize, 2), bad.diags.len);
     try std.testing.expectEqualStrings("", bad.webhook_url);
     try std.testing.expectEqual(@as(u32, 70), bad.pane_dim);
+}
+
+test "phone remote keys: off by default, safe defaults, and explicit values win" {
+    const gpa = std.testing.allocator;
+    var d = try parse(gpa, "");
+    defer d.deinit();
+    try std.testing.expect(!d.remote_enabled);
+    try std.testing.expectEqual(@as(u16, 0), d.remote_port);
+    try std.testing.expectEqual(@as(u32, 24), d.remote_idle_hours);
+    try std.testing.expectEqual(@as(u32, 30), d.remote_max_days);
+    try std.testing.expect(!d.remote_readonly_default and !d.remote_mac_approval and d.remote_chip and !d.remote_welcome_seen);
+    try std.testing.expect(!d.remote_phone_tailscale);
+    // Phone remote v2: MeowTerm runs Tailscale by default, with no manual host.
+    try std.testing.expect(d.remote_tailscale_run and d.remote_host.len == 0);
+    var t = try parse(gpa, "remote-tailscale-run = false\nremote-host = mac.tail1.ts.net\n");
+    defer t.deinit();
+    try std.testing.expect(!t.remote_tailscale_run);
+    try std.testing.expectEqualStrings("mac.tail1.ts.net", t.remote_host);
+    var badh = try parse(gpa, "remote-host = a b;rm\n");
+    defer badh.deinit();
+    try std.testing.expectEqual(@as(usize, 0), badh.remote_host.len);
+    var c = try parse(gpa, "remote-enabled = true\nremote-port = 7700\nremote-idle-hours = 2\nremote-mac-approval = true\n");
+    defer c.deinit();
+    try std.testing.expectEqual(@as(usize, 0), c.diags.len);
+    try std.testing.expect(c.remote_enabled and c.remote_mac_approval);
+    try std.testing.expectEqual(@as(u16, 7700), c.remote_port);
+    var bad = try parse(gpa, "remote-port = 80\nremote-idle-hours = 500\nremote-max-days = x\n");
+    defer bad.deinit();
+    try std.testing.expectEqual(@as(usize, 3), bad.diags.len);
+    try std.testing.expectEqual(@as(u16, 0), bad.remote_port);
 }
 
 test "plugins and popup keys: defaults on, flat popups, and explicit values win" {

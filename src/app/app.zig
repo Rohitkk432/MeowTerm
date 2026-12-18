@@ -181,6 +181,7 @@ fn onReload() void {
     @import("../ui/quick.zig").apply();
     refreshMenu();
     appicon.apply();
+    @import("../ipc/remote.zig").sync();
 }
 
 pub fn refreshMenu() void {
@@ -289,6 +290,7 @@ fn willTerminate(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     applog.info("app", "quit", .{});
     bridge.stop();
     downloader.shutdown();
+    @import("../ipc/remote.zig").tsShutdown();
     // A staged update swaps in after this process has gone; the swap also reopens the app when a relaunch was asked for.
     if (!updater.afterQuit(commands.relaunch_pending)) commands.afterQuit();
 }
@@ -612,6 +614,7 @@ pub fn run() !void {
     buildMenu(nsapp);
     agents.start();
     agents.checkInstalled();
+    @import("../ipc/remote.zig").sync();
     u.activate();
     nsapp.msgSend(void, "run", .{});
 }

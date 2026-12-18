@@ -30,6 +30,8 @@ const sidebar = @import("sidebar.zig");
 const sysmon = @import("../app/sysmon.zig");
 const sysrate = @import("../app/sysrate.zig");
 const title_layout = @import("title_layout.zig");
+const remote = @import("../ipc/remote.zig");
+const remoteui = @import("remoteui.zig");
 const calmrow = @import("../model/calmrow.zig");
 const gitwatch = @import("../agent/gitwatch.zig");
 
@@ -236,6 +238,7 @@ fn setLabels(w: *Win, width: f64) void {
     geometry.setTitleLabels(if (wide) labelledW(label_awake) else 0, if (wide) labelledW(label_history) else 0, cw);
     geometry.setBell(runtime.settings.notify_history);
     geometry.setAccountChips(agents.chipCount());
+    geometry.setPhoneChip(remote.chipNow().on);
 }
 
 fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
@@ -271,7 +274,7 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
             .waiting => "",
             .bell => "bell",
             .more => "ellipsis",
-            .chip0, .chip1, .chip2 => "",
+            .chip0, .chip1, .chip2, .phone => "",
         };
         // The cup is faint while off, secondary while it holds, the text colour on hover (StayAwakeButton.swift:27).
         const tint = if (holding) pal.accent else if (btn == .awake and !hot) pal.tertiary else if (hot or open) pal.text else pal.secondary;
@@ -306,6 +309,26 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         draw.fillDot(x + size - z(6), top + size - z(6), z(8), pal.backdrop);
         draw.fillDot(x + size - z(6), top + size - z(6), z(6), dot_col);
     }
+    // The phone remote: a phone glyph with a dot (amber: setup, grey: ready, green: connected, red: error) and the count.
+    if (geometry.titleButtonW(.phone) > 0) {
+        const cn = remote.chipNow();
+        const x = geometry.titleButtonX(b.w, .phone);
+        const hot = w.title_state.hover != null and w.title_state.hover.? == .phone;
+        if (hot) draw.fillRound(.{ .x = x, .y = top, .w = size, .h = size }, look.z(look.radius.control), pal.surface, 1);
+        draw.symbolAt("iphone", x + size / 2, top + size / 2, look.z(look.title_row.symbol), look.weight.medium, if (hot) pal.text else pal.secondary, 1);
+        // Off: a hollow ring instead of a dot (nothing is listening).
+        if (cn.state == .off) {
+            draw.strokeDot(x + size - z(6), top + size - z(6), z(6), remoteui.colorOf(cn.state, pal), 1, 1.2);
+        } else {
+            draw.fillDot(x + size - z(6), top + size - z(6), z(8), pal.backdrop);
+            draw.fillDot(x + size - z(6), top + size - z(6), z(6), remoteui.colorOf(cn.state, pal));
+        }
+        if (cn.state == .connected and cn.count > 0) {
+            var nb: [8]u8 = undefined;
+            const t = std.fmt.bufPrint(&nb, "{d}", .{cn.count}) catch "";
+            draw.textMid(t, x + size - z(5), top + z(7), z(10), z(look.font.caption - 2), pal.success, .bold);
+        }
+    }
     // Agents waiting for you: an amber chip left of Stay Awake. A click jumps to the one that has waited longest.
     const cw = geometry.titleButtonW(.waiting);
     if (cw > 0) {
@@ -327,6 +350,7 @@ fn drawCentre(w: *Win, b: u.Rect, pal: theme.Palette) void {
     // The room ends at the leftmost thing of the right-hand cluster: the account chips (width 0 in the calm title), the cog, bell, waiting chip, "..." and the buttons after them.
     var right = title_layout.clusterLeft(b.w, &.{
         .{ geometry.titleButtonX(b.w, .chip0), geometry.titleButtonW(.chip0) },
+        .{ geometry.titleButtonX(b.w, .phone), geometry.titleButtonW(.phone) },
         .{ geometry.titleButtonX(b.w, .settings), geometry.titleButtonW(.settings) },
         .{ geometry.titleButtonX(b.w, .bell), geometry.titleButtonW(.bell) },
         .{ geometry.titleButtonX(b.w, .waiting), geometry.titleButtonW(.waiting) },
@@ -398,6 +422,7 @@ fn mouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
             .chip0 => if (agents.chipProvider(0)) |pv| accountui.show(w, pv),
             .chip1 => if (agents.chipProvider(1)) |pv| accountui.show(w, pv),
             .chip2 => if (agents.chipProvider(2)) |pv| accountui.show(w, pv),
+            .phone => remoteui.show(w),
         }
         return;
     }
@@ -432,6 +457,7 @@ const T_NEW_TAB = 1;
 const T_SETTINGS = 3;
 const T_BELL = 4;
 const T_ACCOUNT = 300;
+const T_PHONE = 400;
 const T_NEW_BOARD = 2;
 const T_AWAKE = 100;
 const T_LID_OPEN = 110;
@@ -439,7 +465,7 @@ const T_LID_CLOSED = 111;
 
 /// T1: the "..." button holds what the row no longer shows: Settings, the bell, and one entry per agent account.
 fn moreMenu(w: *Win, view: objc.Object, p: u.Point) void {
-    var items: [6]overlay.Item = undefined;
+    var items: [7]overlay.Item = undefined;
     var n: usize = 0;
     items[n] = .{ .title = "Settings", .glyph = "gearshape", .key = "\u{2318},", .tag = T_SETTINGS };
     n += 1;
@@ -454,6 +480,10 @@ fn moreMenu(w: *Win, view: objc.Object, p: u.Point) void {
             .kiro => "Kiro account",
             .codex => "Codex account",
         }, .glyph = "person.crop.circle", .tag = T_ACCOUNT + @as(i64, @backingInt(prov)) };
+        n += 1;
+    }
+    if (remote.chipNow().on) {
+        items[n] = .{ .title = "Phone remote", .glyph = "iphone", .tag = T_PHONE };
         n += 1;
     }
     overlay.showMenu(w.ns, view, p, items[0..n], w, menuPicked);
@@ -476,6 +506,7 @@ fn menuPicked(ctx: ?*anyopaque, tag: i64) void {
         T_NEW_TAB => commands.newTab(w),
         T_SETTINGS => settings.show(null),
         T_BELL => notifications.toggle(w),
+        T_PHONE => remoteui.show(w),
         T_ACCOUNT...T_ACCOUNT + 2 => accountui.show(w, @fromBackingInt(@intCast(@as(u2, @intCast(tag - T_ACCOUNT))))),
         T_NEW_BOARD => boardui.newBoard(w),
         T_AS => _ = agents.startInNewTab(w, .claude, null, null) catch {},
@@ -569,5 +600,6 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
         .chip0 => if (agents.chipProvider(0)) |pv| accountui.tipText(&chip_tip, pv) else null,
         .chip1 => if (agents.chipProvider(1)) |pv| accountui.tipText(&chip_tip, pv) else null,
         .chip2 => if (agents.chipProvider(2)) |pv| accountui.tipText(&chip_tip, pv) else null,
+        .phone => remote.chipLabelNow(&chip_tip),
     };
 }

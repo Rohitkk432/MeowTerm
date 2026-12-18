@@ -40,6 +40,7 @@ const acctmap = @import("acctmap.zig");
 const acctswitch = @import("acctswitch.zig");
 const tally = @import("tally.zig");
 const restore_match = @import("restore_match.zig");
+const multiresume = @import("multiresume.zig");
 const reported = @import("reported.zig");
 const subagents = @import("subagents.zig");
 const rules = @import("tailrules.zig");
@@ -550,8 +551,8 @@ pub fn inboxSignature() u64 {
     const Sink = struct {
         h: std.hash.Wyhash,
         fn add(self: *@This(), it: InboxItem) void {
-            const prov: u64 = if (it.provider) |p| @intFromEnum(p) + 1 else 0;
-            self.h.update(std.mem.asBytes(&.{ it.uid, it.pane, @as(u64, @intFromEnum(it.group)), @as(u64, @bitCast(it.since)), prov, @as(u64, it.acct) }));
+            const prov: u64 = if (it.provider) |p| @backingInt(p) + 1 else 0;
+            self.h.update(std.mem.asBytes(&.{ it.uid, it.pane, @as(u64, @backingInt(it.group)), @as(u64, @bitCast(it.since)), prov, @as(u64, it.acct) }));
             self.h.update(it.noteText());
         }
     };
@@ -863,6 +864,7 @@ fn pollPane(w: *Win, pane: ws.Id, s: *Surface, now: i64) void {
         const ne = gpa.create(Entry) catch return;
         ne.* = .{ .uid = w.uid, .pane = pane, .tab = s.tab, .attached_at = now, .tail_gen = rules.nextTailGen() };
         takeLaunch(ne, att.?.provider);
+        takeNotice(ne);
         applog.info("agent", "attached: {s} running in tab {d} (pid {d})", .{ @tagName(att.?.provider), s.tab, att.?.pid });
         entries.append(gpa, ne) catch {
             gpa.destroy(ne);
@@ -1944,7 +1946,7 @@ pub fn setNotice(e: *Entry, msg: []const u8) void {
 
 const PaneRef = struct { uid: u64, pane: ws.Id };
 
-fn paneSurface(uid: u64, pane: ws.Id) ?*Surface {
+pub fn paneSurface(uid: u64, pane: ws.Id) ?*Surface {
     const w = window.byUid(uid) orelse return null;
     const s = w.surfaces.get(pane) orelse return null;
     return if (surface_view.isLive(s)) s else null;
@@ -1957,7 +1959,7 @@ fn returnCb(ctx: ?*anyopaque) callconv(.c) void {
 }
 
 /// `text` then Return, into pane `pane` of window `uid`.
-fn typeLine(uid: u64, pane: ws.Id, text: []const u8) void {
+pub fn typeLine(uid: u64, pane: ws.Id, text: []const u8) void {
     const s = paneSurface(uid, pane) orelse return;
     s.sendText(text);
     const r = gpa.create(PaneRef) catch return;
@@ -2336,7 +2338,7 @@ var installed_flags = [3]bool{ true, true, true };
 var probed_at = [3]i64{ 0, 0, 0 };
 
 pub fn installed(p: Provider) bool {
-    const i = @intFromEnum(p);
+    const i = @backingInt(p);
     if (installed_flags[i]) return true;
     // A CLI installed after start-up counts within a few seconds: about ten stat calls and a folder listing,
     // at most once per `control.probe_ttl_s` while the flag says no.
@@ -2979,11 +2981,11 @@ var meters = [3]MeterState{ .{}, .{}, .{} };
 var extra_meters: [accounts.max_extra]MeterState = @splat(.{});
 
 pub fn meterOf(p: Provider) *const MeterState {
-    return &meters[@intFromEnum(p)];
+    return &meters[@backingInt(p)];
 }
 
 fn meterPtr(p: Provider, a: u8) *MeterState {
-    return if (a > 0 and p == .claude and a <= accounts.max_extra) &extra_meters[a - 1] else &meters[@intFromEnum(p)];
+    return if (a > 0 and p == .claude and a <= accounts.max_extra) &extra_meters[a - 1] else &meters[@backingInt(p)];
 }
 
 /// Whether the notch shows a ring for `p`: the agent is switched on and the rings are on. Kiro's ring is always shown
@@ -3047,7 +3049,7 @@ fn refreshUsageIfDue(now: i64) void {
     // Background work: the Memory guard pauses it, never a chat.
     if (resources.paused(now, cfg().memory_guard, cfg().memory_floor_mb) != null) return;
     inline for (.{ Provider.claude, Provider.codex, Provider.kiro }) |p| {
-        const m = &meters[@intFromEnum(p)];
+        const m = &meters[@backingInt(p)];
         // Kiro is read on request only, unless Settings turns the automatic read on.
         const auto_ok = p != .kiro or cfg().agent_usage_kiro;
         if (auto_ok and meterShown(p) and !m.busy and now >= m.next and installed(p) and (p != .kiro or now - m.started >= kiro_min_gap)) {
@@ -3229,7 +3231,7 @@ var auth_states = [3]AuthState{ .{}, .{}, .{} };
 var extra_auth: [accounts.max_extra]AuthState = @splat(.{});
 
 fn authPtr(p: Provider, a: u8) *AuthState {
-    return if (a > 0 and p == .claude and a <= accounts.max_extra) &extra_auth[a - 1] else &auth_states[@intFromEnum(p)];
+    return if (a > 0 and p == .claude and a <= accounts.max_extra) &extra_auth[a - 1] else &auth_states[@backingInt(p)];
 }
 
 /// The shell prefix for a Claude helper: `prefix` and, for an extra login, the export that points Claude at its folder.
@@ -3248,10 +3250,10 @@ fn loginPrefix(prefix: []const u8, a: u8, dir: []const u8) ?[]u8 {
 /// they already give. Nothing is read for it and nothing is guessed. The text is valid until the next read finishes.
 pub fn planOf(p: Provider) []const u8 {
     if (p == .claude) {
-        const a = &auth_states[@intFromEnum(p)];
+        const a = &auth_states[@backingInt(p)];
         return if (a.status == .signed_in) a.plan[0..a.plan_len] else "";
     }
-    const rd = if (meters[@intFromEnum(p)].reading) |*r| r else return "";
+    const rd = if (meters[@backingInt(p)].reading) |*r| r else return "";
     return if (rd.signed_out) "" else rd.planText();
 }
 
@@ -3275,7 +3277,7 @@ pub fn chipCount() usize {
 }
 
 pub fn authOf(p: Provider) *const AuthState {
-    return &auth_states[@intFromEnum(p)];
+    return &auth_states[@backingInt(p)];
 }
 
 /// Starts a check unless one runs. `force` ignores the 15 minute cache.
@@ -3688,7 +3690,7 @@ pub fn awakeTimerLeft() ?i64 {
 // user presses it), `off` does nothing. Ids are not kept across a restart, so the tab order and folder are
 // the key (`restore_match`): a tab whose folder does not match gets nothing.
 
-const Rec = struct { win: usize, tab: usize, provider: Provider, id: [64]u8, id_len: u8, cwd: [300]u8 = undefined, cwd_len: u16 = 0, wfolder: [300]u8 = undefined, wfolder_len: u16 = 0 };
+const Rec = struct { win: usize, tab: usize, provider: Provider, id: [64]u8, id_len: u8, acct: [24]u8 = undefined, acct_len: u8 = 0, cwd: [300]u8 = undefined, cwd_len: u16 = 0, wfolder: [300]u8 = undefined, wfolder_len: u16 = 0 };
 var restore_recs: std.ArrayList(Rec) = .empty;
 var restore_done = false;
 var last_saved: [16384]u8 = undefined;
@@ -3753,13 +3755,16 @@ fn loadRestore() void {
             .string => |s| std.meta.stringToEnum(Provider, s) orelse continue,
             else => continue,
         };
-        const id = switch (o.get("session") orelse continue) {
-            .string => |s| s,
-            else => continue,
-        };
-        if (win < 0 or tab < 0 or id.len == 0 or id.len > 64 or !control.safeWord(id)) continue;
+        // A borrowed claude-multi account is kept with the session; a record of one may lack the id (not known yet).
+        const acct: ?[]const u8 = if (prov == .claude) multiresume.readField(o) else null;
+        const id: []const u8 = if (o.get("session")) |v| (if (v == .string) v.string else continue) else (if (acct != null) "" else continue);
+        if (win < 0 or tab < 0 or id.len > 64 or (id.len == 0 and acct == null) or (id.len > 0 and !control.safeWord(id))) continue;
         var r = Rec{ .win = @intCast(win), .tab = @intCast(tab), .provider = prov, .id = undefined, .id_len = @intCast(id.len) };
         @memcpy(r.id[0..id.len], id);
+        if (acct) |a| {
+            @memcpy(r.acct[0..a.len], a);
+            r.acct_len = @intCast(a.len);
+        }
         if (o.get("cwd")) |v| if (v == .string and v.string.len <= r.cwd.len) {
             @memcpy(r.cwd[0..v.string.len], v.string);
             r.cwd_len = @intCast(v.string.len);
@@ -3772,7 +3777,22 @@ fn loadRestore() void {
     }
 }
 
+var restore_waits: u8 = 0;
+
+/// The claude-multi account list is read on a worker after launch. A record of a borrowed account waits for it (at most
+/// 8 more seconds, one check a second) so "the account is gone" is never decided from an empty list.
+fn restoreNeedsLogins() bool {
+    if (u.test_mode or logins_loaded or restore_waits >= 8) return false;
+    for (restore_recs.items) |r| if (r.acct_len > 0) return true;
+    return false;
+}
+
 fn restoreCb(_: ?*anyopaque) callconv(.c) void {
+    if (restoreNeedsLogins()) {
+        restore_waits += 1;
+        u.onMainAfter(1000, null, restoreCb);
+        return;
+    }
     defer {
         restore_done = true;
         restore_recs.clearAndFree(gpa);
@@ -3789,6 +3809,23 @@ fn restoreCb(_: ?*anyopaque) callconv(.c) void {
             continue;
         };
         claimed.append(gpa, t.active_pane) catch {};
+        // A borrowed claude-multi account resumes through `claude-multi <name> --resume <id>`; anything it cannot do falls
+        // back to the own-account resume below. The `agent-restore` mode (resume or ask) applies to both.
+        if (r.acct_len > 0) {
+            var lb: [500]u8 = undefined;
+            const name = r.acct[0..r.acct_len];
+            const idv: ?[]const u8 = if (r.id_len > 0) r.id[0..r.id_len] else null;
+            const pl = multiresume.plan(&lb, .{ .name = name, .id = idv, .bin = multiBin(), .listed = multiListed(name) });
+            if (pl.line) |line| {
+                u.log("agent restore: borrowed account {s}", .{name});
+                if (idv) |id| recordLaunch(w.uid, t.active_pane, .claude, id);
+                if (mode == .resume_) typeWhenReady(w.uid, t.active_pane, line) else if (paneSurface(w.uid, t.active_pane)) |s| s.sendText(line);
+                continue;
+            }
+            u.log("agent restore: account {s} unavailable, resuming under the own login", .{name});
+            queueNotice(w.uid, t.active_pane, pl.fallback, name);
+            if (r.id_len == 0) continue;
+        }
         // A restart keeps each tab's own model and effort: only the mode and the CLI's flags are added.
         var rl = resumeLaunch(r.provider, r.id[0..r.id_len]);
         rl.model = null;
@@ -3879,7 +3916,8 @@ fn saveAgentTabs() void {
     var h = std.hash.Wyhash.init(0);
     for (entries.items) |e| {
         const r = e.reading() orelse continue;
-        const id = r.sessionId() orelse continue;
+        const acct = entryMultiName(e);
+        const id = r.sessionId() orelse (if (acct != null) "" else continue);
         const w = window.byUid(e.uid) orelse continue;
         const wi = std.mem.indexOfScalar(*Win, window.wins.items, w) orelse continue;
         const ti = flatIndex(w, e.tab) orelse continue;
@@ -3887,6 +3925,8 @@ fn saveAgentTabs() void {
         h.update(std.mem.asBytes(&ti));
         h.update(@tagName(r.provider));
         h.update(id);
+        h.update("\x00");
+        h.update(acct orelse "");
         h.update("\x00");
         if (w.model.paneRef(e.pane)) |p| if (p.cwd) |c| h.update(c);
         h.update("\x00");
@@ -3901,13 +3941,17 @@ fn saveAgentTabs() void {
     var first = true;
     for (entries.items) |e| {
         const r = e.reading() orelse continue;
-        const id = r.sessionId() orelse continue;
+        const acct = entryMultiName(e);
+        const id_opt = r.sessionId();
+        if (id_opt == null and acct == null) continue;
         const w = window.byUid(e.uid) orelse continue;
         const wi = std.mem.indexOfScalar(*Win, window.wins.items, w) orelse continue;
         const ti = flatIndex(w, e.tab) orelse continue;
         if (!first) out.append(gpa, ',') catch return;
         first = false;
-        out.print(gpa, "{{\"window\":{d},\"tab\":{d},\"provider\":\"{s}\",\"session\":\"{s}\"", .{ wi, ti, @tagName(r.provider), id }) catch return;
+        out.print(gpa, "{{\"window\":{d},\"tab\":{d},\"provider\":\"{s}\"", .{ wi, ti, @tagName(r.provider) }) catch return;
+        if (id_opt) |id| out.print(gpa, ",\"session\":\"{s}\"", .{id}) catch return;
+        multiresume.writeField(&out, gpa, acct);
         const cwd: ?[]const u8 = if (w.model.paneRef(e.pane)) |p| p.cwd else null;
         appendField(&out, "cwd", cwd);
         appendField(&out, "wfolder", w.model.folder);
@@ -4211,6 +4255,48 @@ var logins_force_at: i64 = 0;
 var multi_all: multi.List = .{};
 var multi_bin_buf: [300]u8 = undefined;
 var multi_bin_len: u16 = 0;
+
+/// Set once the first look for logins (and `claude-multi list`) has come back.
+var logins_loaded = false;
+
+/// The claude-multi account name of the agent entry, for the saved tab list: only a Claude under a borrowed login.
+fn entryMultiName(e: *const Entry) ?[]const u8 {
+    const r = e.reading() orelse return null;
+    if (r.provider != .claude or e.acct == 0 or e.acct > logins.n) return null;
+    const l = &logins.items[e.acct - 1];
+    return if (l.multi) l.nameText() else null;
+}
+
+/// `name` is in the last `claude-multi list` and its folder exists. Main thread only.
+fn multiListed(name: []const u8) bool {
+    for (multi_all.list()) |*a| if (std.mem.eql(u8, a.nameText(), name)) return fsutil.exists(pathZStack(a.dirText()));
+    return false;
+}
+
+/// The quiet note of a restore that fell back to your own login. It is shown when the agent in that pane attaches.
+const PendingNote = struct { uid: u64, pane: ws.Id, text: [120]u8, len: u8, at: i64 };
+var pending_notes: [4]?PendingNote = @splat(null);
+
+fn queueNotice(uid: u64, pane: ws.Id, f: multiresume.Fallback, name: []const u8) void {
+    var nb: [120]u8 = undefined;
+    const t = multiresume.noteText(&nb, f, name);
+    var n = PendingNote{ .uid = uid, .pane = pane, .text = undefined, .len = @intCast(@min(t.len, 120)), .at = fsutil.now() };
+    @memcpy(n.text[0..n.len], t[0..n.len]);
+    for (&pending_notes) |*slot| if (slot.* == null) {
+        slot.* = n;
+        return;
+    };
+    pending_notes[0] = n;
+}
+
+fn takeNotice(e: *Entry) void {
+    for (&pending_notes) |*slot| if (slot.*) |n| {
+        if (n.uid == e.uid and n.pane == e.pane) {
+            if (fsutil.now() - n.at <= 120) setNotice(e, n.text[0..n.len]);
+            slot.* = null;
+        }
+    };
+}
 
 /// The accounts claude-multi listed. Main thread only.
 pub fn multiAccounts() []const multi.Account {
@@ -4636,6 +4722,7 @@ fn loginsDone(ctx: ?*anyopaque) callconv(.c) void {
     const j: *LoginsJob = @ptrCast(@alignCast(ctx orelse return));
     defer gpa.destroy(j);
     logins_busy = false;
+    logins_loaded = true;
     multi_all = j.multi_all;
     multi_bin_len = j.multi_bin_len;
     @memcpy(multi_bin_buf[0..j.multi_bin_len], j.multi_bin[0..j.multi_bin_len]);
@@ -4793,7 +4880,7 @@ pub fn requestTally(force: bool) void {
     }
     if (cfg().agent_enabled_codex) {
         j.want[4] = true;
-        const r = resetsOf(&meters[@intFromEnum(Provider.codex)]);
+        const r = resetsOf(&meters[@backingInt(Provider.codex)]);
         j.five_reset[4] = r.five;
         j.week_reset[4] = r.week;
     }

@@ -96,6 +96,14 @@ pub fn action(_: c.ghostty_app_t, target: c.ghostty_target_s, act: c.ghostty_act
         c.GHOSTTY_ACTION_OPEN_URL => {
             const o = act.action.open_url;
             if (o.url == null) return false;
+            // The phone remote asked for a screen dump (`write_screen_file:open,vt`): keep the path instead of opening the file.
+            if (surface_view.capture_path) |buf| {
+                if (o.len < buf.len) {
+                    @memcpy(buf[0..o.len], o.url[0..o.len]);
+                    surface_view.capture_len = o.len;
+                } else u.log("remote: screen dump path is longer than {d} bytes; the file is left in the temp folder", .{buf.len});
+                return true;
+            }
             const z = std.heap.c_allocator.dupeSentinel(u8, o.url[0..o.len], 0) catch return false;
             defer std.heap.c_allocator.free(z);
             const url = u.cls("NSURL").msgSend(u.objc.Object, "URLWithString:", .{u.str(z).value});
@@ -108,4 +116,3 @@ pub fn action(_: c.ghostty_app_t, target: c.ghostty_target_s, act: c.ghostty_act
         },
     }
 }
-

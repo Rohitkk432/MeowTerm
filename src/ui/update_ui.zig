@@ -31,6 +31,7 @@ pub fn install() void {
 
 fn refresh() void {
     downloads_ui.refreshAll();
+    @import("remoteui.zig").downloadChanged();
     if (modal_view) |v| v.msgSend(void, "setNeedsDisplay:", .{true});
     if (banner) |b| {
         const stale = switch (b.kind) {
