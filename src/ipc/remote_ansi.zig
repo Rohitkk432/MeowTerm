@@ -4,7 +4,9 @@
 //! into a small, safe text the phone can paint: printable text, `\n` between rows, and only `ESC[...m` sequences in one
 //! canonical form (`ESC[0;1;2;3;4;7;9;38;2;R;G;B;48;2;R;G;Bm`). Every colour is already RGB: indexed colours (16, 256) are resolved
 //! here with the Mac's theme palette, so the phone needs no palette logic of its own. Cursor moves other than "step right"
-//! (what Ghostty writes for blank cells), titles, hyperlinks and other control strings are dropped.
+//! (what Ghostty writes for blank cells), titles and other control strings are dropped. A web link (OSC 8) becomes part of the colour
+//! sequence: `;8;` and then the URL's bytes as numbers, always last (`ESC[0;4;8;104;116;...m`), so whatever cuts or strips
+//! colours handles links too.
 const std = @import("std");
 const proto = @import("protocol.zig");
 
@@ -68,6 +70,8 @@ const Pen = struct {
     strike: bool = false,
     fg: ?Rgb = null,
     bg: ?Rgb = null,
+    /// The open web link: a slice of the dump.
+    link: ?[]const u8 = null,
 
     fn isDefault(p: Pen) bool {
         return std.meta.eql(p, Pen{});
@@ -85,7 +89,25 @@ fn writePen(out: *std.ArrayList(u8), a: std.mem.Allocator, p: Pen) !void {
     if (p.strike) try out.appendSlice(a, ";9");
     if (p.fg) |c| try out.print(a, ";38;2;{d};{d};{d}", .{ c[0], c[1], c[2] });
     if (p.bg) |c| try out.print(a, ";48;2;{d};{d};{d}", .{ c[0], c[1], c[2] });
+    if (p.link) |l| {
+        try out.appendSlice(a, ";8");
+        for (l) |b| try out.print(a, ";{d}", .{b});
+    }
     try out.append(a, 'm');
+}
+
+const max_link = 2000;
+
+/// `8;params;URI` opens a link, an empty URI closes it. Only web links are kept: the phone makes them tappable.
+fn applyOsc(pen: *Pen, osc: []const u8) void {
+    if (!std.mem.startsWith(u8, osc, "8;")) return;
+    const at = std.mem.indexOfScalarPos(u8, osc, 2, ';') orelse return;
+    const uri = osc[at + 1 ..];
+    pen.link = null;
+    if (uri.len > max_link) return;
+    if (!std.ascii.startsWithIgnoreCase(uri, "http://") and !std.ascii.startsWithIgnoreCase(uri, "https://")) return;
+    for (uri) |b| if (b <= 0x20 or b >= 0x7f) return;
+    pen.link = uri;
 }
 
 const max_params = 32;
@@ -209,7 +231,12 @@ pub fn normalize(a: std.mem.Allocator, vt: []const u8, pal: *const [256]Rgb) ![]
                     }
                 }
                 switch (fin) {
-                    'm' => applySgr(&pen, params[0..np], subs[0..np], pal),
+                    'm' => {
+                        // A colour reset does not close a link.
+                        const link = pen.link;
+                        applySgr(&pen, params[0..np], subs[0..np], pal);
+                        pen.link = link;
+                    },
                     'X' => erase = if (np > 0 and params[0] > 0) params[0] else 1,
                     'C' => {
                         const n: usize = @min(if (np > 0 and params[0] > 0) params[0] else 1, 1000);
@@ -226,18 +253,11 @@ pub fn normalize(a: std.mem.Allocator, vt: []const u8, pal: *const [256]Rgb) ![]
                     else => {},
                 }
             } else if (k == ']' or k == 'P' or k == '_' or k == '^' or k == 'X') {
-                // A control string: skip to BEL or ST.
-                while (i < vt.len) {
-                    if (vt[i] == 0x07) {
-                        i += 1;
-                        break;
-                    }
-                    if (vt[i] == 0x1b) {
-                        i += @min(2, vt.len - i);
-                        break;
-                    }
-                    i += 1;
-                }
+                // A control string, up to BEL or ST: read for a link, else dropped.
+                const start = i;
+                while (i < vt.len and vt[i] != 0x07 and vt[i] != 0x1b) i += 1;
+                if (k == ']') applyOsc(&pen, vt[start..i]);
+                if (i < vt.len) i += if (vt[i] == 0x07) 1 else @min(2, vt.len - i);
             } else if (k == '(' or k == ')' or k == '*' or k == '+' or k == '#') {
                 i += 1;
             }
@@ -359,11 +379,37 @@ fn splitRow(a: std.mem.Allocator, row: []const u8, ranges: []const Range, out: *
     }
 }
 
-/// The last rows of a full-screen VT dump (history included) that make up the visible screen, in canonical form. `plain` is the
+/// A dump cut in two, both in canonical form: the visible screen, and the rows above it (a soft-wrapped line is one long row there).
+pub const View = struct {
+    screen: []u8,
+    hist: []u8,
+
+    pub fn deinit(self: View, a: std.mem.Allocator) void {
+        a.free(self.screen);
+        a.free(self.hist);
+    }
+};
+
+/// The rows of `norm` before row `d`, then `head`, the part of row `d` that is above the screen. `rows` are slices of `norm`.
+fn above(a: std.mem.Allocator, norm: []const u8, rows: []const []const u8, d: usize, head: []const u8) ![]u8 {
+    const end = if (d == 0) 0 else @intFromPtr(rows[d - 1].ptr) - @intFromPtr(norm.ptr) + rows[d - 1].len;
+    if (head.len == 0) return a.dupe(u8, norm[0..end]);
+    return std.mem.concat(a, u8, &.{ norm[0..end], if (d == 0) "" else "\n", head });
+}
+
+/// The last `n` rows of `s` (0 = all of it).
+pub fn lastRows(s: []const u8, n: usize) []const u8 {
+    if (n == 0) return s;
+    var at = s.len;
+    for (0..n) |_| at = std.mem.lastIndexOfScalar(u8, s[0..at], '\n') orelse return s;
+    return s[at + 1 ..];
+}
+
+/// The last rows of a full-screen VT dump (history included) that make up the visible screen, and the rows above. `plain` is the
 /// viewport as the plain read gave it: its rows say what to keep. The dump is unwrapped (a soft-wrapped line is one long row)
 /// while the plain read is not, so a dump row that equals several consecutive plain rows is cut back into them. When the last row
 /// or too many rows differ the result is null, and the caller says so (colours unavailable) instead of guessing. Caller owns it.
-pub fn viewport(a: std.mem.Allocator, vt: []const u8, plain: []const u8, pal: *const [256]Rgb) !?[]u8 {
+pub fn viewport(a: std.mem.Allocator, vt: []const u8, plain: []const u8, pal: *const [256]Rgb) !?View {
     const norm = try normalize(a, vt, pal);
     defer a.free(norm);
     var rows: std.ArrayList([]const u8) = .empty;
@@ -379,13 +425,23 @@ pub fn viewport(a: std.mem.Allocator, vt: []const u8, plain: []const u8, pal: *c
     while (prow.items.len > 0 and prow.items[prow.items.len - 1].len == 0) _ = prow.pop();
 
     const k = prow.items.len;
-    if (k == 0) return try a.dupe(u8, "");
+    if (k == 0) {
+        const hist = try above(a, norm, rows.items, rows.items.len, "");
+        errdefer a.free(hist);
+        return .{ .screen = try a.dupe(u8, ""), .hist = hist };
+    }
 
     // Walk both from the bottom. `got` holds the screen rows bottom first.
     var got: std.ArrayList([]u8) = .empty;
     defer {
         for (got.items) |g| a.free(g);
         got.deinit(a);
+    }
+    // The start of the line the screen begins in the middle of (at most one entry).
+    var head: std.ArrayList([]u8) = .empty;
+    defer {
+        for (head.items) |x| a.free(x);
+        head.deinit(a);
     }
     var d = rows.items.len;
     var j = k;
@@ -435,6 +491,7 @@ pub fn viewport(a: std.mem.Allocator, vt: []const u8, plain: []const u8, pal: *c
                     var parts: std.ArrayList([]u8) = .empty;
                     defer parts.deinit(a);
                     try splitRow(a, row, ranges[0..j], &parts);
+                    try splitRow(a, row, &.{.{ 0, start }}, &head);
                     var q = parts.items.len;
                     while (q > 0) {
                         q -= 1;
@@ -461,7 +518,9 @@ pub fn viewport(a: std.mem.Allocator, vt: []const u8, plain: []const u8, pal: *c
         if (x + 1 < got.items.len) try out.append(a, '\n');
         try out.appendSlice(a, got.items[x]);
     }
-    return try out.toOwnedSlice(a);
+    const hist = try above(a, norm, rows.items, d, if (head.items.len > 0) head.items[0] else "");
+    errdefer a.free(hist);
+    return .{ .screen = try out.toOwnedSlice(a), .hist = hist };
 }
 
 // Tests
@@ -515,8 +574,23 @@ test "VT dump from Ghostty: CRLF, step right, erase, links and titles" {
     const vt = "\x1b[0m\x1b[48;2;1;1;1m\x1b[3X\x1b[3Cab\x1b[0m\x1b[2C\x1b[1mc\x1b[0m\r\n\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\\x1b]0;title\x07\x1b[2J\x1b[H";
     const n = try normalize(testing.allocator, vt, &pal);
     defer testing.allocator.free(n);
-    // Erased run keeps the background; the plain two-cell step has no pen; bold stays on the one letter.
-    try testing.expectEqualStrings("\x1b[0;48;2;1;1;1m   ab\x1b[0m  \x1b[0;1mc\x1b[0m\nlink", n);
+    // Erased run keeps the background; the plain two-cell step has no pen; bold stays on the one letter; the link's URL is numbers.
+    try testing.expectEqualStrings("\x1b[0;48;2;1;1;1m   ab\x1b[0m  \x1b[0;1mc\x1b[0m\n\x1b[0;8;104;116;116;112;58;47;47;120mlink\x1b[0m", n);
+}
+
+test "links: only web links are kept, and a colour reset inside one does not close it" {
+    const pal = testPal();
+    const n = try normalize(testing.allocator, "\x1b]8;id=1;http://x\x07a\x1b[1mb\x1b[0mc\x1b]8;;\x07d\x1b]8;;javascript:1\x07e\x1b]8;;file:///x\x07f", &pal);
+    defer testing.allocator.free(n);
+    const l = ";8;104;116;116;112;58;47;47;120m";
+    try testing.expectEqualStrings("\x1b[0" ++ l ++ "a\x1b[0;1" ++ l ++ "b\x1b[0" ++ l ++ "c\x1b[0mdef", n);
+}
+
+test "lastRows" {
+    try testing.expectEqualStrings("b\nc", lastRows("a\nb\nc", 2));
+    try testing.expectEqualStrings("a\nb\nc", lastRows("a\nb\nc", 3));
+    try testing.expectEqualStrings("a\nb\nc", lastRows("a\nb\nc", 0));
+    try testing.expectEqualStrings("", lastRows("", 2));
 }
 
 test "unsafe bytes never reach the phone: controls, other CSI and a cut sequence" {
@@ -530,8 +604,14 @@ test "viewport keeps the visible rows of a dump with history and checks them aga
     const pal = testPal();
     const vt = "old1\r\nold2\r\n\x1b[31mred line\x1b[0m\r\nplain\r\n\r\n";
     const v = (try viewport(testing.allocator, vt, "red line\nplain\n\n", &pal)).?;
-    defer testing.allocator.free(v);
-    try testing.expectEqualStrings("\x1b[0;38;2;204;0;0mred line\x1b[0m\nplain", v);
+    defer v.deinit(testing.allocator);
+    try testing.expectEqualStrings("\x1b[0;38;2;204;0;0mred line\x1b[0m\nplain", v.screen);
+    try testing.expectEqualStrings("old1\nold2", v.hist);
+    // A cleared screen: everything is above it.
+    const e = (try viewport(testing.allocator, vt, "\n\n", &pal)).?;
+    defer e.deinit(testing.allocator);
+    try testing.expectEqualStrings("", e.screen);
+    try testing.expectEqualStrings("old1\nold2\n\x1b[0;38;2;204;0;0mred line\x1b[0m\nplain", e.hist);
     // A screen that differs from the plain read is not used.
     try testing.expect((try viewport(testing.allocator, vt, "other\nplain", &pal)) == null);
     // Fewer rows in the dump than the plain read has.
@@ -612,8 +692,9 @@ test "a soft-wrapped line in the dump is cut back into the plain read's rows, ke
     const vt = "top\r\n\x1b[31mabcde\x1b[32mfghij\x1b[0mkl\r\nlast\r\n";
     const plain = "top\nabcde\nfghij\nkl\nlast";
     const v = (try viewport(testing.allocator, vt, plain, &pal)).?;
-    defer testing.allocator.free(v);
-    var it = std.mem.splitScalar(u8, v, '\n');
+    defer v.deinit(testing.allocator);
+    try testing.expectEqualStrings("", v.hist);
+    var it = std.mem.splitScalar(u8, v.screen, '\n');
     var n: usize = 0;
     while (it.next()) |r| : (n += 1) {
         const s = try strip(testing.allocator, r);
@@ -626,6 +707,7 @@ test "a soft-wrapped line in the dump is cut back into the plain read's rows, ke
     // A tail of a line that started above the screen.
     const vt2 = "old\r\nxxxxxabcdefghij\r\nend\r\n";
     const v2 = (try viewport(testing.allocator, vt2, "abcde\nfghij\nend", &pal)).?;
-    defer testing.allocator.free(v2);
-    try testing.expectEqualStrings("abcde\nfghij\nend", v2);
+    defer v2.deinit(testing.allocator);
+    try testing.expectEqualStrings("abcde\nfghij\nend", v2.screen);
+    try testing.expectEqualStrings("old\nxxxxx", v2.hist);
 }

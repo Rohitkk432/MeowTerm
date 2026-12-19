@@ -185,6 +185,7 @@ fn ensureInit() void {
         .screenRaw = view.screenRaw,
         .typeInto = view.typeInto,
         .pressKey = view.pressKey,
+        .wheel = view.wheel,
         .answerApproval = view.answerApproval,
         .accountsJson = accountsJson,
         .askBang = askBang,

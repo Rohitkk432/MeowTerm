@@ -2,6 +2,20 @@
 
 All notable changes to MeowTerm are recorded here. The version is set in `build.zig.zon`.
 
+## 0.8.1
+
+Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install this update from Settings > Updates.
+
+### Added
+
+- Phone page: scroll up to read the output above the Mac's screen. The page stands still while you read, and a button takes you back to the newest output.
+- Phone page: in a program that scrolls itself (it takes the mouse), a swipe scrolls it. This moves the view on the Mac too, and needs Input on for the phone.
+- Phone page: web links can be tapped, also links behind a text and addresses cut over two rows. A `localhost` link opens through the Ports page's proxy.
+
+### Fixed
+
+- Phone page: a busy tab no longer loses taps and text selections.
+
 ## 0.8.0
 
 Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install this update from Settings > Updates.

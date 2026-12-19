@@ -66,6 +66,10 @@ pub const RawScreen = struct {
     dump_ms: u32 = 0,
     /// The screen key: `plain` and the theme it would be coloured with (`screenKey`). A theme change is a new screen.
     hash: u64 = 0,
+    /// The program in the tab takes the mouse: it scrolls itself, with the wheel.
+    mouse: bool = false,
+    /// The terminal's width in columns.
+    cols: u16 = 0,
     /// The dump was skipped because the screen text equals the one the last dump matched (`skip_hash`).
     same: bool = false,
 };

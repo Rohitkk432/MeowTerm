@@ -60,6 +60,11 @@ nav.tabs .badge{position:absolute;top:4px;left:calc(50% + 6px);background:var(--
 .srow .mid{flex:1;min-width:0}
 .srow .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
 .term{background:var(--term);color:var(--termfg);font:12px/1.35 ui-monospace,Menlo,Consolas,monospace;padding:10px;overflow:auto;white-space:pre;flex:1;min-height:120px;margin:0;-webkit-text-size-adjust:100%}
+.term{overscroll-behavior:contain;overflow-anchor:none}
+.term a{color:inherit;text-decoration:underline;text-underline-offset:2px}
+#hist{white-space:pre-wrap;overflow-wrap:anywhere}
+.jumpw{position:relative;height:0}
+.jumpw .chip{position:absolute;right:12px;bottom:10px;min-height:40px;background:var(--surf);box-shadow:0 4px 14px rgba(0,0,0,.4)}
 .term.wrap{white-space:pre-wrap;overflow-wrap:anywhere;overflow-x:hidden;font-size:13px}
 .shead{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:8px 12px}
 .shead .chip{flex:none;min-height:36px}
@@ -206,7 +211,7 @@ const $=(s,r=document)=>r.querySelector(s);
 const view=$("#view"),title=$("#title"),back=$("#back"),nav=$("#nav"),app=$("#app");
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const STANDALONE=!!(navigator.standalone||(window.matchMedia&&matchMedia("(display-mode: standalone)").matches));
-const S={rtok:0,fseq:0,lastList:"",me:null,sessions:[],route:{name:"sessions"},filter:"all",ws:null,wsOk:false,screen:"",chips:[],session:null,timer:null,paired:false};
+const S={rtok:0,fseq:0,lastList:"",me:null,sessions:[],route:{name:"sessions"},filter:"all",ws:null,wsOk:false,screen:"",shot:{hist:"",more:false,screen:""},wheelN:0,chips:[],session:null,timer:null,paired:false};
 const ago=s=>s<60?"just now":s<3600?Math.floor(s/60)+" min":Math.floor(s/3600)+" h";
 /* Program glyphs for plain terminal tabs: the Mac names them by SF Symbol (agent/program.zig); these are 24x24 stroke look-alikes. */
 const PG={"square.and.pencil":"M4 20h4L18 10l-4-4L4 16zM13 7l4 4","shippingbox":"M3 8l9-5 9 5v8l-9 5-9-5zM3 8l9 5 9-5M12 13v8","arrow.triangle.branch":"M6 4v10M6 18a2 2 0 100 .01M18 7a2 2 0 100 .01M18 9c0 5-12 3-12 5","hexagon":"M12 3l8 4.5v9L12 21l-8-4.5v-9z","chevron.left.forwardslash.chevron.right":"M8 7l-5 5 5 5M16 7l5 5-5 5M14 5l-4 14","network":"M12 3a9 9 0 100 18 9 9 0 000-18M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18","chart.bar":"M5 20V10M12 20V4M19 20v-7","book":"M4 5h7a2 2 0 012 2v13a2 2 0 00-2-2H4zM20 5h-7a2 2 0 00-2 2","gearshape.2":"M12 8a4 4 0 100 8 4 4 0 000-8M12 2v3M12 19v3M2 12h3M19 12h3","hammer":"M14 4l6 6-3 3-6-6zM12 10L4 18l2 2 8-8","rectangle.split.3x1":"M3 5h18v14H3zM9 5v14M15 5v14","cylinder":"M5 6c0-2 14-2 14 0v12c0 2-14 2-14 0zM5 6c0 2 14 2 14 0M5 12c0 2 14 2 14 0","antenna.radiowaves.left.and.right":"M12 12v9M8 8a5.5 5.5 0 018 0M5 5a10 10 0 0114 0"};
@@ -293,15 +298,15 @@ function openWs(){
     if(m.t==="sessions"){S.sessions=m.sessions;const r=S.route.name;
       /* The list is replaced only when it changed (logos are not fetched again and nothing flickers). */
       if(r==="sessions"&&JSON.stringify(m.sessions)+S.wsOk===S.lastList){}else if((r==="sessions"||r==="approvals")&&!$(".sheet-bg"))render();else if(r==="session")refreshSessionHeader();renderNav()}
-    else if(m.t==="screen"&&S.route.name==="session"&&m.key===S.route.key){S.fseq++;S.screen=m.text;if(m.col!==undefined)S.col=m.col;setTerm(m.text);colNote();scheduleChips()}
+    else if(m.t==="screen"&&S.route.name==="session"&&m.key===S.route.key){S.fseq++;S.col=m.col;S.wheel=m.wheel;S.tcols=m.cols;setTerm(m.text);colNote();scheduleChips()}
   };
 }
 function closeWs(){if(S.ws){const w=S.ws;S.ws=null;w.onclose=null;w.close()}S.wsOk=false;setConn()}
 function setConn(){const ml=$("#macl");if(ml&&S.me)ml.innerHTML=macLine().replace(/^<div[^>]*>|<\/div>$/g,"");let c=$(".conn");if(S.paired&&!S.wsOk){if(!c){c=document.createElement("div");c.className="conn";c.innerHTML=IC.spin+"Reconnecting to your Mac...";$("header.top").after(c)}}else if(c)c.remove()}
 let chipTimer=null;
-function scheduleChips(){if(chipTimer)return;chipTimer=setTimeout(async()=>{chipTimer=null;if(S.route.name!=="session")return;try{const key=S.route.key,seq=S.fseq;const j=await api("/api/session?key="+encodeURIComponent(key));if(S.route.name!=="session"||S.route.key!==key)return;S.chips=j.chips;S.session=j.session;if(j.theme)S.theme=j.theme;
-    /* A screen frame that came while this was on its way is newer: keep it, update only the chips and the header. */
-    if(seq===S.fseq){S.col=j.col;setTerm(j.screen);colNote()}paintChips();refreshSessionHeader()}catch(e){}},1500)}
+function scheduleChips(){if(chipTimer)return;chipTimer=setTimeout(async()=>{chipTimer=null;if(S.route.name!=="session")return;try{const key=S.route.key,seq=S.fseq;const j=await api("/api/session?key="+encodeURIComponent(key));if(S.route.name!=="session"||S.route.key!==key)return;S.chips=j.chips;S.session=j.session;S.shot=j;if(j.theme)S.theme=j.theme;
+    /* A screen frame that came while this was on its way is newer: keep it, update only the chips, the header and the rows above. */
+    if(seq===S.fseq){S.col=j.col;S.wheel=j.wheel;S.tcols=j.cols;setTerm(j.screen);colNote()}else setTerm(S.screen);paintChips();refreshSessionHeader()}catch(e){}},1500)}
 /* When the Mac could not give colours for this screen, say so instead of showing plain text silently. */
 function colNote(){const n=$("#colnote");if(n)n.hidden=S.col!==false}
 
@@ -331,7 +336,7 @@ $("#theme").addEventListener("click",()=>{const r=document.documentElement;const
 (function(){let t=null;try{t=localStorage.getItem("mt-theme")}catch(e){}document.documentElement.dataset.theme=t||(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark")})();
 function go(r){
   if(S.route.name==="session"&&S.ws&&S.wsOk)S.ws.send(JSON.stringify({t:"unsub"}));
-  S.route=r;S.screen="";S.chips=[];render();
+  S.route=r;S.screen="";S.chips=[];S.wheelN=0;render();
 }
 async function render(){
   const r=S.route;
@@ -481,6 +486,7 @@ VIEWS.session=async function(r,tok){
   if(!r.key){view.innerHTML=`<div class="sessv"><h1 class="bigt">Terminal</h1><div class="empty">${IC.term}<p style="margin:0">No session open yet.<br><span class="small">Start one, or pick it on the Sessions tab.</span></p><p><button class="btn primary" id="n0">New session</button></p></div></div>`;$("#n0").onclick=newSession;return}
   const j=await api("/api/session?key="+encodeURIComponent(r.key));if(tok!==S.rtok)return;
   S.session=j.session;S.screen=j.screen;S.chips=j.chips;S.theme=j.theme||null;S.col=j.col;S.rendered=null;
+  S.shot=j;S.wheel=j.wheel;S.tcols=j.cols;S.shown=null;S.end=true;S.gap=S.late=S.touch=false;
   title.textContent=j.session.title;
   try{localStorage.setItem("mt-last",r.key)}catch(e){}
   const ro=!S.me.device.input;
@@ -488,20 +494,26 @@ VIEWS.session=async function(r,tok){
     <div class="thead"><button class="swbtn" id="swbtn" aria-haspopup="menu" aria-label="Switch session">${tile(j.session)}<span class="tt" id="swtt"></span>${IC.chev}</button><div id="shead"></div><button class="chip" id="wrapbtn" aria-pressed="false" title="Fit shows the Mac's width scaled down. Wrap reflows lines to this screen for reading."></button></div>
     ${ro?'<div class="infobox small" style="margin:8px 10px 0">Read-only. On the Mac: Settings > Phone remote, then turn Input on for this phone.</div>':""}
     <div class="tiny mute" id="colnote" style="padding:4px 12px" role="status" hidden>Colours are not available for this screen right now; showing plain text.</div>
-    <pre class="term" id="term" tabindex="0" aria-label="Terminal output" role="log"></pre>
+    <pre class="term" id="term" tabindex="0" aria-label="Terminal output"><div id="hist"></div><div id="live" role="log"></div></pre>
+    <div class="jumpw"><button class="chip" id="jump" hidden></button></div>
     <div class="sugg" id="sugg" aria-label="Suggested ! commands"></div>
     <div class="tiny mute" id="shint" style="padding:2px 12px" hidden>Found in the agent's last reply. Tapping opens a sheet; nothing is typed yet.</div>
     <div class="keys" id="keys" role="group" aria-label="Quick keys">${[["Esc","esc"],["Tab","tab"],["\u21e7Tab","shift-tab","w2"],["Ctrl-C","ctrl-c","wide"],["\u2190","left"],["\u2193","down"],["\u2191","up"],["\u2192","right"],["Enter","enter","wide"]].map(([l,k,w])=>`<button class="chip ${w||""}" data-k="${k}" ${ro?"disabled":""}>${l}</button>`).join("")}</div>
     <form class="promptbox" id="pf"><input id="pi" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send" placeholder="${ro?"Read-only":j.session.agent==="shell"?"Type here, sent as typed":"Type to the agent"}" ${ro?"disabled":""} aria-label="Prompt"><button class="sendb" aria-label="Send" ${ro?"disabled":""}>${IC.up}</button></form></div>`;
   S.cols=0;initTerm();setTerm(j.screen,true);
+  const t=$("#term"),toLive=()=>{if(reading(t))setTerm(S.screen,true)};watchTouch(t,ro);t.onclick=openLocal;
+  t.onscroll=()=>{S.end=atEnd(t);if(S.late&&!reading(t))setTerm(S.screen);else if(!S.end&&t.scrollTop<t.clientHeight*1.5)loadOlder();paintJump()};
+  /* Any change of its height: the window, the keyboard, or a row of chips below. */
+  new ResizeObserver(()=>setTerm(S.screen,false,true)).observe(t);
+  $("#jump").onclick=()=>{getSelection().removeAllRanges();setTerm(S.screen,true)};
   refreshSessionHeader();paintChips();colNote();
   if(S.ws&&S.wsOk)S.ws.send(JSON.stringify({t:"sub",key:r.key}));
-  $("#keys").onclick=async e=>{const b=e.target.closest("[data-k]");if(!b||b.disabled)return;try{await api("/api/key",{key:r.key,name:b.dataset.k})}catch(x){fail(x)}};
+  $("#keys").onclick=async e=>{const b=e.target.closest("[data-k]");if(!b||b.disabled)return;try{await api("/api/key",{key:r.key,name:b.dataset.k});toLive()}catch(x){fail(x)}};
   $("#swbtn").onclick=openSwitcher;
   $("#pf").onsubmit=async e=>{
     e.preventDefault();const v=$("#pi").value.trim();if(!v||ro)return;
     /* Exactly what was typed, then Return: no "!" is added and nothing is routed to shell mode. */
-    try{await api("/api/send",{key:r.key,text:v,enter:true});$("#pi").value=""}catch(x){fail(x)}
+    try{await api("/api/send",{key:r.key,text:v,enter:true});$("#pi").value="";toLive()}catch(x){fail(x)}
   };
 };
 /* A line for the shell, or a ! line: typed on the Mac at once. Only when the Mac-approval setting is on does the Mac answer first. */
@@ -549,7 +561,6 @@ function initTerm(){
   paint();
   const m=document.createElement("span");m.style.cssText="position:absolute;visibility:hidden;font:100px ui-monospace,Menlo,Consolas,monospace";m.textContent="0".repeat(20);document.body.append(m);
   const w=m.getBoundingClientRect().width/20;m.remove();if(w>10)charW=w/100;
-  if(!window.__termResize){window.__termResize=1;window.addEventListener("resize",()=>{if(S.route.name==="session")setTerm(S.screen,false,true)})}
 }
 /* The Mac sends the screen as text with `ESC[...m` colour codes only (remote_ansi.zig): every colour is already RGB. */
 const SGR=/\x1b\[([0-9;]*)m/g,PLAINRE=/\x1b\[[0-9;]*m/g;
@@ -568,6 +579,7 @@ function parsePen(str,pen){
     if(v===0)p={};else if(v===1)p.bold=1;else if(v===2)p.faint=1;else if(v===3)p.italic=1;else if(v===4)p.under=1;else if(v===7)p.inv=1;else if(v===9)p.strike=1;
     else if(v===22){p.bold=0;p.faint=0}else if(v===23)p.italic=0;else if(v===24)p.under=0;else if(v===27)p.inv=0;else if(v===29)p.strike=0;
     else if(v===39)p.fg=null;else if(v===49)p.bg=null;
+    else if(v===8){p.link=String.fromCharCode(...a.slice(i+1));break} /* a link: the rest of the numbers are its URL (remote_ansi.zig) */
     else if((v===38||v===48)&&a[i+1]===2&&i+4<a.length){const col=`rgb(${a[i+2]|0},${a[i+3]|0},${a[i+4]|0})`;if(v===38)p.fg=col;else p.bg=col;i+=4}
     else if((v===38||v===48)&&a[i+1]===5){const n=a[i+2],th=(S.theme&&S.theme.ansi)||[];if(n<16&&th[n]){if(v===38)p.fg=th[n];else p.bg=th[n]}i+=2}
     else if(v>=30&&v<=37&&S.theme&&S.theme.ansi)p.fg=S.theme.ansi[v-30];else if(v>=40&&v<=47&&S.theme&&S.theme.ansi)p.bg=S.theme.ansi[v-40];
@@ -575,18 +587,61 @@ function parsePen(str,pen){
   }
   return p;
 }
-function paintTerm(t,raw){
-  const fr=document.createDocumentFragment();let pen={},last=0,m;SGR.lastIndex=0;
-  const put=x=>{if(!x)return;const css=penCss(pen);if(!css){fr.append(document.createTextNode(x));return}const sp=document.createElement("span");sp.style.cssText=css;sp.textContent=x;fr.append(sp)};
+/* Web addresses written out in the text, as [start, end, url]. One that fills its row to the Mac's last column (`cols`) goes on in the
+   next row; 0 when rows are not cut. */
+const URLCH="[^\\s<>\"'`|\\u2026\\u2500-\\u257f]+",URLRE=new RegExp("https?://"+URLCH,"g"),URLMORE=new RegExp("^"+URLCH);
+const PAIRS={")":"(","]":"[","}":"{"};
+function findLinks(text,cols){
+  const out=[];let m;URLRE.lastIndex=0;
+  while((m=URLRE.exec(text))){
+    let end=m.index+m[0].length,url=m[0];
+    while(cols&&text[end]==="\n"&&[...text.slice(text.lastIndexOf("\n",end-1)+1,end)].length>=cols){
+      const c=URLMORE.exec(text.slice(end+1,end+1+cols));if(!c)break;
+      url+=c[0];end+=1+c[0].length;
+    }
+    URLRE.lastIndex=end;
+    if(text[end]==="\u2026")continue; /* cut short by the program: not the real address */
+    for(;;){const c=url.slice(-1),open=PAIRS[c];if(!/[.,;:!?*]/.test(c)&&!(open&&url.split(c).length>url.split(open).length))break;url=url.slice(0,-1);end--}
+    if(/^https?:\/\/./.test(url))out.push([m.index,end,url]);
+  }
+  return out;
+}
+function paintTerm(t,raw,cols){
+  const fr=document.createDocumentFragment(),links=findLinks(raw.replace(PLAINRE,""),cols);let pen={},last=0,pos=0,k=0,m;SGR.lastIndex=0;
+  const piece=(x,url)=>{
+    const css=penCss(pen);if(!css&&!url){fr.append(document.createTextNode(x));return}
+    const el=document.createElement(url?"a":"span");el.style.cssText=css;el.textContent=x;
+    if(url){el.href=url;el.target="_blank";el.rel="noopener noreferrer"}
+    fr.append(el);
+  };
+  const put=x=>{
+    for(let i=0;i<x.length;){
+      while(k<links.length&&links[k][1]<=pos)k++;
+      const l=links[k],inside=l&&l[0]<=pos,n=Math.min(x.length-i,l?l[inside?1:0]-pos:Infinity);
+      piece(x.slice(i,i+n),/^https?:/i.test(pen.link||"")?pen.link:inside?l[2]:"");i+=n;pos+=n;
+    }
+  };
   while((m=SGR.exec(raw))){put(raw.slice(last,m.index));last=SGR.lastIndex;pen=parsePen(m[1],pen)}
   put(raw.slice(last));t.replaceChildren(fr);
 }
+const atEnd=t=>t.scrollHeight-t.scrollTop-t.clientHeight<40;
+/* Rows above the Mac's screen are in view. */
+const reading=t=>!S.wheel&&!!S.shown&&!S.end&&$("#live").getBoundingClientRect().top>t.getBoundingClientRect().top+10;
+const selecting=t=>{const s=getSelection();return !!s&&!s.isCollapsed&&t.contains(s.anchorNode)};
+/* #live is the Mac's screen, #hist the rows above it. The rows come only with /api/session (S.shot: both from one moment), the screen also
+   with every frame, so S.gap says that the rows shown are older than the screen shown and some between them are missing.
+   S.end: the reader is at the end; kept from the last scroll, as a change of height moves the end away without one.
+   While reading the rows above, the page stands still, and a gap is closed by showing S.shot whole. A finger on the text or a selection also
+   holds it still: new nodes would lose the tap. S.late: the Mac has something newer than what is shown. */
 function setTerm(text,toEnd,relayout){
   S.screen=text;const t=$("#term");if(!t)return;
   /* The Mac's terminal colours: its background, foreground and 16 colours, from its own config. */
   const th=S.theme;if(th){t.style.setProperty("--term",th.bg);t.style.setProperty("--termfg",th.fg);t.style.caretColor=th.cursor}
-  const atEnd=toEnd||t.scrollHeight-t.scrollTop-t.clientHeight<40;
-  const plain=text.replace(PLAINRE,"");
+  if(!toEnd&&!relayout&&(S.touch||selecting(t))){S.late=S.rendered!==text;paintJump();return}
+  const end=toEnd||S.end,still=!end&&reading(t),keep=still&&(relayout||!S.gap);
+  const show=keep?S.rendered:still?S.shot.screen:text,hist=keep?S.shown:S.wheel?"":S.shot.hist;
+  const top=t.scrollTop,high=t.scrollHeight,moved=hist!==(S.shown||"");
+  const plain=show.replace(PLAINRE,"");
   const wrap=wrapOn();
   let cols=S.cols||40;
   if(!wrap)for(const l of plain.split("\n")){const n=[...l.replace(/\s+$/,"")].length;if(n>cols)cols=n}
@@ -594,8 +649,69 @@ function setTerm(text,toEnd,relayout){
   t.classList.toggle("wrap",wrap);
   if(wrap)t.style.fontSize="";
   else{const avail=t.clientWidth-20;const px=Math.min(TERM_MAX,Math.max(TERM_MIN,Math.floor(avail/(cols*charW)*10)/10));t.style.fontSize=px+"px"}
-  if(relayout||S.rendered!==text){paintTerm(t,text);S.rendered=text}
-  if(atEnd)t.scrollTop=t.scrollHeight;
+  $("#hist").style.width=wrap?"":(cols+.2)+"ch";
+  if(S.rendered!==show){paintTerm($("#live"),show,S.tcols);S.rendered=show}
+  if(moved){paintTerm($("#hist"),hist,0);S.shown=hist}
+  if(!keep){S.gap=S.shot.screen!==show;S.more=S.shot.more}
+  S.late=show!==text;
+  if(end){t.scrollTop=t.scrollHeight;S.end=true}
+  else if(relayout)t.scrollTop=top*t.scrollHeight/high;
+  else if(moved)t.scrollTop=t.scrollHeight-(high-top);
+  /* Nothing to scroll here: swipes go to the program (watchTouch), so the browser must not take them. */
+  t.style.touchAction=S.wheel&&t.scrollHeight<=t.clientHeight?"pan-x pinch-zoom":"";
+  paintJump();
+}
+function paintJump(){
+  const b=$("#jump"),t=$("#term");if(!b||!t)return;
+  b.hidden=S.end&&!(S.late&&!S.touch);b.textContent=S.late?"\u2193 New output":"\u2193 Latest";
+}
+document.addEventListener("selectionchange",()=>{if(S.late&&S.route.name==="session")setTerm(S.screen)});
+/* Near the top of the first rows: fetch all of them and put the older ones above. What is shown stays as it is. */
+async function loadOlder(){
+  if(S.older||!S.more||!S.shown||S.wheel)return;
+  S.older=true;const key=S.route.key;
+  try{
+    const j=await api("/api/session?rows=0&key="+encodeURIComponent(key));
+    while(S.touch&&S.route.key===key)await new Promise(x=>setTimeout(x,100));
+    const t=$("#term");if(!t||S.route.name!=="session"||S.route.key!==key||!S.shown||S.wheel)return;
+    /* The last row can be the first part of a line that was still on the screen: it is left out of the search. */
+    const cut=S.shown.lastIndexOf("\n"),at=cut>0?j.hist.lastIndexOf(S.shown.slice(0,cut)):-1;
+    if(at<0){S.shot=j;S.gap=true;setTerm(S.screen);return} /* cleared since, or dropped off the top: show the new moment */
+    const below=t.scrollHeight-t.scrollTop;
+    S.shown=j.hist.slice(0,at)+S.shown;S.more=false;paintTerm($("#hist"),S.shown,0);t.scrollTop=t.scrollHeight-below;
+  }catch(e){fail(e);await new Promise(x=>setTimeout(x,3000))}finally{S.older=false}
+}
+/* A link to a server on the Mac opens through the port proxy; the phone cannot reach the Mac's localhost. */
+async function openLocal(e){
+  const a=e.target.closest("a");if(!a||!/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/.test(a.hostname))return;
+  e.preventDefault();const port=+a.port||80,path=a.pathname.slice(1)+a.search;
+  try{const r=await api("/api/proxy-ticket",{port});go({name:"portview",url:r.url+path,port})}catch(x){fail(x)}
+}
+/* Holds the text still under a finger (and until the click that follows), and turns a swipe into wheel ticks for a program that
+   scrolls itself. The listeners sit on the touched node: a repaint detaches it, and its events no longer reach #term. */
+function watchTouch(t,ro){
+  let x=0,y=0,sum=0,step=1,timer=0;
+  const move=e=>{
+    const p=e.touches[0],dx=p.clientX-x,dy=p.clientY-y;x=p.clientX;y=p.clientY;
+    if(!S.wheel||ro||e.touches.length>1||Math.abs(dx)>Math.abs(dy))return;
+    if(dy>0?t.scrollTop>0:!atEnd(t)){sum=0;return}
+    sum+=dy;const n=Math.trunc(sum/step);if(n){sum-=n*step;S.touch=false;sendWheel(n)}
+  };
+  const lift=e=>{
+    const el=e.currentTarget;el.removeEventListener("touchmove",move);el.removeEventListener("touchend",lift);el.removeEventListener("touchcancel",lift);
+    clearTimeout(timer);timer=setTimeout(()=>{if(t.isConnected){S.touch=false;setTerm(S.screen)}},400);
+  };
+  t.addEventListener("touchstart",e=>{
+    const p=e.touches[0],el=e.target;clearTimeout(timer);S.touch=true;sum=0;x=p.clientX;y=p.clientY;
+    step=3*1.35*parseFloat(getComputedStyle(t).fontSize); /* one tick is three rows on the Mac */
+    el.addEventListener("touchmove",move,{passive:true});el.addEventListener("touchend",lift);el.addEventListener("touchcancel",lift);
+  },{passive:true});
+}
+/* One request at a time; what is swiped meanwhile goes with the next. */
+async function sendWheel(n){
+  S.wheelN+=n;if(S.wheelBusy)return;S.wheelBusy=true;
+  try{while(S.wheelN){const lines=Math.max(-10,Math.min(10,S.wheelN));S.wheelN=0;await api("/api/wheel",{key:S.route.key,lines});await new Promise(x=>setTimeout(x,120))}}
+  catch(e){S.wheelN=0;if(e.status!==409)fail(e)}finally{S.wheelBusy=false}
 }
 
 /* ---------- approvals ---------- */

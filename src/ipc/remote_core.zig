@@ -38,6 +38,8 @@ pub const Host = struct {
     screenRaw: *const fn (a: std.mem.Allocator, uid: u64, tab: u64, want_vt: bool, skip_hash: u64) ?types.RawScreen,
     typeInto: *const fn (uid: u64, tab: u64, text: []const u8, enter: bool) bool,
     pressKey: *const fn (uid: u64, tab: u64, key: types.Key) bool,
+    /// Wheel ticks (up is positive) for a program that takes the mouse; false when the tab has none.
+    wheel: *const fn (uid: u64, tab: u64, ticks: i32) bool,
     answerApproval: *const fn (uid: u64, tab: u64, allow: bool) types.Answer,
     accountsJson: *const fn (a: std.mem.Allocator, o: *proto.Out) void,
     askBang: *const fn (id: u32) void,
@@ -468,9 +470,10 @@ fn nowMs() i64 {
 // The coloured screens, one entry per watched tab (up to the 16 a push serves). A tab is dumped only when its own text changed. A tab's dump is taken at most every `max(250, 4 * cost)` ms;
 // in between the phone gets the last coloured screen, and one trailing refresh is scheduled, so a screen is never left plain.
 
-/// `plain_hash` is the screen key (text and theme, `RawScreen.hash`) of the last dump: its coloured text in `styled`, or `failed`
+/// `plain_hash` is the screen key (text and theme, `RawScreen.hash`) of the last dump: its coloured text in `styled` with the rows
+/// above it in `hist` (both or neither), or `failed`
 /// when that dump gave nothing usable, so the same screen is not dumped again either way.
-const StyleEntry = struct { used: bool = false, uid: u64 = 0, tab: u64 = 0, styled: ?[]u8 = null, plain_hash: u64 = 0, failed: bool = false, last_ms: i64 = 0, prev_ms: i64 = 0, booked_ms: i64 = 0, cost_ms: u32 = 0, warned: bool = false };
+const StyleEntry = struct { used: bool = false, uid: u64 = 0, tab: u64 = 0, styled: ?[]u8 = null, hist: []u8 = &.{}, plain_hash: u64 = 0, failed: bool = false, last_ms: i64 = 0, prev_ms: i64 = 0, booked_ms: i64 = 0, cost_ms: u32 = 0, warned: bool = false };
 
 const DumpPlan = struct { want: bool, skip: u64 };
 var style: [16]StyleEntry = @splat(.{});
@@ -483,12 +486,22 @@ fn gapOf(e: *const StyleEntry) i64 {
     return @max(dump_gap_min_ms, 4 * @as(i64, e.cost_ms));
 }
 
+/// Frees the coloured text of an entry. `style_mu` held.
+fn dropStyled(e: *StyleEntry) void {
+    if (e.styled) |old| {
+        gpa.free(old);
+        gpa.free(e.hist);
+    }
+    e.styled = null;
+    e.hist = &.{};
+}
+
 /// The entry of a tab, made (and an old one dropped) when there is none. `style_mu` held.
 fn styleSlot(uid: u64, tab: u64) *StyleEntry {
     for (&style) |*e| if (e.used and e.uid == uid and e.tab == tab) return e;
     const e = &style[style_next];
     style_next = (style_next + 1) % style.len;
-    if (e.styled) |old| gpa.free(old);
+    dropStyled(e);
     e.* = .{ .used = true, .uid = uid, .tab = tab };
     return e;
 }
@@ -529,7 +542,7 @@ fn pruneStyle(rows: []const types.Row) void {
             if (r.uid == e.uid and r.tab == e.tab) break true;
         } else false;
         if (live) continue;
-        if (e.styled) |old| gpa.free(old);
+        dropStyled(e);
         e.* = .{};
     }
 }
@@ -549,12 +562,13 @@ fn scheduleRefresh(wait_ms: i64) void {
     host.onMainAfter(@intCast(wait_ms + 30), null, refreshCb);
 }
 
-const Screen = struct { text: []u8, colour: bool };
+/// `hist` (rows above the screen) belongs to the same moment as `text`; empty without a coloured screen.
+const Screen = struct { text: []u8, colour: bool, hist: []const u8 = "" };
 
 /// The phone's text for a tab. Server thread. With a dump: normalised (costly, no lock held) and kept per tab. Without one because
 /// it was held back: the last coloured screen plus a trailing refresh. Plain text only when no coloured one exists, and then
-/// `colour` is false so the phone says so.
-fn screenText(a: std.mem.Allocator, uid: u64, tab: u64, raw: types.RawScreen) Screen {
+/// `colour` is false so the phone says so. The history is copied only for `want_hist`.
+fn screenText(a: std.mem.Allocator, uid: u64, tab: u64, raw: types.RawScreen, want_hist: bool) Screen {
     const plain = a.dupe(u8, raw.plain) catch return .{ .text = &.{}, .colour = false };
     if (raw.vt) |vt| {
         style_mu.lock();
@@ -566,14 +580,16 @@ fn screenText(a: std.mem.Allocator, uid: u64, tab: u64, raw: types.RawScreen) Sc
         defer style_mu.unlock();
         const e = styleSlot(uid, tab);
         e.booked_ms = 0;
-        if (e.styled) |old| gpa.free(old);
-        e.styled = null;
+        dropStyled(e);
         e.plain_hash = raw.hash;
         if (res) |r| {
-            e.styled = gpa.dupe(u8, r) catch null;
+            if (gpa.dupe(u8, r.hist)) |hist| {
+                e.styled = gpa.dupe(u8, r.screen) catch null;
+                if (e.styled != null) e.hist = hist else gpa.free(hist);
+            } else |_| {}
             e.failed = e.styled == null;
             e.warned = false;
-            return .{ .text = r, .colour = true };
+            return .{ .text = r.screen, .colour = true, .hist = r.hist };
         }
         // Not retried until this tab's screen changes (planDump offers the hash as `skip`).
         e.failed = true;
@@ -589,8 +605,7 @@ fn screenText(a: std.mem.Allocator, uid: u64, tab: u64, raw: types.RawScreen) Sc
         defer style_mu.unlock();
         const e = styleSlot(uid, tab);
         e.booked_ms = 0;
-        if (e.styled) |old| gpa.free(old);
-        e.styled = null;
+        dropStyled(e);
         e.plain_hash = raw.hash;
         e.failed = true;
         return .{ .text = plain, .colour = false };
@@ -599,13 +614,14 @@ fn screenText(a: std.mem.Allocator, uid: u64, tab: u64, raw: types.RawScreen) Sc
     const e = styleSlot(uid, tab);
     if (raw.same) unbook(e);
     const cached = if (e.styled) |st| a.dupe(u8, st) catch null else null;
+    const hist: []const u8 = if (want_hist) a.dupe(u8, e.hist) catch "" else "";
     const exact = raw.same or (e.plain_hash == raw.hash and e.styled != null);
     const wait = gapOf(e) - (nowMs() - e.last_ms);
     style_mu.unlock();
     if (cached) |c| {
         // Held back by the gap: the last coloured screen now, and one refresh when the gap ends so the newest text is coloured too.
         if (!exact) scheduleRefresh(@max(0, wait));
-        return .{ .text = c, .colour = true };
+        return .{ .text = c, .colour = true, .hist = hist };
     }
     if (!raw.same) scheduleRefresh(@max(0, wait));
     return .{ .text = plain, .colour = false };
@@ -669,7 +685,7 @@ fn pushFrames(p: *Push) void {
         const raw = p.raws[idx] orelse continue;
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
-        const scr = screenText(arena.allocator(), p.uids[idx], p.tabs[idx], raw);
+        const scr = screenText(arena.allocator(), p.uids[idx], p.tabs[idx], raw, false);
         var fo = proto.Out.init(gpa);
         defer fo.deinit();
         fo.raw("{\"t\":\"screen\",\"key\":") catch continue;
@@ -678,6 +694,7 @@ fn pushFrames(p: *Push) void {
         fo.str(types.stateName(p.states[idx])) catch continue;
         fo.raw(",\"col\":") catch continue;
         fo.boolean(scr.colour) catch continue;
+        writeGrid(&fo, &raw) catch continue;
         fo.raw(",\"text\":") catch continue;
         fo.str(scr.text) catch continue;
         fo.raw("}") catch continue;
@@ -1288,21 +1305,40 @@ fn queryValue(query: []const u8, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// How the phone scrolls this tab (`wheel`: the program does it), and the width at which the Mac wraps a line.
+fn writeGrid(o: *proto.Out, raw: *const types.RawScreen) !void {
+    try o.raw(",\"wheel\":");
+    try o.boolean(raw.mouse);
+    try o.raw(",\"cols\":");
+    try o.int(raw.cols);
+}
+
+/// Rows above the screen sent with it; the phone asks for all of them (`rows=0`) when the reader gets near the top.
+const hist_rows = 200;
+
 fn sessionHandler(fd: c_int, h: *const rh.Head, a: std.mem.Allocator, o: *proto.Out) void {
     const key = queryValue(h.query, "key") orelse return jerr(fd, 400, "key missing");
     const pk = types.parseKey(key) orelse return jerr(fd, 400, "bad key");
+    const rows = if (queryValue(h.query, "rows")) |v| std.fmt.parseInt(usize, v, 10) catch return jerr(fd, 400, "bad rows") else hist_rows;
     var j = ViewJob{ .uid = pk.uid, .tab = pk.tab };
     hop(ViewJob, &j, viewRun);
     const row = j.row orelse return jerr(fd, 404, "no such session");
     const raw = j.raw orelse return jerr(fd, 404, "no such session");
     defer freeRaw(raw);
-    const scr = screenText(a, pk.uid, pk.tab, raw);
+    const scr = screenText(a, pk.uid, pk.tab, raw, true);
+    const all: []const u8 = if (raw.mouse) "" else scr.hist;
+    const hist = ansi.lastRows(all, rows);
     o.raw("{\"session\":") catch return;
     types.writeRow(o, &row) catch return;
     o.raw(",\"screen\":") catch return;
     o.str(scr.text) catch return;
     o.raw(",\"col\":") catch return;
     o.boolean(scr.colour) catch return;
+    writeGrid(o, &raw) catch return;
+    o.raw(",\"hist\":") catch return;
+    o.str(hist) catch return;
+    o.raw(",\"more\":") catch return;
+    o.boolean(hist.len < all.len) catch return;
     o.raw(",\"theme\":") catch return;
     ansi.writeThemeJson(o, &raw.theme) catch return;
     o.raw(",\"chips\":") catch return;
@@ -1461,11 +1497,12 @@ const Req = struct {
     name: []const u8 = "",
     id: []const u8 = "",
     port: u32 = 0,
+    lines: i32 = 0,
     enter: bool = true,
     allow: bool = false,
 };
 
-const TypeJob = struct { uid: u64, tab: u64, text: []const u8 = "", enter: bool = false, key: ?types.Key = null, allow: bool = false, mode: enum { text, key, approve } = .text, no_shell: bool = false, shell: bool = false, ok: bool = false, answer: types.Answer = .ok };
+const TypeJob = struct { uid: u64, tab: u64, text: []const u8 = "", enter: bool = false, key: ?types.Key = null, allow: bool = false, lines: i32 = 0, mode: enum { text, key, approve, wheel } = .text, no_shell: bool = false, shell: bool = false, ok: bool = false, answer: types.Answer = .ok };
 
 fn typeRun(j: *TypeJob) void {
     // The shell check and the typing happen in this one main-thread call, so a tab cannot change between them.
@@ -1476,6 +1513,7 @@ fn typeRun(j: *TypeJob) void {
     switch (j.mode) {
         .text => j.ok = host.typeInto(j.uid, j.tab, j.text, j.enter),
         .key => j.ok = host.pressKey(j.uid, j.tab, j.key.?),
+        .wheel => j.ok = host.wheel(j.uid, j.tab, j.lines),
         .approve => {
             j.answer = host.answerApproval(j.uid, j.tab, j.allow);
             j.ok = j.answer == .ok;
@@ -1585,6 +1623,17 @@ fn postHandler(fd: c_int, path: []const u8, body: []const u8, dev: rm.Device) vo
         return respondJson(fd, 200, &ro, "");
     }
     const pk = types.parseKey(r.key) orelse return jerr(fd, 400, "bad key");
+    if (is(u8, path, "/api/wheel")) {
+        mu.lock();
+        const may = send_limit.hit(rm.keyOf(dev_id) +% 9, now, 600, 60);
+        mu.unlock();
+        if (!may) return jerr(fd, 429, "slow down: too much scrolling");
+        if (r.lines == 0) return jerr(fd, 400, "lines missing");
+        var j = TypeJob{ .uid = pk.uid, .tab = pk.tab, .mode = .wheel, .lines = std.math.clamp(r.lines, -10, 10) };
+        hop(TypeJob, &j, typeRun);
+        // Not in the audit log: a swipe is many of these and would push the entries that matter out of it.
+        return if (j.ok) jok(fd) else jerr(fd, 409, "this tab does not scroll that way now");
+    }
     const is_key = is(u8, path, "/api/key") or is(u8, path, "/api/approve");
     mu.lock();
     const allowed = send_limit.hit(rm.keyOf(dev_id) +% @as(u64, @intFromBool(is_key)), now, if (is_key) 240 else 20, 60);

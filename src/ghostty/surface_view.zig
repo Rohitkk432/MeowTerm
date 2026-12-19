@@ -108,6 +108,33 @@ pub const Surface = struct {
         return alloc.dupe(u8, text.text[0..text.text_len]) catch null;
     }
 
+    /// Whether the program in the terminal asked for the mouse.
+    pub fn mouseCaptured(self: *const Surface) bool {
+        const h = self.handle orelse return false;
+        return c.ghostty_surface_mouse_captured(h);
+    }
+
+    pub fn columns(self: *const Surface) u16 {
+        const h = self.handle orelse return 0;
+        return c.ghostty_surface_size(h).columns;
+    }
+
+    /// Wheel ticks (up is positive) for a program that asked for the mouse. Ghostty reports the wheel at the pointer and drops it when
+    /// the pointer is outside, so the pointer is put in the middle and then back where it really is.
+    pub fn wheel(self: *Surface, ticks: i32) void {
+        const h = self.handle orelse return;
+        const b = self.view.getProperty(u.Rect, "bounds");
+        c.ghostty_surface_mouse_pos(h, b.w / 2, b.h / 2, 0);
+        c.ghostty_surface_mouse_scroll(h, 0, @floatFromInt(ticks), 0);
+        var back = u.Point{ .x = -1, .y = -1 };
+        const win = self.view.getProperty(u.Id, "window");
+        if (win != null) {
+            const p = self.view.msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(win).getProperty(u.Point, "mouseLocationOutsideOfEventStream"), @as(?*anyopaque, null) });
+            if (p.x >= 0 and p.y >= 0 and p.x < b.w and p.y < b.h) back = .{ .x = p.x, .y = b.h - p.y };
+        }
+        c.ghostty_surface_mouse_pos(h, back.x, back.y, 0);
+    }
+
     /// Asks Ghostty to write the whole screen, history included, as VT text (colours and styles kept) into a temporary file, and
     /// returns that file's path in `buf` (the caller reads it, then deletes it and its folder). Null when Ghostty wrote nothing.
     /// Main thread only: the file is made with the renderer locked, so the cost grows with the scrollback.

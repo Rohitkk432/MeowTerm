@@ -108,6 +108,13 @@ fn hPressKey(_: u64, _: u64, k: types.Key) bool {
     last_key = k;
     return true;
 }
+var wheeled: i32 = 0;
+/// Tab 1 (the agent) takes the mouse here, tab 2 (the shell) does not.
+fn hWheel(_: u64, tab: u64, ticks: i32) bool {
+    if (tab != 1) return false;
+    wheeled += ticks;
+    return true;
+}
 fn hAnswer(_: u64, _: u64, allow: bool) types.Answer {
     answered = allow;
     return .ok;
@@ -400,6 +407,7 @@ fn setup() !void {
         .screenRaw = hScreenRaw,
         .typeInto = hTypeInto,
         .pressKey = hPressKey,
+        .wheel = hWheel,
         .answerApproval = hAnswer,
         .accountsJson = hAccounts,
         .askBang = hAsk,
@@ -510,6 +518,9 @@ test "the phone remote end to end over loopback: pairing, auth, read-only, input
         defer send.deinit();
         try std.testing.expectEqual(@as(u16, 403), send.status());
         try std.testing.expectEqual(@as(usize, 0), typed_n);
+        const wh = try post("/api/wheel", cookie, "{\"key\":\"1.1\",\"lines\":1}", true);
+        defer wh.deinit();
+        try std.testing.expectEqual(@as(u16, 403), wh.status());
         const key = try post("/api/key", cookie, "{\"key\":\"1.1\",\"name\":\"esc\"}", true);
         defer key.deinit();
         try std.testing.expectEqual(@as(u16, 403), key.status());
@@ -551,6 +562,14 @@ test "the phone remote end to end over loopback: pairing, auth, read-only, input
         defer key.deinit();
         try std.testing.expectEqual(@as(u16, 200), key.status());
         try std.testing.expectEqual(types.Key.esc, last_key);
+        // A swipe reaches a program that takes the mouse, clamped; a tab without one refuses it.
+        const wh = try post("/api/wheel", cookie, "{\"key\":\"1.1\",\"lines\":-99}", true);
+        defer wh.deinit();
+        try std.testing.expectEqual(@as(u16, 200), wh.status());
+        try std.testing.expectEqual(@as(i32, -10), wheeled);
+        const wh_shell = try post("/api/wheel", cookie, "{\"key\":\"1.2\",\"lines\":1}", true);
+        defer wh_shell.deinit();
+        try std.testing.expectEqual(@as(u16, 409), wh_shell.status());
         // On a shell tab Return and Tab would run the prompt with no question: refused. An arrow key is fine.
         const shell_enter = try post("/api/key", cookie, "{\"key\":\"1.2\",\"name\":\"enter\"}", true);
         defer shell_enter.deinit();

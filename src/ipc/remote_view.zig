@@ -190,7 +190,7 @@ pub fn screenRaw(a: std.mem.Allocator, uid: u64, tab: u64, want_vt: bool, skip_h
     const t = w.model.tab(tab) orelse return null;
     const s = surfaceOf(w, t.active_pane) orelse return null;
     const plain = s.readScreen(a) orelse return null;
-    var raw = types.RawScreen{ .plain = plain, .theme = terminalTheme() };
+    var raw = types.RawScreen{ .plain = plain, .theme = terminalTheme(), .mouse = s.mouseCaptured(), .cols = s.columns() };
     raw.hash = types.screenKey(plain, &raw.theme);
     raw.same = skip_hash != 0 and raw.hash == skip_hash;
     if (want_vt and !raw.same) {
@@ -218,6 +218,17 @@ pub fn pressKey(uid: u64, tab: u64, k: Key) bool {
         .left => s.pressKey(123, 0, 0),
         .right => s.pressKey(124, 0, 0),
     }
+    return true;
+}
+
+/// Scrolls the program in the tab's active pane. False when it does not take the mouse: the phone has that tab's history itself, and
+/// the Mac's own view must not move.
+pub fn wheel(uid: u64, tab: u64, ticks: i32) bool {
+    const w = window.byUid(uid) orelse return false;
+    const t = w.model.tab(tab) orelse return false;
+    const s = surfaceOf(w, t.active_pane) orelse return false;
+    if (!s.mouseCaptured()) return false;
+    s.wheel(ticks);
     return true;
 }
 
