@@ -61,7 +61,7 @@ fn labelText(buf: []u8) []const u8 {
 }
 
 fn compact(w: *Win) bool {
-    return w.collapsed;
+    return w.rail();
 }
 
 fn pillWidth(w: *Win) f64 {

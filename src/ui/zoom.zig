@@ -66,6 +66,7 @@ fn apply(level: f64) void {
     runtime.reload();
     window.relayoutAll();
     welcome.rezoom();
+    @import("onboarding.zig").rezoom();
     settings.rezoom();
     u.log("zoom: {d} percent", .{model.percent(level)});
 }

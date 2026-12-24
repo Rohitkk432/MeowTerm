@@ -35,17 +35,27 @@ pub fn setInitialDir(dir: []const u8) void {
     initial_len = dir.len;
 }
 
-/// Round 2, 3j-C: macOS switched between light and dark. With `theme-follow-system` on, the theme pair is written again and
-/// every window follows (one reload, on the event itself; there is no timer).
+/// macOS switched between light and dark, or Increase Contrast was switched: the theme is written again and every window follows
+/// (one reload, on the event itself; there is no timer).
 fn observeAppearance() void {
-    const cls = u.defineClass("NSObject", "MTAppearanceObserver", null, .{.{ "appearanceChanged:", appearanceChanged }}, null);
+    const cls = u.defineClass("NSObject", "MTAppearanceObserver", null, .{ .{ "appearanceChanged:", appearanceChanged }, .{ "contrastChanged:", contrastChanged } }, null);
     const obs = cls.msgSend(objc.Object, "new", .{});
     u.cls("NSDistributedNotificationCenter").msgSend(objc.Object, "defaultCenter", .{})
         .msgSend(void, "addObserver:selector:name:object:", .{ obs.value, objc.sel("appearanceChanged:").value, u.str("AppleInterfaceThemeChangedNotification").value, @as(?*anyopaque, null) });
+    u.cls("NSWorkspace").msgSend(objc.Object, "sharedWorkspace", .{}).msgSend(objc.Object, "notificationCenter", .{})
+        .msgSend(void, "addObserver:selector:name:object:", .{ obs.value, objc.sel("contrastChanged:").value, u.str("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification").value, @as(?*anyopaque, null) });
 }
 
 fn appearanceChanged(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
-    if (!runtime.settings.theme_follow or appearance_pending) return; // a burst of notifications reloads once
+    if (runtime.followsSystem()) reloadSoon();
+}
+
+fn contrastChanged(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    reloadSoon();
+}
+
+fn reloadSoon() void {
+    if (appearance_pending) return; // a burst of notifications reloads once
     appearance_pending = true;
     u.onMainAfter(250, null, appearanceReload);
 }
@@ -234,8 +244,9 @@ fn shouldTerminate(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) i64 {
         window.beginQuit();
         return 1;
     };
-    const body: []const u8 = if (agent_work > 0) "An agent is working in a tab. Quitting ends it." else "A process is still running in a terminal. Quitting ends it.";
-    overlay.confirm(w.ns, "Quit MeowTerm?", body, "Quit", true, null, quitConfirmed, null);
+    var bb: [900]u8 = undefined;
+    const body = commands.workBody(&bb, null, true);
+    overlay.ask(w.ns, .{ .title = "Quit MeowTerm?", .body = if (body.len > 0) body else "Work is still running. Quitting stops it.", .buttons = &.{} }, "Keep open", "Quit", true, null, quitConfirmed, null);
     return 0;
 }
 
@@ -246,23 +257,20 @@ var confirm_open = false;
 /// "Quit MeowTerm?" in the window's own dialog, with what would end and a "Don't ask again" box.
 fn askQuit(w: *window.Win) void {
     var unsaved: usize = 0;
-    var terms: usize = 0;
     for (window.wins.items) |x| {
         var dirty: std.ArrayList(@import("../model/workspace.zig").Id) = .empty;
         defer dirty.deinit(std.heap.c_allocator);
         files.dirtyAll(x, &dirty);
         unsaved += dirty.items.len;
-        var it = x.surfaces.valueIterator();
-        while (it.next()) |s| if (s.*.needsConfirm()) {
-            terms += 1;
-        };
     }
-    var bb: [360]u8 = undefined;
-    const body = quitconfirm.body(&bb, agents.entryCount(), terms, unsaved);
+    var wb: [900]u8 = undefined;
+    const work = commands.workBody(&wb, null, true);
+    var bb: [1000]u8 = undefined;
+    const body = quitconfirm.body(&bb, work, unsaved);
     overlay.dialog(w.ns, .{
         .title = "Quit MeowTerm?",
         .body = body,
-        .buttons = &.{ .{ .label = "Cancel" }, .{ .label = "Quit", .role = .default } },
+        .buttons = &.{ .{ .label = "Keep open" }, .{ .label = "Quit", .role = if (work.len > 0) .danger else .default } },
         .checkbox = "Don't ask again",
     }, null, quitAnswered);
 }
@@ -533,7 +541,7 @@ fn buildMenu(nsapp: objc.Object) void {
     chain(view, "Enter Full Screen", "toggleFullScreen:", "f", cmd | ctrl, 0);
     separator(view);
     item(view, "Toggle Sidebar", .toggle_sidebar, "\\", cmd);
-    item(view, "Collapse Sidebar", .collapse_sidebar, "|", cmd | shift);
+    item(view, "Show Tabs as Icons", .collapse_sidebar, "b", cmd);
     item(view, "Focus Sidebar", .focus_sidebar, "e", cmd | alt);
     item(view, "Focus Terminal", .focus_pane, "", 0);
     separator(view);

@@ -1,14 +1,10 @@
 area_agentbar() {
-  T AGB-01 "Agent bar shows the Claude and Kiro launch buttons (no agent started)"
-  read -r ax ay aw ah <<<"$(class_frame MTAgentBar)"
-  expect_el '[.elements[]|select(.class=="MTAgentBar" and .role=="view")][0].frame.h==28' "28 pt strip"
-  shot AGB-01-launch-strip; E
+  T AGB-01 "Agent bar shows Start Claude and Start Kiro (no agent started)"
+  expect_el '[.elements[]|select(.class=="MTAgentBar" and .role=="view")][0].frame.h==36' "36 pt bar"
+  expect_el '[.elements[]|select(.class=="MTAgentBar" and (.name=="Start Claude" or .name=="Start Kiro"))]|length==2' "both start buttons"
+  shot AGB-01-start; E
 
-  T AGB-02 "Hover a launch button shows its tooltip"
-  hover_xy "$(python3 -c "print($ax+60)")" "$(python3 -c "print($ay+14)")"
+  T AGB-02 "Hover a start button shows its tooltip"
+  hover_name "Start Claude"
   shot AGB-02-hover; E
-
-  T AGB-03 "Cup button click toggles Stay Awake, click again turns it off"
-  click_name title:awake; sleep_ms 400; shot AGB-03-awake-on
-  click_name title:awake; sleep_ms 400; E
 }

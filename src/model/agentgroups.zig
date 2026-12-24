@@ -3,7 +3,7 @@
 const std = @import("std");
 
 /// The inbox lists these in this order.
-pub const Group = enum { needs_you, done, working, idle };
+pub const Group = enum { needs_you, working, done, idle };
 
 pub const group_count = 4;
 
@@ -44,7 +44,7 @@ pub const Row = struct {
 };
 
 pub fn rowBefore(_: void, a: Row, b: Row) bool {
-    if (a.group != b.group) return @intFromEnum(a.group) < @intFromEnum(b.group);
+    if (a.group != b.group) return @backingInt(a.group) < @backingInt(b.group);
     if (a.group == .needs_you) {
         // Unknown time sorts last.
         if (a.since == 0 or b.since == 0) return a.since != 0 and b.since == 0;
@@ -112,7 +112,7 @@ test "rows sort by group, longest wait first for needs-you" {
         .{ .group = .done, .since = 7, .ref = 4 },
     };
     std.mem.sort(Row, &rows, {}, rowBefore);
-    const want = [_]usize{ 3, 1, 4, 2, 0 };
+    const want = [_]usize{ 3, 1, 2, 4, 0 };
     for (rows, want) |r, w| try std.testing.expectEqual(w, r.ref);
 }
 

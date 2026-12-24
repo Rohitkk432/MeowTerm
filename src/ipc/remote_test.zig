@@ -115,12 +115,16 @@ fn hWheel(_: u64, tab: u64, ticks: i32) bool {
     wheeled += ticks;
     return true;
 }
-fn hAnswer(_: u64, _: u64, allow: bool) types.Answer {
+fn hAnswer(_: u64, _: u64, allow: bool, _: u8, question: []const u8) types.Answer {
+    if (!std.mem.eql(u8, question, "Edit a.zig?")) return .not_waiting;
     answered = allow;
     return .ok;
 }
 fn hAccounts(_: std.mem.Allocator, o: *proto.Out) void {
     o.raw("{\"accounts\":[],\"sessions\":[],\"awake\":\"test\"}") catch {};
+}
+fn hTheme(o: *proto.Out) void {
+    o.raw("{\"dark\":{\"ground\":\"#0d1017\"}}") catch {};
 }
 fn hAsk(id: u32) void {
     asked = id;
@@ -410,6 +414,7 @@ fn setup() !void {
         .wheel = hWheel,
         .answerApproval = hAnswer,
         .accountsJson = hAccounts,
+        .themeJson = hTheme,
         .askBang = hAsk,
         .uiChanged = hUi,
         .newSession = hNew,
@@ -488,6 +493,8 @@ test "the phone remote end to end over loopback: pairing, auth, read-only, input
     {
         const me = try get("/api/me", cookie);
         defer me.deinit();
+        // The page takes the colours of the Mac from here.
+        try std.testing.expect(me.has("\"theme\":{\"dark\":{\"ground\":\"#0d1017\"}}"));
         try std.testing.expectEqual(@as(u16, 200), me.status());
         try std.testing.expect(me.has("\"input\":false"));
         const list = try get("/api/sessions", cookie);
@@ -583,9 +590,15 @@ test "the phone remote end to end over loopback: pairing, auth, read-only, input
         const badkey = try post("/api/key", cookie, "{\"key\":\"1.1\",\"name\":\"rm\"}", true);
         defer badkey.deinit();
         try std.testing.expectEqual(@as(u16, 400), badkey.status());
-        const ap = try post("/api/approve", cookie, "{\"key\":\"1.1\",\"allow\":false}", true);
+        const ap = try post("/api/approve", cookie, "{\"key\":\"1.1\",\"allow\":false,\"asked\":\"Edit a.zig?\"}", true);
         defer ap.deinit();
         try std.testing.expectEqual(@as(u16, 200), ap.status());
+        // Another question than the one on the Mac's screen, or none: nothing is answered.
+        for ([_][]const u8{ "{\"key\":\"1.1\",\"allow\":true,\"asked\":\"Edit b.zig?\"}", "{\"key\":\"1.1\",\"allow\":true}" }) |old| {
+            const late = try post("/api/approve", cookie, old, true);
+            defer late.deinit();
+            try std.testing.expectEqual(@as(u16, 409), late.status());
+        }
         try std.testing.expectEqual(@as(?bool, false), answered);
     }
 

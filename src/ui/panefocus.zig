@@ -153,8 +153,8 @@ fn place(w: *Win, s: *State, animate: bool) void {
         used += 1;
     }
     for (s.dims[used..s.dim_n]) |d| d.msgSend(void, "setHidden:", .{true});
-    // The outline.
-    if (!cfg.focus_fade) {
+    // The outline, where no caption marks the pane.
+    if (!cfg.focus_fade or w.cap_used > 0) {
         for (s.rings) |r| if (r) |v| v.msgSend(void, "setHidden:", .{true});
         s.ring_shown = false;
         return;

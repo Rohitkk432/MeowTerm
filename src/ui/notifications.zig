@@ -1,5 +1,5 @@
-//! The notifications centre: the bell in the title row and the popover under it. It lists the last 50 events newest first
-//! (a finished agent, an agent that needs you, a terminal notification), a point marks the ones not seen, and a click
+//! The notifications centre: the popover under the More button of the title row. It lists the last 50 events newest first
+//! (a finished agent, an agent that needs you, a terminal notification), a point on the button says that some were not seen, and a click
 //! selects the tab the event came from. The list is in memory only (model/inbox.zig); the Settings switch "Keep history"
 //! turns it off.
 const std = @import("std");
@@ -13,13 +13,14 @@ const look = @import("look.zig");
 const draw = @import("draw.zig");
 const window = @import("window.zig");
 const overlay = @import("overlay.zig");
-const ov = @import("overlay_layout.zig");
-const geometry = @import("geometry.zig");
-const theme = @import("theme.zig");
+const poprow = @import("poprow.zig");
+const sidebar = @import("sidebar.zig");
+const a11y = @import("a11y.zig");
 const titlerow = @import("titlerow.zig");
 const Win = window.Win;
 const gpa = std.heap.c_allocator;
 const N = look.notifications;
+const P = look.pop;
 
 var log = inbox.Log{};
 
@@ -36,7 +37,7 @@ pub fn isMuted(w: *Win, tab: ws.Id) bool {
 /// Mutes or unmutes a tab; returns the new state. The row redraws to show or hide its bell with a slash.
 pub fn toggleMute(w: *Win, tab: ws.Id) bool {
     const now = muted.toggle(w.uid, tab);
-    @import("sidebar.zig").redraw(w);
+    sidebar.redraw(w);
     return now;
 }
 
@@ -63,6 +64,8 @@ const Ui = struct {
     content: objc.Object,
     sel: ?usize = null,
     scroll: usize = 0,
+    /// The keyboard is on the Clear button (Tab moves between it and the list).
+    on_clear: bool = false,
 };
 
 var ui: ?*Ui = null;
@@ -117,12 +120,16 @@ fn ensureClass() void {
         .{ "drawRect:", drawRect },
         .{ "mouseDown:", mouseDown },
         .{ "mouseMoved:", mouseMoved },
-        .{ "mouseExited:", mouseExited },
         .{ "scrollWheel:", scrollWheel },
         .{ "keyDown:", keyDown },
         .{ "acceptsFirstResponder", yes },
         .{ "acceptsFirstMouse:", yesArg },
+        .{ "isAccessibilityElement", a11y.yes },
+        .{ "accessibilityRole", a11y.roleGroup },
+        .{ "accessibilityLabel", axLabel },
+        .{ "accessibilityChildren", axChildren },
     }, null);
+    a11y.registerPress("notice:", axPress);
 }
 
 fn yes(_: u.Id, _: u.Sel) callconv(.c) bool {
@@ -145,7 +152,7 @@ fn visibleRows() usize {
 
 fn height() f64 {
     if (log.len == 0) return z(N.header_h + N.empty_h);
-    return z(N.header_h) + z(N.row_h) * @as(f64, @floatFromInt(visibleRows())) + z(look.space.sm);
+    return z(N.header_h) + z(P.row_h) * @as(f64, @floatFromInt(visibleRows())) + z(P.foot);
 }
 
 fn open(w: *Win) void {
@@ -164,9 +171,9 @@ fn open(w: *Win) void {
     s.content.msgSend(void, "addTrackingArea:", .{area.value});
     area.msgSend(void, "release", .{}); // the view keeps its own reference
     ui = s;
-    // Right edges line up with the bell, under the row.
-    const bell = u.Rect{ .x = geometry.titleButtonX(hb.w, .bell), .y = 0, .w = geometry.titleButtonW(.bell), .h = geometry.titleRowH() };
-    const r = ov.popoverRect(.{ .x = bell.x, .y = bell.y, .w = bell.w, .h = bell.h }, pw, height(), hb, true);
+    const anchor = poprow.titleAnchor(hb.w, .bell);
+    const r = poprow.under(anchor, pw, height(), hb);
+    if (log.len > 0) s.sel = 0;
     if (!overlay.showPopover(w.ns, s.content, r, false, s, closedCb)) {
         ui = null;
         s.content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
@@ -177,7 +184,9 @@ fn open(w: *Win) void {
     // The events listed now count as seen once the list is on screen; the point on the bell goes.
     log.markSeen();
     titlerow.redraw(w);
+    overlay.setOpener(w.ns, anchor);
     _ = w.ns.msgSend(bool, "makeFirstResponder:", .{s.content.value});
+    say(s, true);
 }
 
 fn closedCb(ctx: ?*anyopaque) void {
@@ -203,14 +212,23 @@ fn resize(s: *Ui) void {
 
 /// "Clear" in the header: the button's rectangle.
 fn clearRect(b: u.Rect) u.Rect {
-    const w = draw.textWidth("Clear", z(look.font.label), .regular) + 2 * z(look.space.md);
-    return .{ .x = b.w - w - z(look.space.md), .y = (z(N.header_h) - z(N.clear_h)) / 2, .w = w, .h = z(N.clear_h) };
+    const w = draw.textWidth("Clear", z(look.font.label), .regular) + 2 * z(8);
+    return .{ .x = b.w - w - z(P.row_pad), .y = (z(N.header_h) - z(N.clear_h)) / 2, .w = w, .h = z(N.clear_h) };
+}
+
+fn clearAll(s: *Ui) void {
+    log.clear();
+    s.sel = null;
+    s.scroll = 0;
+    s.on_clear = false;
+    refreshAll();
+    say(s, false);
 }
 
 fn rowAt(s: *const Ui, y: f64) ?usize {
     const top = z(N.header_h);
     if (y < top) return null;
-    const i = s.scroll + @as(usize, @intFromFloat((y - top) / z(N.row_h)));
+    const i = s.scroll + @as(usize, @intFromFloat((y - top) / z(P.row_h)));
     return if (i < log.len and i < s.scroll + visibleRows()) i else null;
 }
 
@@ -225,8 +243,7 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     if (log.len > 0 and p.y < z(N.header_h)) {
         const c = clearRect(b);
         if (p.x >= c.x and p.x < c.x + c.w) {
-            log.clear();
-            refreshAll();
+            clearAll(s);
         }
         return;
     }
@@ -236,16 +253,11 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
 fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const s = stateOf(self) orelse return;
     const i = rowAt(s, pointOf(self, ev).y);
-    if (i != s.sel) {
+    // Off the rows the highlight stays, so Return always has a row.
+    if (i != null and i != s.sel) {
         s.sel = i;
         u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
     }
-}
-
-fn mouseExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
-    const s = stateOf(self) orelse return;
-    s.sel = null;
-    u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
 }
 
 fn scrollWheel(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
@@ -257,27 +269,33 @@ fn scrollWheel(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
 }
 
-/// Up and Down move the highlight, Return opens the row, Escape closes the list.
+/// Up and Down move the highlight, Return opens the row, Tab goes to Clear and back, Escape closes the list.
 fn keyDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const s = stateOf(self) orelse return;
     const w = window.byUid(s.uid) orelse return;
     const n = log.len;
     switch (u.obj(ev).getProperty(u16, "keyCode")) {
-        125 => if (n > 0) {
-            s.sel = if (s.sel) |i| @min(i + 1, n - 1) else 0;
+        125 => step(s, 1),
+        126 => step(s, -1),
+        48 => {
+            s.on_clear = !s.on_clear and n > 0;
+            if (s.on_clear) a11y.announce(w.ns, "Clear", true) else say(s, false);
         },
-        126 => if (n > 0) {
-            s.sel = if (s.sel) |i| (if (i > 0) i - 1 else 0) else 0;
-        },
-        36, 76 => if (s.sel) |i| return choose(s, i),
+        36, 76, 49 => if (s.on_clear) return clearAll(s) else if (s.sel) |i| return choose(s, i),
         53 => return overlay.closePopover(w.ns),
         else => {},
     }
-    if (s.sel) |i| {
-        if (i < s.scroll) s.scroll = i;
-        if (i >= s.scroll + N.max_rows) s.scroll = i + 1 - N.max_rows;
-    }
     s.content.msgSend(void, "setNeedsDisplay:", .{true});
+}
+
+fn step(s: *Ui, d: i64) void {
+    if (log.len == 0) return;
+    const i: usize = @intCast(std.math.clamp(@as(i64, if (s.sel) |x| @intCast(x) else -1) + d, 0, @as(i64, @intCast(log.len)) - 1));
+    s.sel = i;
+    s.on_clear = false;
+    if (i < s.scroll) s.scroll = i;
+    if (i >= s.scroll + N.max_rows) s.scroll = i + 1 - N.max_rows;
+    say(s, false);
 }
 
 /// The tab the event came from, if it still exists; its window comes to the front.
@@ -294,54 +312,112 @@ fn choose(s: *Ui, i: usize) void {
     window.bringFront(target);
 }
 
-fn kindColor(k: inbox.Kind, p: theme.Palette) theme.Color {
-    return switch (k) {
-        .needs_approval => p.warning,
-        .finished => p.success,
-        .notice => p.accent,
-    };
+/// "Finished \u{b7} Claude \u{b7} api"; a terminal's own notice has only its text.
+fn small(buf: []u8, e: *const inbox.Event) []const u8 {
+    const v = inbox.verb(e.kind);
+    const d = e.detailText();
+    return std.fmt.bufPrint(buf, "{s}{s}{s}", .{ v, if (v.len > 0 and d.len > 0) " \u{b7} " else "", d }) catch d;
 }
 
 fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const s = stateOf(self) orelse return;
     const p = window.palette;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
-    const pad = z(look.space.xl);
-    draw.textMid("Notifications", pad, z(N.header_h) / 2, b.w - 2 * pad, z(look.font.body), p.text, .rounded_semibold);
-    if (log.len > 0) {
-        const c = clearRect(b);
-        draw.textMid("Clear", c.x + z(look.space.md), c.y + c.h / 2, c.w, z(look.font.label), p.secondary, .regular);
-    }
-    draw.fillRect(.{ .x = 0, .y = z(N.header_h) - 1, .w = b.w, .h = 1 }, p.text, look.alpha.border);
+    const pad = z(P.list_pad + P.row_pad);
+    const mid = z(N.header_h) / 2;
+    draw.textMid("Notifications", pad, mid, b.w - 2 * pad, z(look.font.body), p.text, .semibold);
     if (log.len == 0) {
-        // Both lines centred under each other; the second wraps instead of being cut.
-        const top = z(N.header_h) + z(look.space.xxxxl) - z(look.space.md);
-        draw.textWrappedCentered("Nothing yet", .{ .x = pad, .y = top, .w = b.w - 2 * pad, .h = z(22) }, z(look.font.body), p.secondary, .regular);
-        draw.textWrappedCentered("A finished agent or one that needs you appears here.", .{ .x = pad, .y = top + z(24), .w = b.w - 2 * pad, .h = z(40) }, z(look.font.label), p.tertiary, .regular);
+        draw.textWrappedCentered(empty_text, .{ .x = pad, .y = z(N.header_h) + z(look.space.xxl), .w = b.w - 2 * pad, .h = z(40) }, z(look.font.label), p.secondary, .regular);
         return;
     }
+    const c = clearRect(b);
+    draw.strokeRound(c, z(6), p.text, look.alpha.border, look.stroke.hairline);
+    draw.textMid("Clear", c.x + z(8), mid, c.w, z(look.font.label), p.text, .regular);
+    if (s.on_clear) draw.focusRing(c, z(6), p);
     const now = fsutil.now();
-    const inset = z(look.space.sm);
-    var k: usize = 0;
-    while (k < visibleRows()) : (k += 1) {
+    for (0..visibleRows()) |k| {
         const i = s.scroll + k;
         const e = log.get(i) orelse break;
-        const y = z(N.header_h) + @as(f64, @floatFromInt(k)) * z(N.row_h);
-        const rect = u.Rect{ .x = inset, .y = y, .w = b.w - 2 * inset, .h = z(N.row_h) };
-        if (s.sel != null and s.sel.? == i) draw.fillRound(rect, z(look.radius.chip), p.surface_hover, 1);
-        const dot_x = rect.x + z(look.space.xl);
-        // A point in the kind's colour; unseen events carry a ring around it.
-        draw.fillDot(dot_x, y + z(N.line1_y), z(N.dot), kindColor(e.kind, p));
-        const x = dot_x + z(look.space.xl);
-        const room = rect.x + rect.w - x - z(look.space.md);
-        const verb = inbox.verb(e.kind);
-        const tw = @min(draw.textWidth(e.titleText(), z(look.font.body), .rounded), room);
-        draw.textMid(e.titleText(), x, y + z(N.line1_y), room, z(look.font.body), p.text, .rounded);
-        if (verb.len > 0 and room - tw > z(40)) draw.textMid(verb, x + tw + z(look.space.md), y + z(N.line1_y), room - tw - z(look.space.md), z(look.font.label), kindColor(e.kind, p), .regular);
+        var fb: sidebar.FaceBuf = .{};
         var ab: [16]u8 = undefined;
-        var line: [200]u8 = undefined;
-        const ago = inbox.agoText(&ab, now, e.at);
-        const text = if (e.detailText().len > 0) (std.fmt.bufPrint(&line, "{s} \u{b7} {s}", .{ e.detailText(), ago }) catch ago) else ago;
-        draw.textMid(text, x, y + z(N.line2_y), room, z(look.font.label), p.tertiary, .regular);
+        var line: [160]u8 = undefined;
+        poprow.row(.{
+            .lead = lead(e, &fb),
+            .title = e.titleText(),
+            .small = small(&line, e),
+            .end = inbox.agoText(&ab, now, e.at),
+            .selected = s.sel == i and !s.on_clear,
+        }, rowRect(s, i, b.w), p);
     }
+}
+
+const empty_text = "Nothing yet. An agent that finishes or needs you appears here.";
+
+/// The tab's own tile with the state the event was about; a bell when the tab is gone.
+fn lead(e: *const inbox.Event, fb: *sidebar.FaceBuf) poprow.Lead {
+    const w = window.byUid(e.win) orelse return .{ .symbol = "bell" };
+    var t = sidebar.faceOf(w, e.tab, fb) orelse return .{ .symbol = "bell" };
+    t.word = switch (e.kind) {
+        .needs_approval => .needs_you,
+        .finished => .done,
+        .notice => .none,
+    };
+    return .{ .tab = t };
+}
+
+fn rowRect(s: *const Ui, i: usize, w: f64) u.Rect {
+    return .{ .x = z(P.list_pad), .y = z(N.header_h) + @as(f64, @floatFromInt(i - s.scroll)) * z(P.row_h), .w = w - 2 * z(P.list_pad), .h = z(P.row_h) };
+}
+
+// VoiceOver
+
+fn words(buf: []u8, e: *const inbox.Event) []const u8 {
+    var line: [160]u8 = undefined;
+    var ab: [16]u8 = undefined;
+    return std.fmt.bufPrint(buf, "{s}, {s}, {s}", .{ e.titleText(), small(&line, e), inbox.agoText(&ab, fsutil.now(), e.at) }) catch e.titleText();
+}
+
+fn say(s: *Ui, first: bool) void {
+    const w = window.byUid(s.uid) orelse return;
+    var b: [320]u8 = undefined;
+    var o = std.Io.Writer.fixed(&b);
+    if (first) o.writeAll("Notifications. ") catch {};
+    var wb: [280]u8 = undefined;
+    o.writeAll(if (s.sel) |i| (if (log.get(i)) |e| words(&wb, e) else "") else if (log.len == 0) empty_text else "") catch {};
+    a11y.announce(w.ns, o.buffered(), !first);
+}
+
+fn axLabel(_: u.Id, _: u.Sel) callconv(.c) u.Id {
+    return u.str("Notifications").value;
+}
+
+fn axChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    const s = stateOf(self) orelse return null;
+    const b = u.obj(self).getProperty(u.Rect, "bounds");
+    if (log.len == 0) return a11y.elements(u.obj(self), &.{.{ .role = a11y.roles.text, .label = empty_text, .rect = b }});
+    var specs: [N.max_rows + 1]a11y.Spec = undefined;
+    var wb: [N.max_rows][280]u8 = undefined;
+    var ids: [N.max_rows][80]u8 = undefined;
+    specs[0] = .{ .role = a11y.roles.button, .label = "Clear", .rect = clearRect(b), .selected = s.on_clear, .ident = "notice:clear" };
+    var n: usize = 1;
+    for (0..visibleRows()) |k| {
+        const i = s.scroll + k;
+        const e = log.get(i) orelse break;
+        specs[n] = .{ .role = a11y.roles.button, .label = words(&wb[k], e), .rect = rowRect(s, i, b.w), .selected = s.sel == i, .ident = identOf(&ids[k], e) };
+        n += 1;
+    }
+    return a11y.elements(u.obj(self), specs[0..n]);
+}
+
+fn axPress(rest: []const u8) void {
+    const s = ui orelse return;
+    if (std.mem.eql(u8, rest, "clear")) return clearAll(s);
+    var b: [80]u8 = undefined;
+    var i: usize = 0;
+    while (log.get(i)) |e| : (i += 1) if (std.mem.eql(u8, identOf(&b, e)["notice:".len..], rest)) return choose(s, i);
+}
+
+/// Names the event itself: rows move down when another one comes in.
+fn identOf(buf: []u8, e: anytype) []const u8 {
+    return std.fmt.bufPrint(buf, "notice:{d}.{d}.{d}.{s}", .{ e.win, e.tab, e.at, @tagName(e.kind) }) catch "notice:";
 }

@@ -9,7 +9,7 @@
 //!   focusTab(win, tab) !void               select, bring the window front
 //!   closeTab(win, tab) !void               no confirmation: a script asked
 //!   renameTab(win, tab, title) !void       empty clears
-//!   sendText(win, pane, text) !void
+//!   sendText(win, pane, text, enter) !void
 //!   themes(a) ![]const []const u8          names
 //!   themeCurrent() ?[]const u8
 //!   themeSet(name) !void                   saves in the MeowTerm config and reloads
@@ -161,11 +161,10 @@ fn run(comptime H: type, host: *H, arena: std.mem.Allocator, req: proto.Request,
         return tabReply(out, req.id, f.tab.id);
     }
     if (is(cmd, "send")) {
-        var text = req.text orelse return error.NoText;
-        if (req.enter) text = try std.fmt.allocPrint(arena, "{s}\r", .{text});
+        const text = req.text orelse return error.NoText;
         const views = try host.windows(arena);
         const target = try findPane(views, req);
-        try host.sendText(target.view.uid, target.pane, text);
+        try host.sendText(target.view.uid, target.pane, text, req.enter);
         try proto.okStart(out, req.id);
         try out.key("pane");
         try out.int(target.pane);
@@ -892,9 +891,10 @@ pub const FakeHost = struct {
         try self.mdl(win).setUserTitle(tab, title);
     }
 
-    fn sendText(self: *FakeHost, _: u64, pane: u64, text: []const u8) !void {
+    fn sendText(self: *FakeHost, _: u64, pane: u64, text: []const u8, enter: bool) !void {
         self.sent_pane = pane;
         try self.sent.appendSlice(self.gpa, text);
+        if (enter) try self.sent.appendSlice(self.gpa, "<return>");
     }
 
     fn themes(_: *FakeHost, _: std.mem.Allocator) ![]const []const u8 {
@@ -1021,7 +1021,7 @@ test "tab.focus, tab.close and send" {
     _ = call(&h, try std.fmt.bufPrint(&buf, "{{\"id\":1,\"cmd\":\"tab.focus\",\"tab\":{d}}}", .{t2.tab}), &out);
     try std.testing.expectEqual(t2.tab, h.a.active);
     _ = call(&h, try std.fmt.bufPrint(&buf, "{{\"id\":2,\"cmd\":\"send\",\"tab\":{d},\"text\":\"ls\",\"enter\":true}}", .{t1.tab}), &out);
-    try std.testing.expectEqualStrings("ls\r", h.sent.items);
+    try std.testing.expectEqualStrings("ls<return>", h.sent.items);
     try std.testing.expectEqual(t1.pane, h.sent_pane);
     // A pane id works too, and a shell of the bottom panel is a pane.
     const shell = try h.a.newShell(null);

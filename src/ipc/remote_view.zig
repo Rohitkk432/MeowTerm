@@ -12,6 +12,8 @@ const types = @import("remote_types.zig");
 const ansi = @import("remote_ansi.zig");
 const gc = @import("ghostty_c");
 const runtime = @import("../ghostty/runtime.zig");
+const theme = @import("../ui/theme.zig");
+const proto = @import("protocol.zig");
 const program = @import("../agent/program.zig");
 const tiles = @import("../ui/tiles.zig");
 
@@ -106,6 +108,40 @@ pub fn rowFor(uid: u64, tab: u64, with_approval: bool) ?Row {
     const t = w.model.tab(tab) orelse return null;
     if (t.kind() != .terminal) return null;
     return rowOf(w, t, with_approval);
+}
+
+/// The window's colours by role, so the phone page looks like the Mac. A built-in theme sends both halves and the phone picks by its
+/// own light or dark setting; any other theme sends the one half it has. Main thread.
+pub fn themeJson(o: *proto.Out) void {
+    var pal = window.palette;
+    if (runtime.activePair()) |pair| {
+        writeRoles(o, "{\"dark\":{", theme.paint(pal, pair.dark.chrome), theme.of(pair.dark.t.bg), theme.of(pair.dark.t.fg));
+        writeRoles(o, ",\"light\":{", theme.paint(pal, pair.light.chrome), theme.of(pair.light.t.bg), theme.of(pair.light.t.fg));
+    } else {
+        pal = runtime.themePalette();
+        writeRoles(o, if (pal.is_light) "{\"light\":{" else "{\"dark\":{", pal, pal.background, pal.text);
+    }
+    o.raw("}") catch return;
+}
+
+fn writeRoles(o: *proto.Out, open: []const u8, p: theme.Palette, bg: theme.Color, fg: theme.Color) void {
+    o.raw(open) catch return;
+    const roles = [_]struct { []const u8, theme.Color }{
+        .{ "ground", p.backdrop },   .{ "surface", p.surface }, .{ "raised", p.surface_raised }, .{ "hover", p.surface_hover },
+        .{ "term", bg },             .{ "termfg", fg },         .{ "text", fg },                 .{ "secondary", p.secondary },
+        .{ "tertiary", p.tertiary }, .{ "accent", p.accent },   .{ "accent_fg", p.accent_fg },   .{ "success", p.success },
+        .{ "warning", p.warning },   .{ "danger", p.danger },   .{ "working", p.working },
+    };
+    var b: [48]u8 = undefined;
+    for (roles, 0..) |r, i| {
+        const v = r[1];
+        o.raw(std.fmt.bufPrint(&b, "{s}\"{s}\":\"#{x:0>2}{x:0>2}{x:0>2}\"", .{ if (i > 0) "," else "", r[0], byte(v.r), byte(v.g), byte(v.b) }) catch continue) catch return;
+    }
+    o.raw("}") catch return;
+}
+
+fn byte(v: f64) u8 {
+    return @intFromFloat(@round(std.math.clamp(v, 0, 1) * 255));
 }
 
 /// The colours of the Mac terminal now, read from the loaded Ghostty config (theme, light/dark pair, user overrides): the same
@@ -236,21 +272,24 @@ pub fn wheel(uid: u64, tab: u64, ticks: i32) bool {
 pub fn typeInto(uid: u64, tab: u64, text: []const u8, enter: bool) bool {
     const w = window.byUid(uid) orelse return false;
     const t = w.model.tab(tab) orelse return false;
-    if (enter) {
-        _ = surfaceOf(w, t.active_pane) orelse return false;
-        agents.typeLine(uid, t.active_pane, text);
-        return true;
-    }
-    const s = surfaceOf(w, t.active_pane) orelse return false;
-    s.sendText(text);
+    _ = surfaceOf(w, t.active_pane) orelse return false;
+    agents.typeText(uid, t.active_pane, text, enter);
     return true;
 }
 
-/// Allow or Deny for an agent's permission prompt. The screen is read again first: a prompt that is gone is not answered.
-pub fn answerApproval(uid: u64, tab: u64, allow: bool) Answer {
-    const row = rowFor(uid, tab, false) orelse return .gone;
+/// Allow, Deny or the numbered answer `pick` for an agent's question. The screen is read again first, in the same main-thread
+/// call as the key press: only the question the phone showed (`asked`) is answered, never one that came after it.
+pub fn answerApproval(uid: u64, tab: u64, allow: bool, pick: u8, asked: []const u8) Answer {
+    const row = rowFor(uid, tab, true) orelse return .gone;
+    if (row.approval_len == 0 or !std.mem.eql(u8, row.approvalText(), asked)) return .not_waiting;
     const w = window.byUid(uid) orelse return .gone;
     const s = surfaceOf(w, row.pane) orelse return .gone;
+    // In a split tab the row speaks of the agent; the digit must not land in a shell beside it.
+    if (!agents.waits(uid, tab, row.pane)) return .not_waiting;
+    if (pick > 0) {
+        s.pressChar('0' + pick);
+        return .ok;
+    }
     const prov: agents.Provider = switch (row.agent) {
         .claude => .claude,
         .kiro => .kiro,
@@ -262,7 +301,7 @@ pub fn answerApproval(uid: u64, tab: u64, allow: bool) Answer {
     switch (prov) {
         // Claude: Return takes the highlighted "1. Yes", Escape cancels. Kiro: y or n. Unverified against live CLIs.
         .claude => if (allow) s.pressKey(36, 0, '\r') else s.pressKey(53, 0, 0),
-        else => s.sendText(if (allow) "y" else "n"),
+        else => s.pressChar(if (allow) 'y' else 'n'),
     }
     return .ok;
 }

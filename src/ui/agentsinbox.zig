@@ -1,7 +1,7 @@
-//! The agent inbox: one popover under the title-row count chip that lists every running agent of every window in four
-//! groups (Needs you, Done, Working, Idle). A click, or Return on the highlighted row, jumps to that agent's tab and pane.
-//! It is read from the agent manager only when it opens and when an agent's state changes while it is open; it owns no
-//! timer. Groups with no agent are not drawn. The popover's state and view are freed in `closedCb`.
+//! The agents popover, under the count in the title row: every running agent of every window. Those that need you come first,
+//! each as a card with its question and one button; then the working, done and idle ones as rows. A click, or Return on the
+//! highlighted one, opens that agent's tab and pane. It is read from the agent manager when it opens and when an agent's state
+//! changes while it is open; it owns no timer. The popover's state and view are freed in `closedCb`.
 const std = @import("std");
 const u = @import("../app/objc_util.zig");
 const objc = u.objc;
@@ -13,20 +13,24 @@ const look = @import("look.zig");
 const draw = @import("draw.zig");
 const window = @import("window.zig");
 const overlay = @import("overlay.zig");
-const ov = @import("overlay_layout.zig");
 const geometry = @import("geometry.zig");
 const theme = @import("theme.zig");
-const agentbar = @import("agentbar.zig");
+const tabdraw = @import("tabdraw.zig");
+const runtime = @import("../ghostty/runtime.zig");
+const poprow = @import("poprow.zig");
+const sidebar = @import("sidebar.zig");
+const keys = @import("keys.zig");
+const a11y = @import("a11y.zig");
 const titlerow = @import("titlerow.zig");
 const rowanim = @import("rowanim.zig");
 const Win = window.Win;
 const gpa = std.heap.c_allocator;
-const N = look.notifications;
+const N = look.agents_pop;
+const P = look.pop;
 
 const max_items = 64;
-/// Lines (rows plus group headings) on screen before the list scrolls.
-const max_lines = 12;
-const head_h: f64 = 24;
+/// Agents whose question is read from their screen; more than this many waiting at once show no question.
+const max_questions = 12;
 
 const Line = struct { head: ?groups.Group = null, item: usize = 0 };
 
@@ -38,7 +42,11 @@ const Ui = struct {
     lines: [max_items + groups.group_count]Line = undefined,
     nlines: usize = 0,
     sel: ?usize = null,
-    scroll: usize = 0,
+    /// Points the list is scrolled down by, and the tallest it may be in this window.
+    scroll: f64 = 0,
+    max_body: f64 = 0,
+    questions: [max_questions][160]u8 = undefined,
+    question_len: [max_questions]u8 = @splat(0),
     /// Glide of a row between groups when its agent's state changes.
     anim: rowanim.Tracker = .{},
 };
@@ -65,6 +73,16 @@ fn load(s: *Ui) void {
     // Keep the highlight on the same agent when rows move.
     const picked: ?u64 = if (s.sel) |i| (if (i < s.nlines and s.lines[i].head == null) itemKey(s.items[s.lines[i].item]) else null) else null;
     s.n = manager.inboxItems(&s.items);
+    // Those that need you are sorted first, so a question's place is its item's place.
+    for (s.items[0..@min(s.n, max_questions)], 0..) |it, i| {
+        s.question_len[i] = 0;
+        if (it.group != .needs_you) continue;
+        // A program's own note says what it waits for.
+        const q = if (it.note_len > 0) it.noteText() else manager.questionIn(it.uid, it.pane, &s.questions[i]);
+        const n = @min(q.len, s.questions[i].len);
+        if (it.note_len > 0) @memcpy(s.questions[i][0..n], q[0..n]);
+        s.question_len[i] = @intCast(n);
+    }
     s.nlines = 0;
     var last: ?groups.Group = null;
     for (s.items[0..s.n], 0..) |it, i| {
@@ -81,10 +99,9 @@ fn load(s: *Ui) void {
         for (s.lines[0..s.nlines], 0..) |ln, li| {
             if (ln.head == null and itemKey(s.items[ln.item]) == k) s.sel = li;
         }
-    } else if (s.sel) |i| if (i >= s.nlines) {
-        s.sel = null;
-    };
-    if (s.scroll + max_lines > s.nlines) s.scroll = if (s.nlines > max_lines) s.nlines - max_lines else 0;
+    }
+    if (s.sel == null) s.sel = stepRow(s, null, 1);
+    s.scroll = std.math.clamp(s.scroll, 0, @max(0, listH(s) - bodyH(s)));
     track(s);
 }
 
@@ -94,22 +111,19 @@ fn itemKey(it: manager.InboxItem) u64 {
 
 /// Tells the glide tracker where every row now sits; a row that changed group glides from its old place.
 fn track(s: *Ui) void {
-    var keys: [max_items]u64 = undefined;
+    var ids: [max_items]u64 = undefined;
     var tops: [max_items]f64 = undefined;
     var n: usize = 0;
-    var y = z(N.header_h);
-    for (s.lines[0..s.nlines]) |ln| {
-        if (ln.head != null) {
-            y += z(head_h);
-            continue;
-        }
-        keys[n] = itemKey(s.items[ln.item]);
+    var y = z(N.head_h);
+    for (s.lines[0..s.nlines], 0..) |ln, i| {
+        defer y += lineH(s, i);
+        if (ln.head != null) continue;
+        ids[n] = itemKey(s.items[ln.item]);
         tops[n] = y;
         n += 1;
-        y += z(N.row_h);
     }
     const now = nowMs();
-    s.anim.retarget(keys[0..n], tops[0..n], now, !overlay.reduceMotion());
+    s.anim.retarget(ids[0..n], tops[0..n], now, !overlay.reduceMotion());
     if (s.anim.active(now) and !ticking) {
         ticking = true;
         u.onMainAfter(40, null, animTick);
@@ -133,25 +147,48 @@ fn animTick(_: ?*anyopaque) callconv(.c) void {
     ticking = false;
 }
 
-fn visibleLines(s: *const Ui) usize {
-    return @min(s.nlines, max_lines);
+fn questionText(s: *const Ui, item: usize) []const u8 {
+    return if (item < max_questions) s.questions[item][0..s.question_len[item]] else "";
 }
 
-fn lineY(s: *const Ui, k: usize) f64 {
-    // `k` is a position on screen; headings are shorter than rows.
-    var y = z(N.header_h);
-    var i: usize = 0;
-    while (i < k) : (i += 1) y += lineH(s, s.scroll + i);
+/// The top of line `i` in the view.
+fn lineY(s: *const Ui, i: usize) f64 {
+    var y = z(N.head_h) - s.scroll;
+    for (0..i) |k| y += lineH(s, k);
     return y;
 }
 
 fn lineH(s: *const Ui, i: usize) f64 {
-    return if (s.lines[i].head != null) z(head_h) else z(N.row_h);
+    const ln = s.lines[i];
+    if (ln.head != null) return z(P.head_h);
+    if (s.items[ln.item].group != .needs_you) return z(P.row_h);
+    return cardH(s, ln.item) + z(2 + 6);
+}
+
+fn cardH(s: *const Ui, item: usize) f64 {
+    return z(2 * N.card_pad + P.tile + look.dialog.button_h) + (if (questionText(s, item).len > 0) z(7 + 16 + 7) else z(P.gap));
+}
+
+fn listH(s: *const Ui) f64 {
+    var h: f64 = 0;
+    for (0..s.nlines) |i| h += lineH(s, i);
+    return h;
+}
+
+fn bodyH(s: *const Ui) f64 {
+    return @min(listH(s), s.max_body);
 }
 
 fn height(s: *const Ui) f64 {
-    if (s.nlines == 0) return z(N.header_h + N.empty_h);
-    return lineY(s, visibleLines(s)) + z(look.space.sm);
+    return z(N.head_h) + (if (s.nlines == 0) z(N.empty_h) else bodyH(s)) + z(P.foot);
+}
+
+/// The box of line `i`: a card stands in from the edges a little more than a row.
+fn lineRect(s: *const Ui, i: usize, w: f64) u.Rect {
+    const ln = s.lines[i];
+    const y = lineY(s, i);
+    if (ln.head == null and s.items[ln.item].group == .needs_you) return .{ .x = z(8), .y = y + z(2), .w = w - z(16), .h = cardH(s, ln.item) };
+    return .{ .x = z(P.list_pad), .y = y, .w = w - 2 * z(P.list_pad), .h = lineH(s, i) };
 }
 
 fn ensureClass() void {
@@ -161,12 +198,16 @@ fn ensureClass() void {
         .{ "drawRect:", drawRect },
         .{ "mouseDown:", mouseDown },
         .{ "mouseMoved:", mouseMoved },
-        .{ "mouseExited:", mouseExited },
         .{ "scrollWheel:", scrollWheel },
         .{ "keyDown:", keyDown },
         .{ "acceptsFirstResponder", yes },
         .{ "acceptsFirstMouse:", yesArg },
+        .{ "isAccessibilityElement", a11y.yes },
+        .{ "accessibilityRole", a11y.roleGroup },
+        .{ "accessibilityLabel", axLabel },
+        .{ "accessibilityChildren", axChildren },
     }, null);
+    a11y.registerPress("inbox:", axPress);
 }
 
 fn yes(_: u.Id, _: u.Sel) callconv(.c) bool {
@@ -191,8 +232,9 @@ fn open(w: *Win) void {
     if (ui) |old| if (window.byUid(old.uid)) |ow| overlay.closePopover(ow.ns);
     const s = gpa.create(Ui) catch return;
     s.* = .{ .uid = w.uid, .content = undefined };
-    load(s);
     const hb = overlay.hostBounds(h);
+    s.max_body = @max(z(P.list_min), hb.h - geometry.titleRowH() - z(N.head_h + P.foot + 24));
+    load(s);
     const pw = @min(z(N.width), hb.w - 2 * z(look.space.md));
     s.content = view_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = pw, .h = height(s) }});
     s.content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(s))));
@@ -201,10 +243,9 @@ fn open(w: *Win) void {
     s.content.msgSend(void, "addTrackingArea:", .{area.value});
     area.msgSend(void, "release", .{}); // the view keeps its own reference
     ui = s;
-    // Right edge lines up with the count chip when it shows, else with Stay Awake.
-    const anchor_btn: geometry.TitleButton = if (geometry.titleButtonW(.waiting) > 0) .waiting else .awake;
-    const anchor = u.Rect{ .x = geometry.titleButtonX(hb.w, anchor_btn), .y = 0, .w = geometry.titleButtonW(anchor_btn), .h = geometry.titleRowH() };
-    const r = ov.popoverRect(.{ .x = anchor.x, .y = anchor.y, .w = anchor.w, .h = anchor.h }, pw, height(s), hb, true);
+    // Right edge lines up with the count when it shows, else with the More button.
+    const anchor = poprow.titleAnchor(hb.w, .waiting);
+    const r = poprow.under(anchor, pw, height(s), hb);
     if (!overlay.showPopover(w.ns, s.content, r, false, s, closedCb)) {
         ui = null;
         s.content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, null)));
@@ -212,7 +253,68 @@ fn open(w: *Win) void {
         gpa.destroy(s);
         return;
     }
+    overlay.setOpener(w.ns, anchor);
     _ = w.ns.msgSend(bool, "makeFirstResponder:", .{s.content.value});
+    say(s, true);
+}
+
+fn title(it: manager.InboxItem) []const u8 {
+    return if (window.byUid(it.uid)) |t| t.model.displayTitle(it.tab) else "";
+}
+
+/// "Add rate limits per API key, needs you 40s, Make this edit to ratelimit.go?".
+fn lineWords(s: *const Ui, i: usize, buf: []u8) []const u8 {
+    const it = s.items[s.lines[i].item];
+    var o = std.Io.Writer.fixed(buf);
+    var ab: [12]u8 = undefined;
+    o.print("{s}, {s}", .{ title(it), groups.groupName(it.group) }) catch {};
+    if (it.since > 0) o.print(" {s}", .{state_mod.elapsedText(&ab, fsutil.now() - it.since)}) catch {};
+    if (it.group == .needs_you and questionText(s, s.lines[i].item).len > 0) o.print(", {s}", .{questionText(s, s.lines[i].item)}) catch {};
+    return o.buffered();
+}
+
+fn say(s: *Ui, first: bool) void {
+    const w = window.byUid(s.uid) orelse return;
+    var b: [400]u8 = undefined;
+    var o = std.Io.Writer.fixed(&b);
+    if (first) o.writeAll("Agents. ") catch {};
+    var lb: [360]u8 = undefined;
+    if (s.sel) |i| o.writeAll(lineWords(s, i, &lb)) catch {} else if (s.nlines == 0) o.writeAll(empty_text) catch {};
+    a11y.announce(w.ns, o.buffered(), !first);
+}
+
+fn axLabel(_: u.Id, _: u.Sel) callconv(.c) u.Id {
+    return u.str("Agents").value;
+}
+
+fn axChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    const s = stateOf(self) orelse return null;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const w = u.obj(self).getProperty(u.Rect, "bounds").w;
+    var specs: std.ArrayList(a11y.Spec) = .empty;
+    if (s.nlines == 0) specs.append(a, .{ .role = a11y.roles.text, .label = empty_text, .rect = .{ .x = 0, .y = z(N.head_h), .w = w, .h = z(N.empty_h) } }) catch {};
+    for (s.lines[0..s.nlines], 0..) |ln, i| {
+        const rect = lineRect(s, i, w);
+        if (ln.head) |g| {
+            specs.append(a, .{ .role = a11y.roles.heading, .label = groups.groupName(g), .rect = rect }) catch {};
+            continue;
+        }
+        const b = a.alloc(u8, 360) catch break;
+        specs.append(a, .{ .role = a11y.roles.button, .label = lineWords(s, i, b), .rect = rect, .selected = s.sel == i, .ident = std.fmt.allocPrint(a, "inbox:{d}.{d}", .{ s.items[ln.item].uid, s.items[ln.item].pane }) catch "" }) catch {};
+    }
+    return a11y.elements(u.obj(self), specs.items);
+}
+
+fn axPress(rest: []const u8) void {
+    const s = ui orelse return;
+    var b: [48]u8 = undefined;
+    for (s.lines[0..s.nlines], 0..) |ln, i| {
+        if (ln.head != null) continue;
+        const it = s.items[ln.item];
+        if (std.mem.eql(u8, rest, std.fmt.bufPrint(&b, "{d}.{d}", .{ it.uid, it.pane }) catch continue)) return choose(s, i);
+    }
 }
 
 fn closedCb(ctx: ?*anyopaque) void {
@@ -242,12 +344,8 @@ pub fn refresh() void {
 }
 
 fn lineAt(s: *const Ui, y: f64) ?usize {
-    if (y < z(N.header_h)) return null;
-    var k: usize = 0;
-    while (k < visibleLines(s)) : (k += 1) {
-        const top = lineY(s, k);
-        if (y >= top and y < top + lineH(s, s.scroll + k)) return s.scroll + k;
-    }
+    if (y < z(N.head_h) or y >= z(N.head_h) + bodyH(s)) return null;
+    for (0..s.nlines) |i| if (y >= lineY(s, i) and y < lineY(s, i) + lineH(s, i)) return i;
     return null;
 }
 
@@ -264,24 +362,16 @@ fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const s = stateOf(self) orelse return;
     var i = lineAt(s, pointOf(self, ev).y);
     if (i != null and s.lines[i.?].head != null) i = null;
-    if (i != s.sel) {
+    if (i != null and i != s.sel) {
         s.sel = i;
         u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
     }
 }
 
-fn mouseExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
-    const s = stateOf(self) orelse return;
-    s.sel = null;
-    u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
-}
-
 fn scrollWheel(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const s = stateOf(self) orelse return;
-    if (s.nlines <= max_lines) return;
-    const d = u.obj(ev).getProperty(f64, "scrollingDeltaY");
-    if (d > 0 and s.scroll > 0) s.scroll -= 1;
-    if (d < 0 and s.scroll + max_lines < s.nlines) s.scroll += 1;
+    const d = u.obj(ev).getProperty(f64, "scrollingDeltaY") * (if (u.obj(ev).getProperty(bool, "hasPreciseScrollingDeltas")) @as(f64, 1) else 12);
+    s.scroll = std.math.clamp(s.scroll - d, 0, @max(0, listH(s) - bodyH(s)));
     u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
 }
 
@@ -306,8 +396,13 @@ fn keyDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
         else => {},
     }
     if (s.sel) |i| {
-        if (i < s.scroll) s.scroll = i;
-        if (i >= s.scroll + max_lines) s.scroll = i + 1 - max_lines;
+        // The heading over the first row of a group scrolls in with it.
+        const above: f64 = if (i > 0 and s.lines[i - 1].head != null) z(P.head_h) else 0;
+        const top = lineY(s, i) - above - z(N.head_h);
+        if (top < 0) s.scroll += top;
+        const past = lineY(s, i) + lineH(s, i) - z(N.head_h) - bodyH(s);
+        if (past > 0) s.scroll += past;
+        say(s, false);
     }
     s.content.msgSend(void, "setNeedsDisplay:", .{true});
 }
@@ -326,66 +421,70 @@ fn choose(s: *Ui, line: usize) void {
     window.bringFront(target);
 }
 
-pub fn groupColor(g: groups.Group, p: theme.Palette) theme.Color {
-    return switch (g) {
-        .needs_you => p.warning,
-        .done => p.success,
-        .working => p.accent,
-        .idle => p.tertiary,
-    };
-}
+const empty_text = "Nothing needs you. Agents that ask a question show up here.";
 
 fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const s = stateOf(self) orelse return;
     const p = window.palette;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
-    const pad = z(look.space.xl);
-    draw.textMid("Agents", pad, z(N.header_h) / 2, b.w - 2 * pad, z(look.font.body), p.text, .rounded_semibold);
-    draw.fillRect(.{ .x = 0, .y = z(N.header_h) - 1, .w = b.w, .h = 1 }, p.text, look.alpha.border);
-    if (s.nlines == 0) {
-        // Both lines centred under each other; the second wraps instead of being cut.
-        const top = z(N.header_h) + z(look.space.xxxxl) - z(look.space.md);
-        draw.textWrappedCentered("No agent is running", .{ .x = pad, .y = top, .w = b.w - 2 * pad, .h = z(22) }, z(look.font.body), p.secondary, .regular);
-        draw.textWrappedCentered("Start Claude, Kiro or Codex in a tab and it appears here.", .{ .x = pad, .y = top + z(24), .w = b.w - 2 * pad, .h = z(40) }, z(look.font.label), p.tertiary, .regular);
-        return;
+    const pad = z(14);
+    draw.textMid("Agents", pad, z(N.head_h / 2 + 3), b.w - 2 * pad, z(look.font.body), p.text, .semibold);
+    if (keys.triggerFor(.jump_waiting)) |t| {
+        var kb: [24]u8 = undefined;
+        var nb: [32]u8 = undefined;
+        _ = poprow.keyBox(std.fmt.bufPrint(&nb, "{s} next", .{keys.formatTrigger(t, &kb)}) catch "", b.w - pad, z(N.head_h / 2 + 3), p);
     }
+    if (s.nlines == 0) return draw.textWrapped(empty_text, .{ .x = pad, .y = z(N.head_h + 8), .w = b.w - 2 * pad, .h = z(N.empty_h) }, z(look.font.body), p.secondary, .regular);
+    draw.saveState();
+    defer draw.restoreState();
+    draw.clipRound(.{ .x = 0, .y = z(N.head_h), .w = b.w, .h = bodyH(s) }, 0);
     const now = fsutil.now();
     const now_ms = nowMs();
-    const inset = z(look.space.sm);
-    var k: usize = 0;
-    while (k < visibleLines(s)) : (k += 1) {
-        const i = s.scroll + k;
-        const y = lineY(s, k);
-        const ln = s.lines[i];
+    for (s.lines[0..s.nlines], 0..) |ln, i| {
+        var rect = lineRect(s, i, b.w);
         if (ln.head) |g| {
-            draw.textMid(groups.groupName(g), pad, y + z(head_h) / 2, b.w - 2 * pad, z(look.font.label), groupColor(g, p), .medium);
+            poprow.heading(groups.groupName(g), rect.x + z(P.row_pad), rect.y, rect.w, if (g == .needs_you) p.warning else p.tertiary);
             continue;
         }
         const it = s.items[ln.item];
-        const dy = s.anim.sample(itemKey(it), now_ms).dy;
-        const rect = u.Rect{ .x = inset, .y = y + dy, .w = b.w - 2 * inset, .h = z(N.row_h) };
-        if (s.sel != null and s.sel.? == i) draw.fillRound(rect, z(look.radius.chip), p.surface_hover, 1);
-        const mark_x = rect.x + z(look.space.xl) + z(7);
-        if (it.provider) |prov| {
-            draw.providerMark(prov, mark_x, rect.y + z(N.row_h) / 2, z(14), groupColor(it.group, p), agentbar.providerColor(prov));
-        } else draw.symbolAt("terminal", mark_x, rect.y + z(N.row_h) / 2, z(14), look.weight.regular, groupColor(it.group, p), 1);
-        const x = mark_x + z(7) + z(look.space.lg);
-        const room = rect.x + rect.w - x - z(look.space.md);
-        const title = if (window.byUid(it.uid)) |t| t.model.displayTitle(it.tab) else "";
-        draw.textMid(title, x, rect.y + z(N.line1_y), room, z(look.font.body), p.text, .rounded);
-        var eb: [12]u8 = undefined;
-        var line: [96]u8 = undefined;
-        // A program's own note wins; else the agent name (or "Terminal" for a pane that only reports a state) and the time.
-        var wb: [48]u8 = undefined;
-        const who0: []const u8 = if (it.provider) |prov| state_mod.nameOf(prov) else "Terminal";
-        const who: []const u8 = if (manager.accountLabelOfSlot(it.acct)) |nm| (std.fmt.bufPrint(&wb, "{s} ({s})", .{ who0, nm }) catch who0) else who0;
-        const lead: []const u8 = if (it.note_len > 0) it.noteText() else who;
-        const text = if (it.since > 0)
-            std.fmt.bufPrint(&line, "{s} \u{b7} {s}", .{ lead, state_mod.elapsedText(&eb, now - it.since) }) catch ""
-        else
-            lead;
-        draw.textMid(text, x, rect.y + z(N.line2_y), room, z(look.font.label), p.tertiary, .regular);
+        rect.y += s.anim.sample(itemKey(it), now_ms).dy;
+        var fb: sidebar.FaceBuf = undefined;
+        var face = (if (window.byUid(it.uid)) |w| sidebar.faceOf(w, it.tab, &fb) else null) orelse continue;
+        face.word = switch (it.group) {
+            .needs_you => .needs_you,
+            .working => .working,
+            .done => .done,
+            .idle => .none,
+        };
+        var ab: [12]u8 = undefined;
+        const age = if (it.since > 0) state_mod.elapsedText(&ab, now - it.since) else "";
+        const on = s.sel == i;
+        if (it.group == .needs_you) {
+            card(face, questionText(s, ln.item), age, on, rect, p);
+            continue;
+        }
+        var sb: [160]u8 = undefined;
+        const login = manager.accountLabelOfSlot(it.acct);
+        const small = if (it.note_len > 0) it.noteText() else if (login) |l| std.fmt.bufPrint(&sb, "{s} \u{b7} {s}", .{ face.rest, l }) catch face.rest else face.rest;
+        poprow.row(.{ .lead = .{ .tab = face }, .title = face.title, .small = small, .end = age, .selected = on }, rect, p);
     }
+}
+
+/// An agent that waits: its tile and title, its question in the terminal's type, and the one button.
+fn card(face: tabdraw.Tab, question: []const u8, age: []const u8, on: bool, r: u.Rect, p: theme.Palette) void {
+    draw.fillRound(r, z(look.corner), p.surface_hover, 1);
+    const pad = z(N.card_pad);
+    const cy = r.y + pad + z(P.tile) / 2;
+    tabdraw.tile(face, tabdraw.Looks.of(&runtime.settings), r.x + pad + z(P.tile) / 2, cy, z(P.tile), true, p.surface_hover, p, look.z(1), 0);
+    const x = r.x + pad + z(P.tile + P.gap);
+    const aw = draw.textWidth(age, z(look.font.caption), .regular);
+    draw.textMid(age, r.x + r.w - pad - aw, cy, aw + 2, z(look.font.caption), p.tertiary, .regular);
+    draw.textMid(face.title, x, cy, r.x + r.w - pad - aw - z(P.gap) - x, z(look.font.body), p.text, .semibold);
+    if (question.len > 0) draw.textMid(question, r.x + pad, r.y + pad + z(P.tile + 7 + 8), r.w - 2 * pad, z(look.font.label), p.secondary, .mono);
+    const bw = draw.textWidth("Open tab", z(look.font.label), .semibold) + 2 * z(12);
+    const br = u.Rect{ .x = r.x + pad, .y = r.y + r.h - pad - z(look.dialog.button_h), .w = bw, .h = z(look.dialog.button_h) };
+    draw.button(br, "Open tab", z(look.font.label), z(look.corner), .primary, false, p);
+    if (on) draw.focusRing(br, z(look.corner), p);
 }
 
 var last_census: groups.Counts = .{};

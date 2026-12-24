@@ -7,7 +7,7 @@
 const std = @import("std");
 
 /// Extra logins beyond the main one. Account 0 is always the main login (`~/.claude` or the environment's folder).
-pub const max_extra = 3;
+pub const max_extra = @import("multi.zig").max_accounts;
 
 pub const Login = struct {
     dir: [256]u8 = undefined,
@@ -311,7 +311,7 @@ test "addMulti keeps the masked email and the start command" {
     l.addMulti("/h/.claude", &m.items[0]);
     try std.testing.expectEqual(@as(u8, 1), l.n);
     try std.testing.expect(l.items[0].multi);
-    try std.testing.expectEqualStrings("so***@example.com", l.items[0].emailText());
+    try std.testing.expectEqualStrings("so\u{2022}\u{2022}\u{2022}\u{2022}@example.com", l.items[0].emailText());
     try std.testing.expectEqualStrings("claude-multi friend", l.items[0].cmdText());
     // the main folder is never added
     l.addMulti("/h/.claude-friend", &m.items[0]);

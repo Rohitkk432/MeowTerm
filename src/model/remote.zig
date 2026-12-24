@@ -567,7 +567,7 @@ pub const Step = enum { todo, done, unknown, failed, busy };
 pub const ChipInput = struct {
     enabled: bool,
     bind_failed: bool,
-    /// The setup state is `ready`, `phone_found` or `paired` (model/remote_setup.zig `isReady`).
+    /// All five setup steps are done (model/remote_setup.zig `doneCount`).
     ready: bool,
     connected: u32,
 };
@@ -583,7 +583,7 @@ pub fn chipState(in: ChipInput) ChipState {
 pub fn chipLabel(buf: []u8, s: ChipState, n: u32) []const u8 {
     return switch (s) {
         .setup => "Phone remote: setup not finished",
-        .ready => "Phone remote: ready, waiting for a phone",
+        .ready => "Phone remote: ready",
         .connected => std.fmt.bufPrint(buf, "Phone remote: {d} device{s} connected", .{ n, if (n == 1) "" else "s" }) catch "Phone remote: connected",
         .failed => "Phone remote: error",
         .off => "Phone remote: off",

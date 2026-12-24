@@ -125,6 +125,9 @@ pub const Action = union(enum) {
     prompt_next,
     mute_tab,
     install_agent_skill,
+    // Panes: appended so the older menu tag codes stay the same. Ghostty owns their keys (`commands.shortcutOf`).
+    split_right,
+    split_down,
 };
 
 pub const MOD_SHIFT: u64 = 1 << 17;
@@ -185,11 +188,12 @@ const defaults = blk: {
         .{ .mods = MOD_CTRL | MOD_SHIFT, .key = "\u{F72D}", .action = .move_tab_down }, // page down
         .{ .mods = MOD_CTRL | MOD_SHIFT, .key = "\u{F72C}", .action = .move_tab_up }, // page up
         .{ .mods = MOD_CMD, .key = "\\", .action = .toggle_sidebar },
+        .{ .mods = MOD_CMD, .key = "b", .action = .collapse_sidebar },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = "\\", .action = .collapse_sidebar },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = "r", .action = .rename_tab },
-        // the reference design opens Settings with Opt+Cmd+,; Cmd+, stays as the usual macOS key.
-        .{ .mods = MOD_CMD | MOD_ALT, .key = ",", .action = .open_settings },
+        // Cmd+, first: menus show the first key of an action, and this is the one of every Mac app.
         .{ .mods = MOD_CMD, .key = ",", .action = .open_settings },
+        .{ .mods = MOD_CMD | MOD_ALT, .key = ",", .action = .open_settings },
         .{ .mods = MOD_CMD, .key = "=", .action = .zoom_in },
         .{ .mods = MOD_CMD | MOD_SHIFT, .key = "=", .action = .zoom_in }, // Cmd++ on a US keyboard
         .{ .mods = MOD_CMD, .key = "-", .action = .zoom_out },
@@ -385,104 +389,188 @@ pub fn actionTitle(a: Action, buf: []u8) []const u8 {
         .quit => "Quit MeowTerm",
         .copy => "Copy",
         .paste => "Paste",
-        .new_tab => "New Tab",
-        .close_pane => "Close Tab",
-        .reopen_tab => "Reopen Closed Tab",
-        .new_window => "New Terminal Window",
-        .close_window => "Close Window",
-        .next_tab => "Show Next Tab",
-        .prev_tab => "Show Previous Tab",
-        .goto_tab => |n| std.fmt.bufPrint(buf, "Go to Tab {d}", .{n}) catch "Go to Tab",
-        .move_tab_up => "Move Tab Left",
-        .move_tab_down => "Move Tab Right",
-        .toggle_sidebar => "Toggle Sidebar",
-        .collapse_sidebar => "Collapse Sidebar",
-        .rename_tab => "Rename Tab",
-        .new_group => "New Group",
-        .close_tab => "Close Tab",
+        .new_tab => "New tab",
+        .close_pane => "Close tab",
+        .reopen_tab => "Reopen closed tab",
+        .new_window => "New terminal window",
+        .close_window => "Close window",
+        .next_tab => "Show next tab",
+        .prev_tab => "Show previous tab",
+        .goto_tab => |n| std.fmt.bufPrint(buf, "Go to tab {d}", .{n}) catch "Go to tab",
+        .move_tab_up => "Move tab left",
+        .move_tab_down => "Move tab right",
+        .toggle_sidebar => "Toggle sidebar",
+        .collapse_sidebar => "Show tabs as icons",
+        .rename_tab => "Rename tab",
+        .new_group => "New group",
+        .close_tab => "Close tab",
         .open_themes => "Themes",
-        .reload_config => "Reload Configuration",
-        .focus_sidebar => "Focus Sidebar",
-        .focus_pane => "Focus Terminal",
-        .open_folder => "Open Folder",
-        .toggle_panel => "Show or Hide Terminal",
-        .new_panel_shell => "New Terminal",
-        .rename_panel_shell => "Rename Terminal",
+        .reload_config => "Reload configuration",
+        .focus_sidebar => "Focus sidebar",
+        .focus_pane => "Focus terminal",
+        .open_folder => "Open folder",
+        .toggle_panel => "Show or hide terminal",
+        .new_panel_shell => "New terminal",
+        .rename_panel_shell => "Rename terminal",
         .open_settings => "Settings",
-        .zoom_in => "Zoom In",
-        .zoom_out => "Zoom Out",
-        .zoom_reset => "Actual Size",
-        .open_welcome => "New Window",
-        .history_toggle => "History",
-        .stop_agent => "Stop Agent",
-        .reload_agent => "Reload Tab",
-        .stay_awake => "Stay Awake",
-        .jump_waiting => "Go to Waiting Agent",
-        .close_idle_agents => "Close Idle Agents",
-        .command_palette => "Command Palette",
-        .toggle_pin => "Pin or Unpin Tab",
+        .zoom_in => "Zoom in",
+        .zoom_out => "Zoom out",
+        .zoom_reset => "Actual size",
+        .open_welcome => "New window",
+        .history_toggle => "Resume a past chat",
+        .stop_agent => "Stop agent",
+        .reload_agent => "Reload tab",
+        .stay_awake => "Stay awake",
+        .jump_waiting => "Go to the agent that waits",
+        .close_idle_agents => "Close idle agents",
+        .command_palette => "Command palette",
+        .toggle_pin => "Pin or unpin tab",
         .open_notifications => "Notifications",
-        .open_agents_inbox => "Agents Inbox",
-        .open_usage => "Usage\u{2026}",
-        .resize_mode => "Resize Panes",
-        .prompt_prev => "Jump to Previous Prompt",
-        .prompt_next => "Jump to Next Prompt",
-        .mute_tab => "Mute or Unmute Tab Notifications",
-        .install_agent_skill => "Install the MeowTerm Skill for Agents\u{2026}",
-        .open_agent_welcome => "Welcome to Agents\u{2026}",
-        .send_selection => "Send Selection to Agent",
-        .save_preset => "Save Workspace as Preset",
-        .check_updates => "Check for Updates",
-        .quick_open => "Go to File",
-        .go_to_line => "Go to Line",
+        .open_agents_inbox => "Agents",
+        .open_usage => "Usage",
+        .resize_mode => "Resize panes",
+        .prompt_prev => "Jump to previous prompt",
+        .prompt_next => "Jump to next prompt",
+        .mute_tab => "Mute or unmute tab notifications",
+        .install_agent_skill => "Install the MeowTerm skill for agents\u{2026}",
+        .open_agent_welcome => "Welcome to agents\u{2026}",
+        .send_selection => "Send selection to agent",
+        .save_preset => "Save workspace as preset",
+        .check_updates => "Check for updates",
+        .quick_open => "Go to file",
+        .go_to_line => "Go to line",
         .save => "Save",
-        .save_all => "Save All",
-        .toggle_auto_save => "Auto Save",
-        .toggle_comment => "Toggle Comment",
-        .new_board => "New Board",
-        .split_tile_right => "Split Tile Right",
-        .split_tile_down => "Split Tile Down",
-        .zoom_tile => "Zoom Tile",
-        .tile_to_tab => "Move Tile to Its Own Tab",
-        .focus_tile_up => "Focus Tile Above",
-        .focus_tile_down => "Focus Tile Below",
-        .focus_tile_left => "Focus Tile Left",
-        .focus_tile_right => "Focus Tile Right",
+        .save_all => "Save all",
+        .toggle_auto_save => "Auto save",
+        .toggle_comment => "Toggle comment",
+        .new_board => "New board",
+        .split_tile_right => "Split tile right",
+        .split_tile_down => "Split tile down",
+        .zoom_tile => "Zoom tile",
+        .tile_to_tab => "Move tile to its own tab",
+        .focus_tile_up => "Focus tile above",
+        .focus_tile_down => "Focus tile below",
+        .focus_tile_left => "Focus tile left",
+        .focus_tile_right => "Focus tile right",
         .find_open => "Find",
         .find_replace => "Replace",
-        .find_next => "Find Next",
-        .find_prev => "Find Previous",
-        .find_selection => "Use Selection for Find",
-        .board_undo => "Undo Layout",
-        .board_redo => "Redo Layout",
-        .density_up => "Tile Bigger",
-        .density_down => "Tile Smaller",
-        .swap_tile_up => "Swap Tile with the One Above",
-        .swap_tile_down => "Swap Tile with the One Below",
-        .swap_tile_left => "Swap Tile with the One on the Left",
-        .swap_tile_right => "Swap Tile with the One on the Right",
-        .boundary_up => "Move Tile's Top Edge",
-        .boundary_down => "Move Tile's Bottom Edge",
-        .boundary_left => "Move Tile's Left Edge",
-        .boundary_right => "Move Tile's Right Edge",
-        .section_boundary_up => "Move Section's Top Edge",
-        .section_boundary_down => "Move Section's Bottom Edge",
-        .section_boundary_left => "Move Section's Left Edge",
-        .section_boundary_right => "Move Section's Right Edge",
+        .find_next => "Find next",
+        .find_prev => "Find previous",
+        .find_selection => "Use selection for find",
+        .board_undo => "Undo layout",
+        .board_redo => "Redo layout",
+        .density_up => "Tile bigger",
+        .density_down => "Tile smaller",
+        .swap_tile_up => "Swap tile with the one above",
+        .swap_tile_down => "Swap tile with the one below",
+        .swap_tile_left => "Swap tile with the one on the left",
+        .swap_tile_right => "Swap tile with the one on the right",
+        .boundary_up => "Move tile's top edge",
+        .boundary_down => "Move tile's bottom edge",
+        .boundary_left => "Move tile's left edge",
+        .boundary_right => "Move tile's right edge",
+        .section_boundary_up => "Move section's top edge",
+        .section_boundary_down => "Move section's bottom edge",
+        .section_boundary_left => "Move section's left edge",
+        .section_boundary_right => "Move section's right edge",
         .fold_region => "Fold",
         .unfold_region => "Unfold",
-        .shift_lines_right => "Shift Lines Right",
-        .shift_lines_left => "Shift Lines Left",
-        .select_line => "Select Line",
-        .delete_lines => "Delete Lines",
-        .move_lines_up => "Move Lines Up",
-        .move_lines_down => "Move Lines Down",
-        .copy_lines_up => "Copy Lines Up",
-        .copy_lines_down => "Copy Lines Down",
-        .toggle_wrap => "Toggle Word Wrap",
-        .toggle_source => "Show Preview or Source",
+        .shift_lines_right => "Shift lines right",
+        .shift_lines_left => "Shift lines left",
+        .select_line => "Select line",
+        .delete_lines => "Delete lines",
+        .move_lines_up => "Move lines up",
+        .move_lines_down => "Move lines down",
+        .copy_lines_up => "Copy lines up",
+        .copy_lines_down => "Copy lines down",
+        .toggle_wrap => "Toggle word wrap",
+        .toggle_source => "Show preview or source",
+        .split_right => "Split right",
+        .split_down => "Split down",
         .none => "Unbound",
     };
+}
+
+/// The SF Symbol of an action's family, for the palette: every action that opens something new shares one, every zoom, and so on.
+pub fn symbolOf(a: Action) [:0]const u8 {
+    return switch (a) {
+        .new_tab, .new_group, .new_panel_shell => "plus",
+        .new_window, .open_welcome => "macwindow.badge.plus",
+        .split_right, .split_tile_right => "rectangle.split.2x1",
+        .split_down, .split_tile_down => "rectangle.split.1x2",
+        .toggle_sidebar, .collapse_sidebar, .focus_sidebar => "sidebar.left",
+        .open_settings, .reload_config => "gearshape",
+        .open_themes => "paintpalette",
+        .reopen_tab, .board_undo => "arrow.uturn.backward",
+        .board_redo => "arrow.uturn.forward",
+        .history_toggle => "clock",
+        .quit, .close_pane, .close_tab, .close_window, .close_idle_agents => "xmark",
+        .stop_agent => "stop.circle",
+        .reload_agent, .check_updates => "arrow.clockwise",
+        .next_tab, .prev_tab, .goto_tab, .move_tab_up, .move_tab_down => "arrow.left.arrow.right",
+        .jump_waiting, .open_agents_inbox, .send_selection, .open_agent_welcome, .install_agent_skill => "sparkles",
+        .open_notifications => "bell",
+        .mute_tab => "bell.slash",
+        .stay_awake => "cup.and.saucer",
+        .open_usage => "gauge.with.dots.needle.33percent",
+        .toggle_pin => "pin",
+        .rename_tab, .rename_panel_shell => "pencil",
+        .toggle_panel, .focus_pane, .prompt_prev, .prompt_next => "terminal",
+        .open_folder => "folder",
+        .save, .save_all, .toggle_auto_save, .save_preset => "square.and.arrow.down",
+        .zoom_in => "plus.magnifyingglass",
+        .zoom_out => "minus.magnifyingglass",
+        .zoom_reset, .quick_open, .find_open, .find_replace, .find_next, .find_prev, .find_selection, .command_palette => "magnifyingglass",
+        .copy, .paste => "doc.on.clipboard",
+        .new_board, .zoom_tile, .tile_to_tab => "square.grid.2x2",
+        .focus_tile_up, .focus_tile_down, .focus_tile_left, .focus_tile_right => "scope",
+        .density_up, .density_down, .resize_mode => "arrow.up.left.and.arrow.down.right",
+        .swap_tile_up, .swap_tile_down, .swap_tile_left, .swap_tile_right => "arrow.triangle.swap",
+        .boundary_up, .boundary_down, .boundary_left, .boundary_right => "arrow.up.and.down.and.arrow.left.and.right",
+        .section_boundary_up, .section_boundary_down, .section_boundary_left, .section_boundary_right => "arrow.up.and.down.and.arrow.left.and.right",
+        .go_to_line, .toggle_comment, .fold_region, .unfold_region, .shift_lines_right, .shift_lines_left, .select_line, .delete_lines, .move_lines_up, .move_lines_down, .copy_lines_up, .copy_lines_down, .toggle_wrap, .toggle_source => "text.alignleft",
+        .none => "questionmark",
+    };
+}
+
+pub const max_listed = @typeInfo(Action).@"union".field_names.len;
+
+/// Every action the palette lists: the whole enum, first the ones used most. Left out are the palette itself, a freed key, the
+/// numbered tabs (the open tabs are rows of their own) and the second "Close tab".
+pub fn listed(buf: *[max_listed]Action) []const Action {
+    const first = [_]Action{ .new_tab, .split_right, .history_toggle, .split_down, .jump_waiting, .open_agents_inbox, .open_settings, .reopen_tab };
+    var n: usize = 0;
+    for (first) |a| {
+        buf[n] = a;
+        n += 1;
+    }
+    inline for (comptime std.meta.fieldNames(Action)) |name| {
+        if (@FieldType(Action, name) != void) continue;
+        const a = @unionInit(Action, name, {});
+        const skip = switch (a) {
+            .none, .command_palette, .close_tab => true,
+            else => for (first) |f| {
+                if (std.meta.eql(f, a)) break true;
+            } else false,
+        };
+        if (!skip) {
+            buf[n] = a;
+            n += 1;
+        }
+    }
+    return buf[0..n];
+}
+
+test "the palette's table holds every action with a title, once" {
+    var buf: [max_listed]Action = undefined;
+    const all = listed(&buf);
+    // Every member but the four named in `listed`.
+    try std.testing.expectEqual(buf.len - 4, all.len);
+    for (all, 0..) |a, i| {
+        var tb: [32]u8 = undefined;
+        try std.testing.expect(actionTitle(a, &tb).len > 0);
+        for (all[i + 1 ..]) |b| try std.testing.expect(!std.meta.eql(a, b));
+    }
 }
 
 /// A trigger as the reference design's Shortcuts page shows it: modifiers in the order ⌃⌥⇧⌘, then the key.
@@ -494,7 +582,7 @@ pub fn formatTrigger(t: Trigger, buf: []u8) []const u8 {
         n += mk.s.len;
     };
     const k = t.key();
-    const name: []const u8 = if (std.mem.eql(u8, k, "\t")) "⇥" else if (std.mem.eql(u8, k, " ")) "Space" else if (std.mem.eql(u8, k, "\r")) "↩" else if (std.mem.eql(u8, k, "\u{F72C}")) "Page Up" else if (std.mem.eql(u8, k, "\u{F72D}")) "Page Down" else k;
+    const name: []const u8 = if (std.mem.eql(u8, k, "\t")) "⇥" else if (std.mem.eql(u8, k, " ")) "Space" else if (std.mem.eql(u8, k, "\r")) "↩" else if (std.mem.eql(u8, k, "\u{F700}")) "↑" else if (std.mem.eql(u8, k, "\u{F701}")) "↓" else if (std.mem.eql(u8, k, "\u{F702}")) "←" else if (std.mem.eql(u8, k, "\u{F703}")) "→" else if (std.mem.eql(u8, k, "\u{F72C}")) "Page Up" else if (std.mem.eql(u8, k, "\u{F72D}")) "Page Down" else k;
     const room = buf.len - n;
     const take = @min(name.len, room);
     @memcpy(buf[n..][0..take], name[0..take]);
@@ -617,6 +705,8 @@ pub fn parseAction(text: []const u8) ParseError!Action {
         .{ "focus_tile_down", .focus_tile_down },
         .{ "focus_tile_left", .focus_tile_left },
         .{ "focus_tile_right", .focus_tile_right },
+        .{ "split_right", .split_right },
+        .{ "split_down", .split_down },
         .{ "find_open", .find_open },
         .{ "board_undo", .board_undo },
         .{ "board_redo", .board_redo },
@@ -681,6 +771,7 @@ test lookup {
     try std.testing.expectEqual(Action.toggle_pin, lookup(MOD_CMD | MOD_ALT, "p").?);
     // A real keyboard reports the shifted symbol.
     try std.testing.expectEqual(Action.collapse_sidebar, lookup(MOD_CMD | MOD_SHIFT, "|").?);
+    try std.testing.expectEqual(Action.collapse_sidebar, lookup(MOD_CMD, "b").?);
     try std.testing.expectEqual(Action.next_tab, lookup(MOD_CMD | MOD_SHIFT, "}").?);
     try std.testing.expectEqual(Action.reload_config, lookup(MOD_CMD | MOD_SHIFT, "<").?);
 }
@@ -760,8 +851,8 @@ test "look phase actions: settings, zoom and their default keys" {
     // The reference design's New Window: Opt+Cmd+1 opens Welcome; Cmd+1 stays Go to Tab 1.
     try std.testing.expectEqual(Action.open_welcome, lookup(MOD_CMD | MOD_ALT, "1").?);
     try std.testing.expectEqual(MOD_CMD | MOD_ALT, triggerFor(.open_welcome).?.mods);
-    // The menu shows the first trigger: Opt+Cmd+,.
-    try std.testing.expectEqual(MOD_CMD | MOD_ALT, triggerFor(.open_settings).?.mods);
+    // The menu shows the first trigger: Cmd+,.
+    try std.testing.expectEqual(MOD_CMD, triggerFor(.open_settings).?.mods);
 }
 
 test "shortcut text puts the modifiers in the reference design's order" {
@@ -769,8 +860,9 @@ test "shortcut text puts the modifiers in the reference design's order" {
     try std.testing.expectEqualStrings("⌃⌥⇧⌘T", formatTrigger(Trigger.make(MOD_CMD | MOD_SHIFT | MOD_ALT | MOD_CTRL, "t"), &b));
     try std.testing.expectEqualStrings("⌘,", formatTrigger(Trigger.make(MOD_CMD, ","), &b));
     try std.testing.expectEqualStrings("⌃⇥", formatTrigger(Trigger.make(MOD_CTRL, "\t"), &b));
+    try std.testing.expectEqualStrings("⌘↑", formatTrigger(Trigger.make(MOD_CMD, "\u{F700}"), &b));
     var t: [32]u8 = undefined;
-    try std.testing.expectEqualStrings("Go to Tab 3", actionTitle(.{ .goto_tab = 3 }, &t));
+    try std.testing.expectEqualStrings("Go to tab 3", actionTitle(.{ .goto_tab = 3 }, &t));
     rebuild(&.{});
     for (entries()) |e| try std.testing.expect(isDefault(e));
 }

@@ -20,8 +20,12 @@ const overlay = @import("overlay.zig");
 const agentbar = @import("agentbar.zig");
 const statusbar = @import("statusbar.zig");
 const agents = @import("../agent/manager.zig");
-const program = @import("../agent/program.zig");
-const fsutil = @import("../agent/fsutil.zig");
+const agent_state = @import("../agent/state.zig");
+const gitwatch = @import("../agent/gitwatch.zig");
+const calmrow = @import("../model/calmrow.zig");
+const commands = @import("commands.zig");
+const rename = @import("rename.zig");
+const a11y = @import("a11y.zig");
 const geometry = @import("geometry.zig");
 const look = @import("look.zig");
 const themes = @import("themes.zig");
@@ -75,6 +79,8 @@ pub const Win = struct {
     /// The 28 point strip under the terminal: launch buttons, or the agent bar (ui/agentbar.zig).
     agent_view: objc.Object = undefined,
     agent_height: f64 = 0,
+    /// The control of the agent bar the keyboard is on, counted from the left; null while the keyboard is somewhere else.
+    agent_kbd: ?usize = null,
     panel_focus: bool = false,
     panel_drag: bool = false,
     /// Shell command lines for panes whose surface does not exist yet (`meow tab new -- cmd`).
@@ -114,8 +120,14 @@ pub const Win = struct {
         return t.active_pane;
     }
 
+    /// The sidebar shows bare icons: because that is the chosen look, or because Cmd-B flipped it. In the icon look the flip shows
+    /// the names.
+    pub fn rail(self: *const Win) bool {
+        return self.collapsed != (runtime.settings.sidebar_rows == .icons);
+    }
+
     pub fn currentWidth(self: *const Win) f64 {
-        return if (self.collapsed) look.z(collapsed_width) else self.sidebar_width;
+        return if (self.rail()) look.z(collapsed_width) else self.sidebar_width;
     }
 };
 
@@ -141,18 +153,15 @@ pub const CapState = struct {
     win: *Win,
     view: objc.Object,
     pane: ws.Id = 0,
-    text: [200]u8 = undefined,
-    len: usize = 0,
+    /// The agent, program or file in the pane.
+    name: [120]u8 = undefined,
+    name_len: usize = 0,
+    /// The branch of an agent's folder.
+    branch: [80]u8 = undefined,
+    branch_len: usize = 0,
     active: bool = false,
-    /// The agent in the pane: its logo is drawn before the text.
-    agent: ?agents.Provider = null,
-    /// What the agent in the pane is doing, for the dot; null for a plain pane.
-    state: ?@import("../agent/state.zig").RowState = null,
-    /// The agent finished a turn lately (a green dot instead of a grey one while idle).
-    done: bool = false,
-    /// The pane's folder, short, drawn grey at the right when there is room.
-    path: [64]u8 = undefined,
-    path_len: usize = 0,
+    mark: ?draw.Mark = null,
+    hover: bool = false,
 };
 
 pub var wins: std.ArrayList(*Win) = .empty;
@@ -166,6 +175,7 @@ pub fn beginQuit() void {
     quitting = true;
 }
 
+var window_class: ?objc.Class = null;
 var delegate_class: ?objc.Class = null;
 var container_class: ?objc.Class = null;
 var divider_class: ?objc.Class = null;
@@ -396,11 +406,14 @@ pub fn layout(w: *Win) void {
     w.cap_used = 0;
     eachTab(w, layoutTab, {});
     for (w.dividers.items[@min(w.div_used, w.dividers.items.len)..]) |d| d.view.msgSend(void, "setHidden:", .{true});
-    for (w.captions.items[@min(w.cap_used, w.captions.items.len)..]) |cp| cp.view.msgSend(void, "setHidden:", .{true});
+    for (w.captions.items[@min(w.cap_used, w.captions.items.len)..]) |cp| {
+        cp.hover = false; // no exit event comes for a hidden view
+        cp.view.msgSend(void, "setHidden:", .{true});
+    }
 }
 
-// Pane captions. A strip `look.split.caption_h` tall above each pane of a split: the folder, the agent or the
-// running command. A click on it focuses the pane. The pool grows as tabs need it and hides what a layout leaves unused.
+// Pane captions. A strip `look.split.caption_h` tall above each pane of a split: the agent's state and name, or the running program.
+// A click on it focuses the pane. The pool grows as tabs need it and hides what a layout leaves unused.
 
 fn capFlipped(_: u.Id, _: u.Sel) callconv(.c) bool {
     return true;
@@ -413,38 +426,37 @@ fn capState(self: u.Id) ?*CapState {
     return if (st.win.dead) null else st;
 }
 
-/// Fills `c` for `pane`; true when anything it shows changed.
+/// Fills `cs` for a pane; true when anything it shows changed.
 fn fillCaption(w: *Win, t: *ws.Tab, pane_id: ws.Id, cs: *CapState) bool {
     const pane = t.panes.find(pane_id) orelse return false;
-    var name: []const u8 = "";
-    var agent: ?agents.Provider = null;
-    var title: []const u8 = "";
-    switch (pane.kind) {
-        .file => name = if (pane.path) |p| std.fs.path.basename(p) else "",
-        else => {
-            name = if (pane.cwd) |d| std.fs.path.basename(d) else "";
-            title = pane.title orelse "";
-            agent = agents.providerOfPane(w, pane_id);
-        },
-    }
-    var tb: [200]u8 = undefined;
-    const text = if (pane.kind == .file) name else panecap.text(&tb, name, title, if (agent) |a| @import("../agent/state.zig").nameOf(a) else null);
+    const agent = if (pane.kind == .file) null else agents.providerOfPane(w, pane_id);
+    const name = if (pane.kind == .file)
+        std.fs.path.basename(pane.path orelse "")
+    else if (agent) |a|
+        agent_state.nameOf(a)
+    else
+        calmrow.shellTitle(agents.programOfPane(w, pane_id), pane.title orelse "");
+    var branch: []const u8 = "";
+    if (agent != null) if (pane.cwd) |cwd| {
+        gitwatch.touch(cwd, false);
+        if (gitwatch.lookup(cwd)) |g| branch = g.branch;
+    };
+    const mark: ?draw.Mark = if (agents.paneState(w, pane_id)) |st| switch (st) {
+        .needs_you => .needs_you,
+        .working => .working,
+        else => if (runtime.settings.pane_caption_state and agents.paneDone(w, pane_id)) .done else null,
+    } else null;
     const active = pane_id == t.active_pane;
-    const pstate = agents.paneState(w, pane_id);
-    const pdone = pstate != null and pstate.? == .idle and agents.paneDone(w, pane_id);
-    var pbuf: [64]u8 = undefined;
-    const short = if (pane.kind == .file) "" else program.shortPath(&pbuf, pane.cwd orelse "", fsutil.home());
-    const same = cs.pane == pane_id and cs.active == active and cs.agent == agent and cs.state == pstate and cs.done == pdone and std.mem.eql(u8, cs.text[0..cs.len], text) and std.mem.eql(u8, cs.path[0..cs.path_len], short);
-    if (same) return false;
+    const n = name[0..@min(name.len, cs.name.len)];
+    const br = branch[0..@min(branch.len, cs.branch.len)];
+    if (cs.pane == pane_id and cs.active == active and cs.mark == mark and std.mem.eql(u8, cs.name[0..cs.name_len], n) and std.mem.eql(u8, cs.branch[0..cs.branch_len], br)) return false;
     cs.pane = pane_id;
     cs.active = active;
-    cs.agent = agent;
-    cs.state = pstate;
-    cs.done = pdone;
-    cs.path_len = short.len;
-    @memcpy(cs.path[0..short.len], short);
-    cs.len = @min(text.len, cs.text.len);
-    @memcpy(cs.text[0..cs.len], text[0..cs.len]);
+    cs.mark = mark;
+    cs.name_len = n.len;
+    @memcpy(cs.name[0..n.len], n);
+    cs.branch_len = br.len;
+    @memcpy(cs.branch[0..br.len], br);
     return true;
 }
 
@@ -455,6 +467,9 @@ fn placeCaption(w: *Win, t: *ws.Tab, pane_id: ws.Id, rect: panes.Rect, h: f64, c
         const st = gpa.create(CapState) catch return;
         st.* = .{ .win = w, .view = view };
         view.setInstanceVariable("mt_win", objc.Object.fromId(@as(u.Id, @ptrCast(st))));
+        const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
+            .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), view.value, @as(?*anyopaque, null) });
+        view.msgSend(void, "addTrackingArea:", .{area.value});
         w.container.msgSend(void, "addSubview:", .{view.value});
         w.captions.append(gpa, st) catch return;
     }
@@ -475,50 +490,110 @@ fn refreshCaptions(w: *Win) void {
     }
 }
 
+/// The close button at the right end, shown while the pointer is over the caption.
+fn capClose(b: u.Rect) u.Rect {
+    const d = look.z(20);
+    return .{ .x = b.w - look.z(6) - d, .y = (b.h - d) / 2, .w = d, .h = d };
+}
+
 fn capDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const st = capState(self) orelse return;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
-    draw.fillRect(b, palette.surface, 1);
-    draw.fillRect(.{ .x = 0, .y = b.h - look.stroke.hairline, .w = b.w, .h = look.stroke.hairline }, palette.text, look.alpha.border);
-    var x = look.z(look.space.lg);
+    draw.fillRect(b, palette.background, 1);
+    var x = look.z(look.space.xl);
     const cy = b.h / 2;
-    if (st.agent) |a| {
-        const d = look.z(look.font.caption);
-        draw.providerMark(a, x + d / 2, cy, d, if (st.active) palette.text else palette.tertiary, palette.tertiary);
+    const fs = look.z(look.font.caption);
+    if (st.mark) |m| {
+        const d = look.z(look.tab.end_mark);
+        draw.stateMark(m, x + d / 2, cy, d, 0, palette, palette.background, sidebar.arcTurn());
         x += d + look.z(look.space.sm);
+        if (m == .working and !cap_ticking and !overlay.reduceMotion() and u.windowShown(st.win.ns)) {
+            cap_ticking = true;
+            u.onMainAfter(sidebar.anim_ms, null, capTick);
+        }
     }
-    // A dot for the agent's state: amber when it waits for you, the provider's colour while it works. No timer: it redraws
-    // only when the state changes.
-    var right = b.w - look.z(look.space.lg);
-    if (st.state) |s| if (s == .needs_you or s == .working) {
-        const col = if (s == .needs_you) palette.warning else agentbar.providerColor(st.agent orelse .claude);
-        right -= look.z(8);
-        draw.fillDot(right + look.z(4), cy, look.z(8), col);
-        right -= look.z(look.space.md);
-    } else if (s == .idle and runtime.settings.pane_caption_state) {
-        // 2d-A: an idle agent has a dot too, green for a turn that ended lately, grey otherwise.
-        right -= look.z(8);
-        draw.fillDot(right + look.z(4), cy, look.z(8), if (st.done) palette.success else palette.tertiary);
-        right -= look.z(look.space.md);
+    const close = capClose(b);
+    const right = if (st.hover) close.x - look.z(look.space.sm) else b.w - look.z(look.space.lg);
+    const name = st.name[0..st.name_len];
+    const nw = @min(draw.textWidth(name, fs, .semibold) + 1, @max(0, right - x));
+    draw.textMid(name, x, cy, nw, fs, if (st.active) palette.text else palette.tertiary, .semibold);
+    const bx = x + nw + look.z(look.space.md);
+    if (st.branch_len > 0 and right - bx > look.z(30)) draw.textMid(st.branch[0..st.branch_len], bx, cy, right - bx, fs, palette.tertiary, .regular);
+    if (st.active) draw.fillRect(.{ .x = x, .y = b.h - look.z(look.split.caption_underline), .w = nw, .h = look.z(look.split.caption_underline) }, palette.accent, 1);
+    if (st.hover) {
+        draw.fillRound(close, look.z(5), palette.surface_hover, 1);
+        draw.symbolAt("xmark", close.x + close.w / 2, cy, look.z(look.font.glyph_close), look.weight.bold, palette.secondary, 1);
+    }
+}
+
+var cap_ticking = false;
+
+/// Turns the arc of a working agent's caption. It ends by itself: a caption without the mark does not ask for the next frame.
+fn capTick(_: ?*anyopaque) callconv(.c) void {
+    cap_ticking = false;
+    for (wins.items) |w| for (w.captions.items[0..@min(w.cap_used, w.captions.items.len)]) |cp| {
+        if (cp.mark != null and cp.mark.? == .working) cp.view.msgSend(void, "setNeedsDisplay:", .{true});
     };
-    const tw = draw.textWidth(st.text[0..st.len], look.z(look.font.caption), .regular);
-    draw.textMid(st.text[0..st.len], x, cy, @max(0, right - x), look.z(look.font.caption), palette.tertiary, .regular);
-    // The folder in grey after the text, when 60 points are left for it.
-    const px = x + tw + look.z(look.space.lg);
-    if (st.path_len > 0 and right - px > look.z(60)) draw.textCut(st.path[0..st.path_len], .head, px, cy, right - px, look.z(look.font.caption), palette.tertiary.mix(0.35, palette.background));
-    if (st.active) {
-        const uh = look.split.caption_underline;
-        draw.fillRect(.{ .x = 0, .y = b.h - uh, .w = b.w, .h = uh }, palette.accent, 1);
-    }
 }
 
-fn capMouseDown(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+fn capHover(self: u.Id, on: bool) void {
     const st = capState(self) orelse return;
-    if (st.win.surfaces.get(st.pane)) |s| return focus.surface(s.view);
-    if (st.win.files.get(st.pane)) |fv| fileview.focus(fv);
+    if (st.hover == on) return;
+    st.hover = on;
+    st.view.msgSend(void, "setNeedsDisplay:", .{true});
 }
 
-// Divider overlays. A divider is 1 pt wide in the layout; the overlay is 7 pt so it can be grabbed.
+fn capEntered(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    capHover(self, true);
+}
+
+fn capExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    capHover(self, false);
+}
+
+fn capMouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const st = capState(self) orelse return;
+    const p = u.obj(self).msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
+    if (p.x >= capClose(u.obj(self).getProperty(u.Rect, "bounds")).x) return commands.closePaneUser(st.win, st.pane);
+    focusPaneId(st.win, st.pane);
+}
+
+fn focusPaneId(w: *Win, pane: ws.Id) void {
+    if (w.surfaces.get(pane)) |s| return focus.surface(s.view);
+    if (w.files.get(pane)) |fv| fileview.focus(fv);
+}
+
+fn capAxLabel(_: u.Id, _: u.Sel) callconv(.c) u.Id {
+    return u.str("Pane").value;
+}
+
+/// The pane's name, which a press moves the keyboard to, and its close button. VoiceOver has the button without a hover.
+fn capAxChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    const st = capState(self) orelse return null;
+    const b = u.obj(self).getProperty(u.Rect, "bounds");
+    const close = capClose(b);
+    var lb: [260]u8 = undefined;
+    const word = if (st.mark) |m| switch (m) {
+        .needs_you => ", needs you",
+        .working => ", working",
+        .done => ", done",
+    } else "";
+    const label = std.fmt.bufPrint(&lb, "{s}{s}{s}{s}", .{ st.name[0..st.name_len], word, if (st.branch_len > 0) ", " else "", st.branch[0..st.branch_len] }) catch st.name[0..st.name_len];
+    var ib: [2][64]u8 = undefined;
+    return a11y.elements(u.obj(self), &.{
+        .{ .role = a11y.roles.button, .label = label, .rect = .{ .x = 0, .y = 0, .w = close.x, .h = b.h }, .selected = st.active, .ident = std.fmt.bufPrint(&ib[0], "caption:{d}:f{d}", .{ st.win.uid, st.pane }) catch "" },
+        .{ .role = a11y.roles.button, .label = "Close pane (\u{2318}W)", .rect = close, .ident = std.fmt.bufPrint(&ib[1], "caption:{d}:x{d}", .{ st.win.uid, st.pane }) catch "" },
+    });
+}
+
+fn capAxPress(rest: []const u8) void {
+    var it = std.mem.splitScalar(u8, rest, ':');
+    const w = byUid(std.fmt.parseInt(u64, it.next() orelse return, 10) catch return) orelse return;
+    const what = it.next() orelse return;
+    if (what.len < 2) return;
+    const pane = std.fmt.parseInt(ws.Id, what[1..], 10) catch return;
+    if (what[0] == 'x') commands.closePaneUser(w, pane) else focusPaneId(w, pane);
+}
 
 const grab = look.split.grab;
 
@@ -802,14 +877,31 @@ pub fn dividerRatio(w: *Win, i: usize) ?f32 {
     return if (n.* == .split) n.split.ratio else null;
 }
 
+/// The settings that decide where things are, as one number.
+fn layoutKey() u64 {
+    const s = &runtime.settings;
+    var h = std.hash.Wyhash.init(1);
+    std.hash.autoHash(&h, .{ s.vertical_tabs, s.sidebar_rows, s.tab_state, s.tab_needs, s.tab_open, s.agent_bar_size, s.status_bar, s.pane_captions });
+    return h.final();
+}
+
+var layout_key: u64 = 0;
+
 /// Colours, window appearance and sidebar follow the palette after a config reload.
 pub fn refreshTheme() void {
     look.setLight(palette.is_light);
     // The light or dark look that matches the theme's background, so menus and controls agree.
     const ap = u.cls("NSAppearance").msgSend(objc.Object, "appearanceNamed:", .{u.str(if (palette.is_light) "NSAppearanceNameAqua" else "NSAppearanceNameDarkAqua").value});
+    // The menu, Settings and an edit of the config file all end here, so this is where a change of the layout is seen.
+    const key = layoutKey();
+    if (key != layout_key) {
+        layout_key = key;
+        for (wins.items) |w| rename.finish(w, true);
+        relayoutAll();
+    }
     for (wins.items) |w| {
         w.ns.msgSend(void, "setAppearance:", .{ap.value});
-        w.ns.msgSend(void, "setBackgroundColor:", .{draw.col(palette.backdrop, 1).value});
+        w.ns.msgSend(void, "setBackgroundColor:", .{draw.col(palette.sidebar, 1).value});
         styleCards(w);
         titlerow.redraw(w);
         w.split.msgSend(void, "setNeedsDisplay:", .{true});
@@ -821,6 +913,11 @@ pub fn refreshTheme() void {
     }
     themes.refresh();
     settings_ui.refresh();
+}
+
+/// The sidebar and the tabs on top are two layouts: with the tabs on top there is never a sidebar.
+pub fn sideShown(w: *const Win) bool {
+    return w.sidebar_visible and runtime.settings.vertical_tabs;
 }
 
 /// The title row and the split view take their sizes from the zoom (R4).
@@ -836,9 +933,12 @@ pub fn layoutRoot(w: *Win) void {
     w.status_view.msgSend(void, "setFrame:", .{u.Rect{ .x = 0, .y = 0, .w = b.w, .h = sb }});
     w.status_view.msgSend(void, "setHidden:", .{sb == 0});
     const bottom = if (sb > 0) sb else inset;
-    w.split.msgSend(void, "setFrame:", .{u.Rect{ .x = inset, .y = bottom, .w = @max(0, b.w - 2 * inset), .h = @max(0, b.h - th - r - bottom) }});
+    // The sidebar goes to the window's edge, and its rows keep their own distance from it.
+    const left = if (sideShown(w)) 0 else inset;
+    w.split.msgSend(void, "setFrame:", .{u.Rect{ .x = left, .y = bottom, .w = @max(0, b.w - left - inset), .h = @max(0, b.h - th - r - bottom) }});
     styleCards(w);
     downloads_ui.place(w);
+    rename.relayout(w);
 }
 
 /// The sidebar and the terminal column are rounded cards with a hairline edge (radius.panel, 14 at 100 percent).
@@ -846,6 +946,9 @@ fn styleCards(w: *Win) void {
     const edge = draw.col(palette.text, look.alpha.border).getProperty(?*anyopaque, "CGColor");
     // S1: the sidebar is the window's ground (no card, no border); only the terminal column is a card, without a line.
     const calm = runtime.settings.calm_card;
+    // The ground of the whole window: the row on top and the sidebar draw it themselves, the gaps round the card show this.
+    w.root.msgSend(void, "setWantsLayer:", .{true});
+    w.root.getProperty(objc.Object, "layer").msgSend(void, "setBackgroundColor:", .{draw.col(palette.sidebar, 1).getProperty(?*anyopaque, "CGColor")});
     for ([_]objc.Object{ w.side, w.column }, 0..) |v, i| {
         v.msgSend(void, "setWantsLayer:", .{true});
         const l = v.getProperty(objc.Object, "layer");
@@ -884,8 +987,12 @@ pub fn placeShadows(w: *Win) void {
 /// After a zoom change: every window lays out again at the new scale.
 pub fn relayoutAll() void {
     for (wins.items) |w| {
-        layoutRoot(w);
+        // An open hover card has the old size and place; the next move of the pointer opens it again.
+        overlay.hideCard(w.ns);
+        w.side_state.hover_mon = false;
         applySidebar(w);
+        rebuildRows(w);
+        tabstrip.reveal(w);
         titlerow.redraw(w);
         statusbar.redraw(w);
         panel.layoutColumn(w);
@@ -896,12 +1003,20 @@ pub fn relayoutAll() void {
     }
 }
 
-/// The settings window changed `sidebar-visible`, `sidebar-width` or `sidebar-collapsed`: every window follows.
+/// Another look of the sidebar rows was chosen: every window shows that look, and keeps its width.
+pub fn rowsChosen() void {
+    for (wins.items) |w| {
+        w.collapsed = false;
+        applySidebar(w);
+    }
+    save();
+}
+
+/// The settings window changed `sidebar-visible` or `sidebar-width`: every window follows.
 pub fn applySettings() void {
     for (wins.items) |w| {
         w.sidebar_visible = runtime.settings.sidebar_visible;
         w.sidebar_width = std.math.clamp(runtime.settings.sidebar_width, min_sidebar, max_sidebar);
-        w.collapsed = runtime.settings.sidebar_collapsed;
         applySidebar(w);
         titlerow.redraw(w);
         tabstrip.reveal(w);
@@ -917,7 +1032,9 @@ fn updateTitle(w: *Win) void {
 }
 
 pub fn focusActive(w: *Win) void {
-    if (w.side_state.editing != null or w.side_state.kbd) return;
+    // A tab that changes behind an open popup must not take the keyboard from it.
+    if (overlay.isOpen(w.ns)) return;
+    if (w.side_state.editing != null or w.side_state.kbd or w.title_state.kbd != null or w.agent_kbd != null) return;
     if (w.panel_focus and w.model.panel.visible) {
         if (w.surfaces.get(w.model.panel.active)) |s| return focus.surface(s.view);
     }
@@ -953,8 +1070,21 @@ pub fn chrome(w: *Win) void {
 /// Keyboard focus to the active terminal (`focus_pane`).
 pub fn focusPane(w: *Win) void {
     w.side_state.kbd = false;
+    w.title_state.kbd = null;
+    w.agent_kbd = null;
     sidebar.redraw(w);
     focusActive(w);
+}
+
+pub fn rebuildRows(w: *Win) void {
+    w.rows.clearRetainingCapacity();
+    // While a type-to-find query is typed the sidebar lists only the matching tabs.
+    w.model.rowsMatching(&w.rows, w.side_state.findText()) catch {};
+    sidebar.arrange(w);
+    sidebar.reload(w);
+    // The renamed tab may have moved, or it may be gone.
+    if (w.side_state.editing) |e| if (if (e.is_group) w.model.group(e.id) == null else w.model.tab(e.id) == null) return rename.finish(w, false);
+    rename.relayout(w);
 }
 
 /// Call after every model change.
@@ -962,10 +1092,7 @@ pub fn changed(w: *Win) void {
     if (w.dead) return;
     sync(w);
     panel.layoutColumn(w);
-    w.rows.clearRetainingCapacity();
-    // While a type-to-find query is typed the sidebar lists only the matching tabs.
-    w.model.rowsMatching(&w.rows, w.side_state.findText()) catch {};
-    sidebar.reload(w);
+    rebuildRows(w);
     updateTitle(w);
     tabstrip.reveal(w);
     titlerow.redraw(w);
@@ -974,6 +1101,7 @@ pub fn changed(w: *Win) void {
     ports.maybeRefresh(w);
     keymode.follow(w);
     @import("notifications.zig").pruneMuted(w);
+    toast.prune(w);
     save();
 }
 
@@ -986,7 +1114,7 @@ fn metaOf(w: *Win) persist.Meta {
         .h = f.h,
         .sidebar_visible = w.sidebar_visible,
         .sidebar_width = w.sidebar_width,
-        .collapsed = w.collapsed,
+        .collapsed = w.rail(), // what is shown, so the choice in Settings can change while the app is closed
     };
 }
 
@@ -1026,6 +1154,8 @@ pub fn setPaneTitle(s: *Surface, title: []const u8) void {
 pub fn setPaneCwd(s: *Surface, cwd: []const u8) void {
     const w = winOf(s) orelse return;
     w.model.setPaneCwd(s.pane, cwd) catch return;
+    // One-line rows stand under the name of their project, which may be another one now.
+    if (runtime.settings.sidebar_rows == .one_line and !w.side_state.dragging) rebuildRows(w);
     chrome(w);
     save();
 }
@@ -1054,8 +1184,8 @@ pub fn paneFocused(s: *Surface) void {
 pub fn applySidebar(w: *Win) void {
     w.adjusting = true;
     defer w.adjusting = false;
-    // R7: the tabs are in the title row when "Vertical tabs" is off, and the sidebar is not there.
-    const side = w.sidebar_visible and runtime.settings.vertical_tabs;
+    const side = sideShown(w);
+    layoutRoot(w);
     w.side.msgSend(void, "setHidden:", .{!side});
     if (side) w.split.msgSend(void, "setPosition:ofDividerAtIndex:", .{ w.currentWidth(), @as(i64, 0) });
     w.split.msgSend(void, "adjustSubviews", .{});
@@ -1081,22 +1211,23 @@ fn shouldAdjust(self: u.Id, _: u.Sel, split: u.Id, view: u.Id) callconv(.c) bool
 
 fn constrainMin(self: u.Id, _: u.Sel, _: u.Id, proposed: f64, _: i64) callconv(.c) f64 {
     const w = winFrom(self) orelse return proposed;
-    return if (w.collapsed) look.z(collapsed_width) else @max(proposed, min_sidebar);
+    return if (w.rail()) look.z(collapsed_width) else @max(proposed, min_sidebar);
 }
 
 fn constrainMax(self: u.Id, _: u.Sel, _: u.Id, proposed: f64, _: i64) callconv(.c) f64 {
     const w = winFrom(self) orelse return proposed;
-    return if (w.collapsed) look.z(collapsed_width) else @min(proposed, max_sidebar);
+    return if (w.rail()) look.z(collapsed_width) else @min(proposed, max_sidebar);
 }
 
 fn didResizeSubviews(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     const w = winFrom(self) orelse return;
     placeShadows(w);
-    if (w.adjusting or w.collapsed or !w.sidebar_visible) return;
+    if (w.adjusting or w.rail() or !w.sidebar_visible or !runtime.settings.vertical_tabs) return;
     const width = w.side.getProperty(u.Rect, "frame").w;
     if (width >= min_sidebar and width != w.sidebar_width) {
         w.sidebar_width = width;
         sidebar.redraw(w);
+        titlerow.redraw(w);
     }
 }
 
@@ -1104,8 +1235,10 @@ fn containerResize(self: u.Id, _: u.Sel, _: u.Size) callconv(.c) void {
     if (winFrom(self)) |w| panel.layoutColumn(w);
 }
 
-/// The gap between the sidebar card and the terminal card: the panel inset, in the backdrop colour.
-fn splitThickness(_: u.Id, _: u.Sel) callconv(.c) f64 {
+/// The gap between the sidebar and the terminal card, in the ground's colour; none while there is no sidebar.
+fn splitThickness(self: u.Id, _: u.Sel) callconv(.c) f64 {
+    const subs = u.obj(self).getProperty(objc.Object, "subviews");
+    if (subs.msgSend(u64, "count", .{}) > 0 and subs.msgSend(objc.Object, "objectAtIndex:", .{@as(u64, 0)}).getProperty(bool, "isHidden")) return 0;
     return look.z(look.space.panel_inset);
 }
 
@@ -1155,7 +1288,9 @@ fn windowShouldClose(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) bool {
     };
     if (!busy) return true;
     // The question is drawn inside the window; the close itself follows the answer.
-    overlay.confirm(w.ns, "Close this window?", "A process is still running in it. Closing the window ends the process.", "Close", true, @ptrFromInt(w.uid), closeWindowConfirmed, null);
+    var bb: [900]u8 = undefined;
+    const body = @import("commands.zig").workBody(&bb, w, false);
+    overlay.ask(w.ns, .{ .title = "Close this window?", .body = if (body.len > 0) body else "Work is still running. Closing stops it.", .buttons = &.{} }, "Keep open", "Close window", true, @ptrFromInt(w.uid), closeWindowConfirmed, null);
     return false;
 }
 
@@ -1228,7 +1363,7 @@ fn fullScreenChanged(self: u.Id, enter: bool) void {
     w.fullscreen = enter;
     watchReveal(self, w, enter);
     setReveal(w, if (enter) measureReach(w) else 0);
-    // The strip starts 10 in, not 82, while the traffic lights are away.
+    // The row starts at the window's edge while the traffic lights are away.
     tabstrip.reveal(w);
     titlerow.redraw(w);
 }
@@ -1265,6 +1400,7 @@ fn windowWillClose(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     if (save_pending and !quitting) saveNow();
     watchReveal(self, w, false);
     u.log("window closing, empty={}", .{w.empty_close});
+    rename.finish(w, true);
     w.dead = true;
     overlay.forget(w.ns);
     agents.windowClosed(w);
@@ -1313,6 +1449,17 @@ pub fn closeEmpty(w: *Win) void {
     w.ns.msgSend(void, "close", .{});
 }
 
+/// Two things every view would have to do by itself: a press outside a rename field saves the name, and Escape puts back a tab that
+/// is being dragged, while the terminal still has the keyboard.
+fn sendEvent(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    if (fromNs(self)) |w| switch (u.obj(ev).getProperty(u64, "type")) {
+        1, 3, 25 => if (w.side_state.editing != null and !rename.holds(w, u.obj(ev).getProperty(u.Point, "locationInWindow"))) rename.finish(w, true),
+        10 => if (u.obj(ev).getProperty(u16, "keyCode") == 53 and (sidebar.cancelDrag(w) or tabstrip.cancelDrag(w))) return,
+        else => {},
+    };
+    u.obj(self).msgSendSuper(u.cls("NSWindow"), void, "sendEvent:", .{ev});
+}
+
 fn defineClasses() void {
     if (delegate_class != null) return;
     delegate_class = u.defineClass("NSObject", "MTWinDelegate", "mt_win", .{
@@ -1332,6 +1479,8 @@ fn defineClasses() void {
         .{ "splitView:constrainMaxCoordinate:ofSubviewAt:", constrainMax },
         .{ "splitViewDidResizeSubviews:", didResizeSubviews },
     }, null);
+    window_class = u.defineClass("NSWindow", "MTWindow", null, .{.{ "sendEvent:", sendEvent }}, null);
+    a11y.registerPress("caption:", capAxPress);
     // The line between the sidebar and the content is the foreground colour at 9 percent (3.4 row 30).
     split_class = u.defineClass("NSSplitView", "MTSplit", null, .{
         .{ "dividerColor", splitDividerColor },
@@ -1345,6 +1494,13 @@ fn defineClasses() void {
         .{ "isFlipped", capFlipped },
         .{ "drawRect:", capDraw },
         .{ "mouseDown:", capMouseDown },
+        .{ "mouseEntered:", capEntered },
+        .{ "mouseMoved:", capEntered },
+        .{ "mouseExited:", capExited },
+        .{ "isAccessibilityElement", a11y.yes },
+        .{ "accessibilityRole", a11y.roleGroup },
+        .{ "accessibilityLabel", capAxLabel },
+        .{ "accessibilityChildren", capAxChildren },
         .{ "acceptsFirstMouse:", divAcceptsFirstMouse },
     }, null);
     divider_class = u.defineClass("NSView", "MTDivider", "mt_win", .{
@@ -1389,24 +1545,24 @@ pub fn openIn(restored: ?persist.Restored, folder: ?[]const u8) !*Win {
     if (restored == null) {
         // Config defaults apply to a window that has no saved state of its own.
         meta.sidebar_visible = runtime.settings.sidebar_visible;
-        meta.collapsed = runtime.settings.sidebar_collapsed;
+        meta.collapsed = runtime.settings.sidebar_rows == .icons;
         meta.sidebar_width = runtime.settings.sidebar_width;
         const off: f64 = 28 * @as(f64, @floatFromInt(wins.items.len));
         meta.x += off;
         meta.y -= off;
     }
-    if (meta.w < 360 or meta.h < 300) meta = .{};
+    if (meta.w < 360 or meta.h < 300) meta = .{ .collapsed = meta.collapsed };
     var frame = u.Rect{ .x = meta.x, .y = meta.y, .w = meta.w, .h = meta.h };
     if (!onScreen(frame)) frame = .{ .x = 200, .y = 200, .w = look.window.default_w, .h = look.window.default_h };
 
     // titled | closable | miniaturizable | resizable | full size content view: the title bar is
     // hidden and the 40 point title row (ui/titlerow.zig) takes its place (M2).
-    const ns = u.cls("NSWindow").msgSend(objc.Object, "alloc", .{})
+    const ns = window_class.?.msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithContentRect:styleMask:backing:defer:", .{ frame, @as(u64, 15 | (1 << 15)), @as(u64, 2), false });
     ns.msgSend(void, "setTitle:", .{u.str("MeowTerm").value});
     ns.msgSend(void, "setTitlebarAppearsTransparent:", .{true});
     ns.msgSend(void, "setTitleVisibility:", .{@as(i64, 1)}); // hidden
-    ns.msgSend(void, "setBackgroundColor:", .{draw.col(palette.backdrop, 1).value});
+    ns.msgSend(void, "setBackgroundColor:", .{draw.col(palette.sidebar, 1).value});
     ns.msgSend(void, "setReleasedWhenClosed:", .{false});
     ns.msgSend(void, "setMinSize:", .{u.Size{ .w = look.window.min_w, .h = look.window.min_h }});
 
@@ -1435,7 +1591,7 @@ pub fn openIn(restored: ?persist.Restored, folder: ?[]const u8) !*Win {
         .model = if (restored) |r| r.win else ws.Window.init(gpa),
         .sidebar_visible = meta.sidebar_visible,
         .sidebar_width = std.math.clamp(meta.sidebar_width, min_sidebar, max_sidebar),
-        .collapsed = meta.collapsed,
+        .collapsed = meta.collapsed != (runtime.settings.sidebar_rows == .icons),
     };
     next_uid += 1;
     if (restored == null) {
@@ -1515,7 +1671,7 @@ fn writeState(name: []const u8, bytes: []const u8) void {
     _ = paths.writeAll(p, bytes);
 }
 
-fn recordRecent(path: []const u8) void {
+pub fn recordRecent(path: []const u8) void {
     const old = readState("state.json");
     defer if (old) |o| gpa.free(o);
     const fresh = recents.add(gpa, old orelse "", path) catch return;

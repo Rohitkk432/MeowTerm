@@ -162,7 +162,12 @@ pub fn deleteShell(w: *Win, pane: ws.Id) void {
         if (s.needsConfirm()) {
             const req = gpa.create(ShellReq) catch return;
             req.* = .{ .uid = w.uid, .pane = pane };
-            return overlay.confirm(w.ns, "Close this terminal?", "A process is still running in it. Closing it ends the process.", "Close", true, req, deleteConfirmed, deleteDeclined);
+            var arena = std.heap.ArenaAllocator.init(gpa);
+            defer arena.deinit();
+            var work: std.ArrayList(@import("../model/closewords.zig").Work) = .empty;
+            @import("commands.zig").workIn(w, &.{pane}, arena.allocator(), &work);
+            var bb: [300]u8 = undefined;
+            return overlay.ask(w.ns, .{ .title = "Close this terminal?", .body = @import("../model/closewords.zig").body(&bb, work.items, false), .buttons = &.{} }, "Keep open", "Close", true, req, deleteConfirmed, deleteDeclined);
         }
     }
     removeShell(w, pane);

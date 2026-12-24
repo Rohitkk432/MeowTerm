@@ -294,7 +294,9 @@ fn hitView(ns: objc.Object, p: u.Point) u.Id {
     return ns.getProperty(objc.Object, "contentView").msgSend(u.Id, "hitTest:", .{p});
 }
 
+/// A view that handles its own mouse events. A text field of ours is a stock field underneath and only takes the keyboard.
 fn isMT(v: objc.Object) bool {
+    if (v.msgSend(bool, "isKindOfClass:", .{u.cls("NSTextField").value})) return false;
     return std.mem.startsWith(u8, u.utf8(v.msgSend(objc.Object, "className", .{})), "MT");
 }
 
@@ -500,18 +502,11 @@ fn titleButtons(a: std.mem.Allocator, w: *Win, h: f64, list: *std.ArrayList(Elem
     const b = tv.getProperty(u.Rect, "bounds");
     // The row lays itself out as it draws (folder name, tab strip): do the same before reading the buttons.
     _ = titlerow.sync(w, b.w, b.h);
-    const size = look.z(look.title_row.button);
-    const top = (b.h - size) / 2;
-    if (titlerow.plusInSidebar(w)) {
-        const sb = w.side.getProperty(u.Rect, "bounds");
-        const bs = look.z(look.sidebar.strip_button);
-        const r = topLeft(w.side.msgSend(u.Rect, "convertRect:toView:", .{ u.Rect{ .x = geometry.plusButtonX(sb.w), .y = look.z(look.sidebar.strip_top), .w = bs, .h = bs }, @as(?*anyopaque, null) }), h);
-        try list.append(a, .{ .name = "title:new_tab", .role = "titlebutton", .cls = "MTSidebar", .ident = "", .x = r.x, .y = r.y, .w = r.w, .h = r.h });
-    }
-    inline for (.{ geometry.TitleButton.new_tab, geometry.TitleButton.settings, geometry.TitleButton.history, geometry.TitleButton.awake }) |btn| {
-        const r = topLeft(tv.msgSend(u.Rect, "convertRect:toView:", .{ u.Rect{ .x = geometry.titleButtonX(b.w, btn), .y = top, .w = size, .h = size }, @as(?*anyopaque, null) }), h);
+    // The strip's own elements come with VoiceOver's; these are the buttons by a fixed name.
+    inline for (comptime std.enums.values(geometry.TitleButton)) |btn| if (geometry.titleButtonW(btn) > 0) {
+        const r = topLeft(tv.msgSend(u.Rect, "convertRect:toView:", .{ u.Rect{ .x = geometry.titleButtonX(b.w, btn), .y = 0, .w = geometry.titleButtonW(btn), .h = b.h }, @as(?*anyopaque, null) }), h);
         try list.append(a, .{ .name = "title:" ++ @tagName(btn), .role = "titlebutton", .cls = "MTTitleRow", .ident = "", .x = r.x, .y = r.y, .w = r.w, .h = r.h });
-    }
+    };
 }
 
 fn num(o: *proto.Out, v: f64) !void {
@@ -603,9 +598,9 @@ fn state(a: std.mem.Allocator, out: *proto.Out) !void {
         try out.key("pane");
         try out.int(w.activePane() orelse 0);
         try out.key("sidebar_w");
-        try num(out, w.currentWidth());
+        try num(out, if (window.sideShown(w)) w.side.getProperty(u.Rect, "bounds").w else 0);
         try out.key("sidebar_visible");
-        try out.boolean(w.sidebar_visible and !w.collapsed);
+        try out.boolean(window.sideShown(w));
         try out.key("panel");
         try out.boolean(w.model.panel.visible);
     }

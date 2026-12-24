@@ -2098,13 +2098,14 @@ fn fieldFont() objc.Object {
 fn makeField(fv: *FileView, tag: i64, placeholder: []const u8) objc.Object {
     const f = field_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = 100, .h = 18 }});
     f.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(fv))));
-    f.msgSend(void, "setPlaceholderString:", .{u.strn(placeholder).value});
     f.msgSend(void, "setBezeled:", .{false});
     f.msgSend(void, "setDrawsBackground:", .{false});
     f.msgSend(void, "setFocusRingType:", .{@as(u64, 1)});
     f.msgSend(void, "setTag:", .{tag});
     f.msgSend(void, "setUsesSingleLineMode:", .{true});
     f.msgSend(void, "setDelegate:", .{bar_delegate.?.value});
+    f.msgSend(void, "setFont:", .{fieldFont().value});
+    draw.placeholder(f, placeholder, window.palette);
     return f;
 }
 

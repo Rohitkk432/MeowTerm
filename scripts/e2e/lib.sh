@@ -64,18 +64,24 @@ win_id() { # the key terminal window when no title is given
   if [ -z "${1:-}" ]; then state | jq -r '.window // empty'; else state | jq -r --arg t "$1" '[.windows[]|select(.title|contains($t))][0].number // empty'; fi
 }
 
+# Without the Screen Recording permission screencapture writes nothing. The app then draws its own window (test.shot).
+CAPTURE_OK=1
 shot() { # NAME [WINTITLE] -> $OUT/shots/NAME.png via screencapture -l (window only, no shadow, silent)
   local id
   id=$(win_id "${2:-}")
   [ -z "$id" ] && { CHECK_ERR="${CHECK_ERR}no window for shot $1; "; return; }
   sleep_ms 350
   local try
-  for try in 1 2 3 4; do
+  [ "$CAPTURE_OK" = 1 ] && for try in 1 2 3; do
     /usr/sbin/screencapture -l "$id" -o -x "$OUT/shots/$1.png" 2>/dev/null
     [ -s "$OUT/shots/$1.png" ] && break
     sleep_ms 600
   done
-  [ -s "$OUT/shots/$1.png" ] || CHECK_ERR="${CHECK_ERR}screencapture failed for $1; "
+  if [ ! -s "$OUT/shots/$1.png" ]; then
+    [ "$CAPTURE_OK" = 1 ] && { CAPTURE_OK=0; echo "  screencapture is not permitted here: pictures are drawn by the app"; }
+    mt "$(jq -nc --arg p "$OUT/shots/$1.png" --arg w "${2:-}" '{cmd:"test.shot",path:$p,win:$w}')" >/dev/null
+  fi
+  [ -s "$OUT/shots/$1.png" ] || CHECK_ERR="${CHECK_ERR}no picture for $1; "
   CHECK_SHOTS="${CHECK_SHOTS}$1.png "
 }
 
@@ -124,7 +130,7 @@ dismiss_dialog() { # BUTTON-LABEL
 reset_ui() {
   local s
   key escape; key escape
-  dismiss_dialog Cancel
+  dismiss_dialog 'Keep.*'
   for t in "Settings" "Welcome" "MeowTerm"; do
     local id
     id=$(state | jq -r --arg t "$t" '[.windows[]|select(.title==$t)][0].number // empty')

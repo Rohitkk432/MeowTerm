@@ -150,6 +150,8 @@ pub const Tab = struct {
     needs_since: i64 = 0,
     /// When the last turn ended (a turn of `min_turn_s` or more); 0 until one ends. The inbox's Done group reads it.
     finished_at: i64 = 0,
+    /// How long that turn took, in seconds.
+    turn_secs: i64 = 0,
 
     pub fn isWorking(self: *const Tab) bool {
         return if (self.reading) |r| r.working else false;
@@ -189,6 +191,7 @@ pub fn step(tab: *Tab, new_in: ?Reading, now: i64) Events {
         if (prev_working and tab.turn_since > 0 and now - tab.turn_since >= min_turn_s) {
             ev.finished = true;
             tab.finished_at = now;
+            tab.turn_secs = now - tab.turn_since;
         }
         if (prev_working) tab.turn_since = 0;
         if (prev_working or tab.idle_since == 0) tab.idle_since = now;
@@ -235,6 +238,38 @@ pub fn screenNeedsApproval(p: Provider, screen: []const u8) bool {
         }
     }
     return ask and yes;
+}
+
+/// The question an agent asks on its screen, short enough for one line: "Do you want to make this edit to a.go?" gives
+/// "Make this edit to a.go?". The last line that ends with a question mark, "" when there is none.
+pub fn questionOf(screen: []const u8, buf: []u8) []const u8 {
+    var found: []const u8 = "";
+    var it = std.mem.splitScalar(u8, screen, '\n');
+    while (it.next()) |l| {
+        // Kiro and some of Claude's dialogs stand in a frame.
+        const t = std.mem.trim(u8, l, " \t\r\u{2502}\u{2503}|");
+        const q = std.mem.indexOfScalar(u8, t, '?') orelse continue;
+        const tail = std.mem.trim(u8, t[q + 1 ..], " ");
+        // "Allow this action? (y/n)" asks too; a question mark inside a sentence or an address does not.
+        if (q > 3 and (tail.len == 0 or tail[0] == '(' or tail[0] == '[')) found = t[0 .. q + 1];
+    }
+    for ([_][]const u8{ "Do you want to ", "Would you like to " }) |p| if (std.mem.startsWith(u8, found, p)) {
+        found = found[p.len..];
+    };
+    var n = @min(found.len, buf.len);
+    while (n > 0 and n < found.len and found[n] & 0xC0 == 0x80) n -= 1;
+    @memcpy(buf[0..n], found[0..n]);
+    if (n > 0) buf[0] = std.ascii.toUpper(buf[0]);
+    return buf[0..n];
+}
+
+test questionOf {
+    var b: [60]u8 = undefined;
+    try std.testing.expectEqualStrings("Make this edit to a.go?", questionOf("Read a.go?x=1\n Do you want to make this edit to a.go?\n 1. Yes\n 2. No\n", &b));
+    try std.testing.expectEqualStrings("Allow this action?", questionOf("\u{2502} Allow this action? [y/n/t] \u{2502}\n", &b));
+    try std.testing.expectEqualStrings("", questionOf("Done.\n> \n", &b));
+    var small: [6]u8 = undefined;
+    try std.testing.expectEqualStrings("Run it", questionOf("Would you like to run it now?", &small));
 }
 
 /// How many tabs hold a working agent (close tab, close window and quit ask about these).
@@ -458,21 +493,6 @@ pub fn oldestWaiting(since: []const i64) ?usize {
     return best;
 }
 
-/// The question's body when a tab with an agent is closed: what it is doing, for how long, and how to get it back.
-pub fn closeBody(buf: []u8, provider: Provider, state: RowState, secs: i64, resumable: bool) []const u8 {
-    const name = nameOf(provider);
-    var eb: [12]u8 = undefined;
-    const t = elapsedText(&eb, secs);
-    var w = std.Io.Writer.fixed(buf);
-    switch (state) {
-        .working => w.print("{s} is working (running {s}). Closing stops the turn.", .{ name, t }) catch {},
-        .needs_you => w.print("{s} is waiting for your answer ({s}). Closing leaves the question unanswered.", .{ name, t }) catch {},
-        .idle, .unknown => w.print("{s} is idle.", .{name}) catch {},
-    }
-    if (resumable) w.writeAll(" Reopen with \u{2318}\u{21E7}T.") catch {};
-    return w.buffered();
-}
-
 /// An idle agent with no command running has nothing to lose: closing its tab needs no question.
 pub fn closeNeedsAsk(state: RowState) bool {
     return state == .working or state == .needs_you;
@@ -665,11 +685,7 @@ test "a finished turn is stamped and a new turn clears it" {
     try std.testing.expectEqual(@as(i64, 0), t.finished_at);
 }
 
-test "the close question names what is lost" {
-    var b: [160]u8 = undefined;
-    try std.testing.expectEqualStrings("Claude is working (running 4m). Closing stops the turn. Reopen with \u{2318}\u{21E7}T.", closeBody(&b, .claude, .working, 250, true));
-    try std.testing.expectEqualStrings("Kiro is idle.", closeBody(&b, .kiro, .idle, 5, false));
+test "only a working or waiting agent asks before it closes" {
     try std.testing.expect(closeNeedsAsk(.working) and closeNeedsAsk(.needs_you));
     try std.testing.expect(!closeNeedsAsk(.idle) and !closeNeedsAsk(.unknown));
 }
-

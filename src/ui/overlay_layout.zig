@@ -1,8 +1,6 @@
 //! Pure layout and hit testing for the in-window overlay kit (ui/overlay.zig): tooltip, context
 //! menu, confirm dialog, popover and modal. No AppKit here, so every rule has a unit test.
-//! Numbers follow the reference design: menus are 280 wide with 28 point rows (OptionsMenu.swift `Layout.Options`),
-//! 4 point padding, at most 260 high; the delete card is 520 wide; the modal keeps 12 points
-//! around it (HistoryModal.swift); the history panel is `min(380, window - 16)`.
+//! Sizes come from look.zig and follow the zoom.
 const std = @import("std");
 const look = @import("look.zig");
 
@@ -13,173 +11,118 @@ pub fn contains(r: Rect, p: Point) bool {
     return p.x >= r.x and p.x < r.x + r.w and p.y >= r.y and p.y < r.y + r.h;
 }
 
-/// the reference design `Layout.Options`.
-pub const menu_w: f64 = 280;
-pub const menu_row: f64 = 28;
-pub const menu_max: f64 = 260;
-pub const menu_pad: f64 = look.space.xs;
-/// A rule between entries: 1 point with 4 above and below.
-pub const rule_h: f64 = look.stroke.hairline + 2 * look.space.xs;
+/// A context menu: rows of 28 at 100 percent zoom, a second small line makes a row 42, and a list longer than 480 scrolls.
+pub fn menuPad() f64 {
+    return look.z(look.menu.pad);
+}
+fn ruleH() f64 {
+    return look.stroke.hairline + 2 * look.z(look.menu.rule_gap);
+}
 /// The edge keeps this much window around a menu or popover (`Space.sm`).
 pub const edge: f64 = look.space.sm;
 pub const tip_gap: f64 = look.tooltip.gap;
 pub const tip_pad_x: f64 = look.tooltip.pad_x;
 pub const tip_pad_y: f64 = look.tooltip.pad_y;
 pub const tip_max_w: f64 = look.tooltip.max_w;
-pub const confirm_w: f64 = 520;
-pub const confirm_pad: f64 = look.dialog.pad;
-pub const button_h: f64 = look.dialog.button_h;
-pub const button_pad: f64 = look.dialog.button_pad;
-pub const modal_margin: f64 = look.space.xl;
+pub fn confirmPad() f64 {
+    return look.z(look.dialog.pad);
+}
+pub fn buttonH() f64 {
+    return look.z(look.dialog.button_h);
+}
 pub const popover_gap: f64 = 4;
-
-// Corner marks (M8, the reference design `CornerMarks.swift`): four heavier arcs at a panel's corners. Each arm runs
-// up to 20 points from the outer corner, or 30 percent of the shorter side, never less than the
-// arc plus 2 points of straight edge, and follows the panel's radius with its outer edge on the
-// panel's own. Shown, the arms grow out of the middle of each arc.
-
-pub const mark_width: f64 = look.stroke.corner_mark;
-pub const mark_max_arm: f64 = 20;
-pub const mark_share: f64 = 0.3;
-pub const mark_min_straight: f64 = 2;
-/// the reference design `Motion.drawIn`: 0.18 s.
-pub const mark_ms: i64 = 180;
-
-pub const Corner = enum { top_leading, top_trailing, bottom_leading, bottom_trailing };
-
-/// The arm's length for a panel `w` by `h` with corner radius `radius`.
-pub fn markArm(w: f64, h: f64, radius: f64) f64 {
-    const bw = w - mark_width;
-    const bh = h - mark_width;
-    const short = @min(bw, bh);
-    const r = @max(radius - mark_width / 2, 0);
-    return @max(0, @min(@min(@max(short * mark_share, r + mark_min_straight), mark_max_arm), short / 2));
-}
-
-pub const max_mark_points = 24;
-
-/// The points of one corner's arm, grown to `progress` (0 to 1) from the middle of its arc.
-/// Returns how many of `out` are set; a polyline, the arc cut into 8 pieces.
-pub fn cornerMark(corner: Corner, w: f64, h: f64, radius: f64, progress: f64, out: *[max_mark_points]Point) usize {
-    const half = mark_width / 2;
-    const left = half;
-    const top = half;
-    const right = w - half;
-    const bottom = h - half;
-    const arm = markArm(w, h, radius);
-    const r = @max(radius - half, 0);
-    const rr = @min(r, arm);
-    const hs: f64 = switch (corner) {
-        .top_leading, .bottom_leading => 1,
-        else => -1,
-    };
-    const vs: f64 = switch (corner) {
-        .top_leading, .top_trailing => 1,
-        else => -1,
-    };
-    const cx: f64 = if (hs > 0) left else right;
-    const cy: f64 = if (vs > 0) top else bottom;
-    var pts: [12]Point = undefined;
-    var n: usize = 0;
-    pts[n] = .{ .x = cx, .y = cy + vs * arm };
-    n += 1;
-    pts[n] = .{ .x = cx, .y = cy + vs * rr };
-    n += 1;
-    const centre = Point{ .x = cx + hs * rr, .y = cy + vs * rr };
-    var k: usize = 1;
-    while (k <= 8) : (k += 1) {
-        const th = std.math.pi / 2.0 * @as(f64, @floatFromInt(k)) / 8.0;
-        pts[n] = .{ .x = centre.x - hs * rr * @cos(th), .y = centre.y - vs * rr * @sin(th) };
-        n += 1;
-    }
-    pts[n] = .{ .x = cx + hs * arm, .y = cy };
-    n += 1;
-    // Cumulative length along the polyline, then cut it to the middle `progress` of its length.
-    var cum: [12]f64 = undefined;
-    cum[0] = 0;
-    for (1..n) |i| cum[i] = cum[i - 1] + std.math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-    const total = cum[n - 1];
-    const p = std.math.clamp(progress, 0, 1);
-    if (p <= 0 or total <= 0) return 0;
-    const t0 = (1 - p) / 2 * total;
-    const t1 = (1 + p) / 2 * total;
-    var m: usize = 0;
-    out[m] = pointAt(&pts, &cum, n, t0);
-    m += 1;
-    for (1..n - 1) |i| if (cum[i] > t0 and cum[i] < t1) {
-        out[m] = pts[i];
-        m += 1;
-    };
-    out[m] = pointAt(&pts, &cum, n, t1);
-    m += 1;
-    return m;
-}
-
-fn pointAt(pts: []const Point, cum: []const f64, n: usize, t: f64) Point {
-    var i: usize = 1;
-    while (i < n - 1 and cum[i] < t) i += 1;
-    const seg = cum[i] - cum[i - 1];
-    const f = if (seg > 0) (t - cum[i - 1]) / seg else 0;
-    return .{ .x = pts[i - 1].x + (pts[i].x - pts[i - 1].x) * f, .y = pts[i - 1].y + (pts[i].y - pts[i - 1].y) * f };
-}
-
-pub fn markProgress(elapsed_ms: i64, reduce_motion: bool) f64 {
-    if (reduce_motion) return 1;
-    const t = @as(f64, @floatFromInt(@max(0, elapsed_ms))) / @as(f64, @floatFromInt(mark_ms));
-    const x = 1 - std.math.clamp(t, 0, 1);
-    return 1 - x * x * x;
-}
 
 pub const MenuItem = struct {
     title: []const u8 = "",
     rule: bool = false,
+    /// A small heading over the rows that follow; it cannot be picked.
+    header: bool = false,
     enabled: bool = true,
-    checked: bool = false,
-    destructive: bool = false,
-    has_children: bool = false,
-    key: []const u8 = "",
+    /// The row has a second line.
+    note: bool = false,
 };
 
 pub fn isActionable(it: MenuItem) bool {
-    return !it.rule and it.enabled;
+    return !it.rule and !it.header and it.enabled;
 }
 
-/// Content height of a menu list: rows, rules and the 4 point padding; a submenu adds a Back row.
-pub fn menuHeight(items: []const MenuItem, back_row: bool) f64 {
-    var h: f64 = 2 * menu_pad;
-    if (back_row) h += menu_row;
-    for (items) |it| h += if (it.rule) rule_h else menu_row;
+pub fn menuItemH(it: MenuItem) f64 {
+    if (it.rule) return ruleH();
+    return look.z(if (it.header) look.menu.header_h else if (it.note) look.menu.note_row_h else look.menu.row_h);
+}
+
+/// Content height of a menu list: rows, rules and the padding.
+pub fn menuHeight(items: []const MenuItem) f64 {
+    var h: f64 = 2 * menuPad();
+    for (items) |it| h += menuItemH(it);
     return h;
 }
 
-/// The size a menu takes: capped at 260, then it scrolls.
-pub fn menuSize(items: []const MenuItem, back_row: bool) struct { w: f64, h: f64 } {
-    return .{ .w = menu_w, .h = @min(menu_max, menuHeight(items, back_row)) };
+/// The height a menu takes on screen; a longer list scrolls.
+pub fn menuViewH(items: []const MenuItem) f64 {
+    return @min(look.z(look.menu.max_h), menuHeight(items));
 }
 
 /// Top of item `i` inside the list (before scrolling).
-pub fn menuItemTop(items: []const MenuItem, back_row: bool, i: usize) f64 {
-    var y: f64 = menu_pad;
-    if (back_row) y += menu_row;
-    for (items[0..i]) |it| y += if (it.rule) rule_h else menu_row;
+pub fn menuItemTop(items: []const MenuItem, i: usize) f64 {
+    var y: f64 = menuPad();
+    for (items[0..i]) |it| y += menuItemH(it);
     return y;
 }
 
-pub const MenuHit = union(enum) { none, back, item: usize };
-
-/// What lies at `y` (measured from the menu's top, after adding the scroll offset).
-pub fn menuHit(items: []const MenuItem, back_row: bool, y: f64) MenuHit {
-    var top: f64 = menu_pad;
-    if (back_row) {
-        if (y >= top and y < top + menu_row) return .back;
-        top += menu_row;
-    }
+/// The row that can be picked at `y` (measured from the menu's top, after adding the scroll offset).
+pub fn menuHit(items: []const MenuItem, y: f64) ?usize {
+    var top: f64 = menuPad();
     for (items, 0..) |it, i| {
-        const h: f64 = if (it.rule) rule_h else menu_row;
-        if (y >= top and y < top + h) return if (isActionable(it)) .{ .item = i } else .none;
+        const h = menuItemH(it);
+        if (y >= top and y < top + h) return if (isActionable(it)) i else null;
         top += h;
     }
-    return .none;
+    return null;
+}
+
+/// The scroll offset that shows item `i` whole in a menu `view_h` tall, moving as little as possible from `scroll`.
+pub fn menuReveal(items: []const MenuItem, i: usize, scroll: f64, view_h: f64) f64 {
+    const top = menuItemTop(items, i);
+    const bottom = top + menuItemH(items[i]);
+    if (top - menuPad() < scroll) return top - menuPad();
+    if (bottom + menuPad() > scroll + view_h) return bottom + menuPad() - view_h;
+    return scroll;
+}
+
+/// Where the menu of a control goes: under it with a gap of 4, or over it when there is no room below, so it never covers the
+/// control. The left edges match, or the right ones. When neither side has room for the whole list it takes the larger side
+/// and scrolls.
+pub fn menuBelow(anchor: Rect, w: f64, h: f64, right: bool, bounds: Rect) Rect {
+    const below = bounds.y + bounds.h - edge - (anchor.y + anchor.h + popover_gap);
+    const above = anchor.y - popover_gap - (bounds.y + edge);
+    const x = std.math.clamp(if (right) anchor.x + anchor.w - w else anchor.x, bounds.x + edge, @max(bounds.x + edge, bounds.x + bounds.w - edge - w));
+    if (h <= below or below >= above) return .{ .x = x, .y = anchor.y + anchor.h + popover_gap, .w = w, .h = @max(0, @min(h, below)) };
+    const uh = @min(h, above);
+    return .{ .x = x, .y = anchor.y - popover_gap - uh, .w = w, .h = uh };
+}
+
+/// Where a submenu goes: beside its parent, 4 away, its first row level with the parent's row at `row_y`. It moves to the left
+/// side when the window ends at the right.
+pub fn submenuRect(parent: Rect, row_y: f64, w: f64, h: f64, bounds: Rect) Rect {
+    const right = parent.x + parent.w + popover_gap;
+    const left = parent.x - popover_gap - w;
+    const x = if (right + w <= bounds.x + bounds.w - edge or left < bounds.x + edge) right else left;
+    return fit(.{ .x = x, .y = row_y - menuPad() }, w, h, bounds);
+}
+
+/// Whether a pointer that went from `prev` to `now` is on its way to the open submenu `sub`: `now` lies in the triangle between
+/// `prev` and the submenu's near edge. While it does, the rows it crosses do not take the selection, so a diagonal path into the
+/// submenu keeps it open.
+pub fn towardSubmenu(prev: Point, now: Point, sub: Rect) bool {
+    const near = if (sub.x >= prev.x) sub.x else sub.x + sub.w;
+    if (near == prev.x) return false;
+    const t = (now.x - prev.x) / (near - prev.x);
+    if (t <= 0 or t > 1) return false;
+    const slack = 2;
+    const top = prev.y + (sub.y - prev.y) * t - slack;
+    const bottom = prev.y + (sub.y + sub.h - prev.y) * t + slack;
+    return now.y >= top and now.y <= bottom;
 }
 
 /// Next actionable index from `cur` in direction `dir` (1 or -1), wrapping; null when none.
@@ -200,9 +143,13 @@ pub fn menuNext(items: []const MenuItem, cur: ?usize, dir: i32) ?usize {
     return null;
 }
 
-/// First actionable item whose title starts with `ch` (case-insensitive): The reference design's type to select.
-pub fn menuTypeSelect(items: []const MenuItem, ch: u8) ?usize {
-    for (items, 0..) |it, i| {
+/// The next actionable item after `cur` whose title starts with `ch` (case-insensitive), wrapping: typing a letter again goes on
+/// to the next match.
+pub fn menuTypeSelect(items: []const MenuItem, cur: ?usize, ch: u8) ?usize {
+    const from = if (cur) |c| c + 1 else 0;
+    for (0..items.len) |k| {
+        const i = (from + k) % items.len;
+        const it = items[i];
         if (isActionable(it) and it.title.len > 0 and std.ascii.toLower(it.title[0]) == std.ascii.toLower(ch)) return i;
     }
     return null;
@@ -239,42 +186,6 @@ pub fn popoverRect(anchor: Rect, w: f64, h: f64, bounds: Rect, align_right: bool
     return fit(.{ .x = x, .y = y }, w, h, bounds);
 }
 
-/// The history panel: `min(380, max(window - 16, 200))` wide (Layout.Window).
-/// P1: the History card under its button.
-pub const history_dropdown_w: f64 = 340;
-
-/// P1: the dropdown's rectangle in a window of `win_w` x `win_h`: its right edge is the History button's (`edge`), it
-/// stays 8 points inside the window, and it is at most 520 tall and never below the bottom margin.
-pub fn dropdownRect(win_w: f64, win_h: f64, top: f64, button_right: f64, lines: usize) Rect {
-    const hl = @import("history_layout.zig");
-    const cw = @min(history_dropdown_w, @max(win_w - 16, 200));
-    const maxh = @max(0, @min(520, win_h - top - hl.panel_bottom_margin));
-    return .{ .x = std.math.clamp(button_right - cw, 8, @max(8, win_w - cw - 8)), .y = top, .w = cw, .h = hl.panelHeight(lines, maxh) };
-}
-
-/// H2: the wide History popover. Its right edge is the History button's (`button_right`); it stays 8 points inside the
-/// window, is at most 520 tall, and with a detail pane at least `pane_min_h` tall when the window has the room.
-pub fn wideHistoryRect(win_w: f64, win_h: f64, top: f64, button_right: f64, lines: usize, extra_top: f64, extra_empty: f64) Rect {
-    const hl = @import("history_layout.zig");
-    const cw = hl.popWidth(win_w);
-    const room = win_h - top - hl.panel_bottom_margin;
-    const maxh = @max(0, @min(520, room));
-    var h = hl.panelHeightEx(lines, maxh, extra_top, extra_empty);
-    if (hl.popHasPane(cw)) h = @max(h, @min(hl.pane_min_h, maxh));
-    return .{ .x = std.math.clamp(button_right - cw, 8, @max(8, win_w - cw - 8)), .y = top, .w = cw, .h = h };
-}
-
-pub fn historyPanelWidth(window_w: f64) f64 {
-    return @min(380, @max(window_w - 16, 200));
-}
-
-/// The modal fills the window less 12 points each side, never under 560 x 400 unless the window is smaller.
-pub fn modalRect(bounds: Rect) Rect {
-    const w = @max(bounds.w - 2 * modal_margin, @min(560, bounds.w));
-    const h = @max(bounds.h - 2 * modal_margin, @min(400, bounds.h));
-    return .{ .x = bounds.x + (bounds.w - w) / 2, .y = bounds.y + (bounds.h - h) / 2, .w = w, .h = h };
-}
-
 /// A card of `w` x `h`, centred in the window and no larger than it.
 pub fn centered(w: f64, h: f64, bounds: Rect) Rect {
     const cw = @min(w, bounds.w - 2 * edge);
@@ -289,21 +200,29 @@ pub const ButtonLayout = struct {
     n: usize = 0,
 };
 
+/// The width a row of buttons needs.
+pub fn buttonsW(widths: []const f64) f64 {
+    if (widths.len == 0) return 0;
+    const l = buttonRow(.{ .x = 0, .y = 0, .w = 0, .h = 0 }, 0, widths);
+    const end = l.rects[widths.len - 1];
+    return end.x + end.w - l.rects[0].x;
+}
+
 /// Dialog buttons in one row at `y`, all at the trailing edge in the given order (the default last).
 /// `widths` are the text widths; a button is its text plus `button_pad` on both sides, never under
-/// `button_min_w`.
+/// `button_min_w`. All of it follows the zoom.
 pub fn buttonRow(card: Rect, y: f64, widths: []const f64) ButtonLayout {
     var out = ButtonLayout{};
     const n = @min(widths.len, max_buttons);
     out.n = n;
-    var right = card.x + card.w - confirm_pad;
+    var right = card.x + card.w - confirmPad();
     var i = n;
     while (i > 0) {
         i -= 1;
-        const w = @max(widths[i] + 2 * button_pad, look.dialog.button_min_w);
+        const w = @max(widths[i] + 2 * look.z(look.dialog.button_pad), look.z(look.dialog.button_min_w));
         right -= w;
-        out.rects[i] = .{ .x = right, .y = y, .w = w, .h = button_h };
-        right -= look.dialog.button_gap;
+        out.rects[i] = .{ .x = right, .y = y, .w = w, .h = buttonH() };
+        right -= look.z(look.dialog.button_gap);
     }
     return out;
 }
@@ -313,49 +232,88 @@ pub fn buttonAt(l: ButtonLayout, p: Point) ?usize {
     return null;
 }
 
-/// Height of a dialog card: padding, title, body lines (16 each), optional list and field, buttons.
-pub fn confirmHeight(body_lines: usize, list_h: f64, input: bool) f64 {
-    var h: f64 = 2 * confirm_pad + look.dialog.title_h;
-    if (body_lines > 0) h += look.dialog.title_gap + @as(f64, @floatFromInt(body_lines)) * look.z(look.dialog.line_h);
-    if (list_h > 0) h += look.dialog.gap + list_h;
-    if (input) h += look.dialog.gap + look.dialog.field_h;
-    h += look.dialog.buttons_gap + button_h;
-    return h;
-}
-
-test "menu height counts rows and rules and caps at 260" {
-    const items = [_]MenuItem{ .{ .title = "Open" }, .{ .rule = true }, .{ .title = "Rename" } };
-    try std.testing.expectEqual(@as(f64, 8 + 28 + 9 + 28), menuHeight(&items, false));
-    try std.testing.expectEqual(@as(f64, 8 + 28 + 28 + 9 + 28), menuHeight(&items, true));
-    var many: [20]MenuItem = undefined;
+test "menu height counts rows, rules, headings and rows with a note, and a long list is capped" {
+    const items = [_]MenuItem{ .{ .title = "In this folder", .header = true }, .{ .title = "Open" }, .{ .rule = true }, .{ .title = "Rename", .note = true } };
+    try std.testing.expectEqual(@as(f64, 10 + 22 + 28 + 11 + 42), menuHeight(&items));
+    try std.testing.expectEqual(@as(f64, 5 + 22 + 28 + 11), menuItemTop(&items, 3));
+    var many: [40]MenuItem = undefined;
     for (&many) |*m| m.* = .{ .title = "x" };
-    try std.testing.expectEqual(menu_max, menuSize(&many, false).h);
-    try std.testing.expectEqual(menu_w, menuSize(&many, false).w);
+    try std.testing.expectEqual(look.menu.max_h, menuViewH(&many));
 }
 
-test "menu hit testing skips rules and disabled rows and finds Back" {
-    const items = [_]MenuItem{ .{ .title = "A" }, .{ .rule = true }, .{ .title = "B", .enabled = false }, .{ .title = "C" } };
-    try std.testing.expectEqual(MenuHit.none, menuHit(&items, false, 2));
-    try std.testing.expectEqual(MenuHit{ .item = 0 }, menuHit(&items, false, 10));
-    try std.testing.expectEqual(MenuHit.none, menuHit(&items, false, 4 + 28 + 4));
-    try std.testing.expectEqual(MenuHit.none, menuHit(&items, false, 4 + 28 + 9 + 10));
-    try std.testing.expectEqual(MenuHit{ .item = 3 }, menuHit(&items, false, 4 + 28 + 9 + 28 + 5));
-    try std.testing.expectEqual(MenuHit.back, menuHit(&items, true, 10));
-    try std.testing.expectEqual(MenuHit{ .item = 0 }, menuHit(&items, true, 4 + 28 + 5));
-    try std.testing.expectEqual(MenuHit.none, menuHit(&items, false, 500));
+test "menu hit testing skips headings, rules and disabled rows" {
+    const items = [_]MenuItem{ .{ .title = "A" }, .{ .rule = true }, .{ .title = "B", .enabled = false }, .{ .title = "C", .note = true }, .{ .title = "D", .header = true } };
+    try std.testing.expectEqual(@as(?usize, null), menuHit(&items, 2));
+    try std.testing.expectEqual(@as(?usize, 0), menuHit(&items, 10));
+    try std.testing.expectEqual(@as(?usize, null), menuHit(&items, 5 + 28 + 4));
+    try std.testing.expectEqual(@as(?usize, null), menuHit(&items, 5 + 28 + 11 + 10));
+    try std.testing.expectEqual(@as(?usize, 3), menuHit(&items, 5 + 28 + 11 + 28 + 40));
+    try std.testing.expectEqual(@as(?usize, null), menuHit(&items, 5 + 28 + 11 + 28 + 42 + 5));
+    try std.testing.expectEqual(@as(?usize, null), menuHit(&items, 500));
 }
 
 test "menu keyboard moves over actionable rows and wraps" {
-    const items = [_]MenuItem{ .{ .title = "A" }, .{ .rule = true }, .{ .title = "B", .enabled = false }, .{ .title = "C" } };
+    const items = [_]MenuItem{ .{ .title = "A" }, .{ .rule = true }, .{ .title = "B", .enabled = false }, .{ .title = "C" }, .{ .title = "Cut" } };
     try std.testing.expectEqual(@as(?usize, 0), menuNext(&items, null, 1));
-    try std.testing.expectEqual(@as(?usize, 3), menuNext(&items, null, -1));
+    try std.testing.expectEqual(@as(?usize, 4), menuNext(&items, null, -1));
     try std.testing.expectEqual(@as(?usize, 3), menuNext(&items, 0, 1));
-    try std.testing.expectEqual(@as(?usize, 0), menuNext(&items, 3, 1));
-    try std.testing.expectEqual(@as(?usize, 0), menuNext(&items, 3, -1));
-    const none = [_]MenuItem{.{ .rule = true }};
+    try std.testing.expectEqual(@as(?usize, 0), menuNext(&items, 4, 1));
+    try std.testing.expectEqual(@as(?usize, 4), menuNext(&items, 0, -1));
+    const none = [_]MenuItem{ .{ .rule = true }, .{ .title = "x", .header = true } };
     try std.testing.expectEqual(@as(?usize, null), menuNext(&none, null, 1));
-    try std.testing.expectEqual(@as(?usize, 3), menuTypeSelect(&items, 'c'));
-    try std.testing.expectEqual(@as(?usize, null), menuTypeSelect(&items, 'b'));
+    // The same letter again goes to the next match, then back to the first.
+    try std.testing.expectEqual(@as(?usize, 3), menuTypeSelect(&items, null, 'c'));
+    try std.testing.expectEqual(@as(?usize, 4), menuTypeSelect(&items, 3, 'c'));
+    try std.testing.expectEqual(@as(?usize, 3), menuTypeSelect(&items, 4, 'C'));
+    try std.testing.expectEqual(@as(?usize, null), menuTypeSelect(&items, null, 'b'));
+}
+
+test "the keyboard scrolls a long menu only as far as the row needs" {
+    var many: [40]MenuItem = undefined;
+    for (&many) |*m| m.* = .{ .title = "x" };
+    try std.testing.expectEqual(@as(f64, 0), menuReveal(&many, 2, 0, 200));
+    try std.testing.expectEqual(@as(f64, 5 + 10 * 28 + 5 - 200), menuReveal(&many, 9, 0, 200));
+    try std.testing.expectEqual(@as(f64, 28), menuReveal(&many, 1, 90, 200));
+}
+
+test "a control's menu opens 4 under it with matching edges, and over it when there is no room below" {
+    const b = Rect{ .x = 0, .y = 0, .w = 900, .h = 700 };
+    const btn = Rect{ .x = 700, .y = 10, .w = 30, .h = 30 };
+    const l = menuBelow(btn, 160, 300, false, b);
+    try std.testing.expectEqual(@as(f64, 44), l.y);
+    try std.testing.expectEqual(btn.x, l.x);
+    const r = menuBelow(btn, 160, 300, true, b);
+    try std.testing.expectEqual(btn.x + btn.w, r.x + r.w);
+    const low = menuBelow(.{ .x = 100, .y = 650, .w = 80, .h = 28 }, 248, 200, false, b);
+    try std.testing.expectEqual(@as(f64, 650 - 4), low.y + low.h);
+    // Too tall for both sides: it takes the larger one and stays clear of the control.
+    const mid = Rect{ .x = 100, .y = 300, .w = 80, .h = 28 };
+    const tall = menuBelow(mid, 248, 900, false, b);
+    try std.testing.expect(tall.y == mid.y + mid.h + 4 and tall.y + tall.h <= 700 - edge);
+}
+
+test "a submenu opens beside its row and moves to the left at the window's edge" {
+    const b = Rect{ .x = 0, .y = 0, .w = 900, .h = 700 };
+    const parent = Rect{ .x = 100, .y = 100, .w = 248, .h = 300 };
+    const r = submenuRect(parent, 180, 180, 120, b);
+    try std.testing.expectEqual(@as(f64, 100 + 248 + 4), r.x);
+    try std.testing.expectEqual(@as(f64, 180 - 5), r.y);
+    const e = submenuRect(.{ .x = 640, .y = 100, .w = 248, .h = 300 }, 180, 180, 120, b);
+    try std.testing.expectEqual(@as(f64, 640 - 4 - 180), e.x);
+    // At the bottom it moves up instead of leaving the window.
+    try std.testing.expect(submenuRect(parent, 680, 180, 120, b).y + 120 <= 700 - edge);
+}
+
+test "the dead zone lets the pointer travel diagonally into the submenu, on both sides" {
+    const sub = Rect{ .x = 350, .y = 100, .w = 180, .h = 200 };
+    try std.testing.expect(towardSubmenu(.{ .x = 200, .y = 120 }, .{ .x = 230, .y = 140 }, sub));
+    // Straight down to the next row, or away from the submenu, is not on the way.
+    try std.testing.expect(!towardSubmenu(.{ .x = 200, .y = 120 }, .{ .x = 200, .y = 150 }, sub));
+    try std.testing.expect(!towardSubmenu(.{ .x = 200, .y = 120 }, .{ .x = 180, .y = 125 }, sub));
+    try std.testing.expect(!towardSubmenu(.{ .x = 200, .y = 120 }, .{ .x = 210, .y = 160 }, sub));
+    const left = Rect{ .x = 10, .y = 100, .w = 180, .h = 200 };
+    try std.testing.expect(towardSubmenu(.{ .x = 300, .y = 120 }, .{ .x = 270, .y = 140 }, left));
+    try std.testing.expect(!towardSubmenu(.{ .x = 300, .y = 120 }, .{ .x = 320, .y = 130 }, left));
 }
 
 test "fit keeps a menu 6 points inside the window" {
@@ -393,103 +351,26 @@ test "popover hangs under its anchor, flips above, and aligns right" {
     try std.testing.expectEqual(@as(f64, 650 - 4 - 200), low.y);
 }
 
-test "history panel width and modal rectangle follow the reference design" {
-    try std.testing.expectEqual(@as(f64, 380), historyPanelWidth(900));
-    try std.testing.expectEqual(@as(f64, 284), historyPanelWidth(300));
-    try std.testing.expectEqual(@as(f64, 200), historyPanelWidth(100));
-    const m = modalRect(.{ .x = 0, .y = 0, .w = 900, .h = 700 });
-    try std.testing.expectEqual(@as(f64, 876), m.w);
-    try std.testing.expectEqual(@as(f64, 676), m.h);
-    try std.testing.expectEqual(@as(f64, 12), m.x);
-    const small = modalRect(.{ .x = 0, .y = 0, .w = 400, .h = 300 });
-    try std.testing.expectEqual(@as(f64, 400), small.w);
+test "the card can be made wide enough for its buttons" {
+    const widths = [_]f64{ 60, 150, 90 };
+    const w = buttonsW(&widths) + 2 * look.dialog.pad;
+    const l = buttonRow(.{ .x = 0, .y = 0, .w = w, .h = 100 }, 50, &widths);
+    try std.testing.expectApproxEqAbs(look.dialog.pad, l.rects[0].x, 0.01);
+    try std.testing.expectEqual(@as(f64, 0), buttonsW(&.{}));
 }
 
 test "dialog buttons: all trailing in order, minimum width, hit testing" {
-    const card = centered(confirm_w, 200, .{ .x = 0, .y = 0, .w = 900, .h = 700 });
-    const l = buttonRow(card, card.y + 150, &.{ 40, 100, 60 });
+    const card = centered(look.dialog.list_width, 200, .{ .x = 0, .y = 0, .w = 900, .h = 700 });
+    const l = buttonRow(card, card.y + 150, &.{ 20, 100, 60 });
     try std.testing.expectEqual(@as(usize, 3), l.n);
-    try std.testing.expectEqual(card.x + card.w - confirm_pad, l.rects[2].x + l.rects[2].w);
+    try std.testing.expectEqual(card.x + card.w - confirmPad(), l.rects[2].x + l.rects[2].w);
     try std.testing.expectEqual(l.rects[1].x + l.rects[1].w + look.dialog.button_gap, l.rects[2].x);
     try std.testing.expect(l.rects[0].x > card.x + card.w / 2 - 200);
     try std.testing.expect(l.rects[0].x + l.rects[0].w < l.rects[1].x);
     try std.testing.expectEqual(look.dialog.button_min_w, l.rects[0].w);
     const one = buttonRow(card, 0, &.{12});
-    try std.testing.expectEqual(card.x + card.w - confirm_pad, one.rects[0].x + one.rects[0].w);
+    try std.testing.expectEqual(card.x + card.w - confirmPad(), one.rects[0].x + one.rects[0].w);
     const mid = Point{ .x = l.rects[1].x + 2, .y = l.rects[1].y + 2 };
     try std.testing.expectEqual(@as(?usize, 1), buttonAt(l, mid));
     try std.testing.expectEqual(@as(?usize, null), buttonAt(l, .{ .x = 0, .y = 0 }));
-}
-
-test "confirm card grows with its body, list and input" {
-    try std.testing.expect(confirmHeight(3, 0, false) > confirmHeight(1, 0, false));
-    try std.testing.expect(confirmHeight(1, 100, false) > confirmHeight(1, 0, false));
-    try std.testing.expect(confirmHeight(1, 0, true) > confirmHeight(1, 0, false));
-}
-
-test "corner mark arms follow the card size and grow from the arc's middle" {
-    // A 280 by 200 panel: the arm is capped at 20.
-    try std.testing.expectEqual(@as(f64, 20), markArm(280, 200, 12));
-    // A 42 point card: 30 percent of the shorter side is less than the arc plus 2, so the arc wins.
-    try std.testing.expectApproxEqAbs(@as(f64, 13.25), markArm(280, 42, 12), 0.01);
-    var pts: [max_mark_points]Point = undefined;
-    // Not shown yet: nothing to draw.
-    try std.testing.expectEqual(@as(usize, 0), cornerMark(.top_leading, 280, 200, 12, 0, &pts));
-    // Fully shown: from 20 down the left edge to 20 along the top edge, inside the 0.75 inset.
-    const n = cornerMark(.top_leading, 280, 200, 12, 1, &pts);
-    try std.testing.expect(n >= 3);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.75), pts[0].x, 0.001);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.75 + 20), pts[0].y, 0.001);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.75 + 20), pts[n - 1].x, 0.001);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.75), pts[n - 1].y, 0.001);
-    // Half shown: shorter, and the ends move toward the arc.
-    const half = cornerMark(.top_leading, 280, 200, 12, 0.5, &pts);
-    try std.testing.expect(half >= 2);
-    try std.testing.expect(pts[0].y < 0.75 + 20 and pts[0].y > 0.75 + 5);
-    // The opposite corner is mirrored.
-    _ = cornerMark(.bottom_trailing, 280, 200, 12, 1, &pts);
-    try std.testing.expectApproxEqAbs(@as(f64, 280 - 0.75), pts[0].x, 0.001);
-}
-
-test "mark progress eases out and reduce motion shows it at once" {
-    try std.testing.expectEqual(@as(f64, 0), markProgress(0, false));
-    try std.testing.expect(markProgress(90, false) > 0.5);
-    try std.testing.expectEqual(@as(f64, 1), markProgress(180, false));
-    try std.testing.expectEqual(@as(f64, 1), markProgress(0, true));
-}
-
-test "P1: the dropdown follows its button, stays inside the window and shrinks in a narrow or short one" {
-    const wide = dropdownRect(1200, 800, 40, 900, 5);
-    try std.testing.expectEqual(@as(f64, 560), wide.x);
-    try std.testing.expectEqual(@as(f64, 340), wide.w);
-    // A button near the left edge clamps to 8 points.
-    try std.testing.expectEqual(@as(f64, 8), dropdownRect(1200, 800, 40, 100, 5).x);
-    // A button past the right edge clamps so the card ends 8 points inside.
-    const right = dropdownRect(1200, 800, 40, 1500, 5);
-    try std.testing.expectEqual(@as(f64, 1200 - 340 - 8), right.x);
-    // A 300 wide window: the card is window less 16, but not under 200.
-    try std.testing.expectEqual(@as(f64, 284), dropdownRect(300, 800, 40, 300, 5).w);
-    try std.testing.expectEqual(@as(f64, 200), dropdownRect(150, 800, 40, 150, 5).w);
-    // Many lines never exceed 520, nor the room under the title row.
-    try std.testing.expect(dropdownRect(1200, 800, 40, 900, 500).h <= 520);
-    try std.testing.expect(dropdownRect(1200, 200, 40, 900, 500).h <= 200 - 40);
-}
-
-test "H2: the wide popover follows its button, clamps to the window and keeps room for the pane" {
-    const r = wideHistoryRect(1400, 800, 40, 1300, 3, 0, 0);
-    try std.testing.expectEqual(@as(f64, 680), r.w);
-    try std.testing.expectEqual(@as(f64, 620), r.x);
-    try std.testing.expect(r.h >= 320);
-    // A small window: the card is the window less 16 and has no pane, so it hugs its rows.
-    const small = wideHistoryRect(400, 600, 40, 400, 1, 0, 0);
-    try std.testing.expectEqual(@as(f64, 384), small.w);
-    try std.testing.expect(small.h < 320);
-    try std.testing.expectEqual(@as(f64, 8), small.x);
-    // Never taller than the room under the title row.
-    try std.testing.expect(wideHistoryRect(1400, 300, 40, 1300, 100, 0, 0).h <= 300 - 40);
-}
-
-test "wide history rect never has a negative height in a tiny window" {
-    const r = wideHistoryRect(600, 60, 50, 590, 3, 0, 0);
-    try std.testing.expect(r.h >= 0);
 }

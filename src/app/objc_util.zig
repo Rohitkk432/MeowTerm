@@ -81,7 +81,6 @@ pub fn strn(s: []const u8) objc.Object {
 }
 
 extern fn NSRectFill(rect: Rect) void;
-pub const rectFill = NSRectFill;
 extern fn NSRectClip(rect: Rect) void;
 pub const rectClip = NSRectClip;
 

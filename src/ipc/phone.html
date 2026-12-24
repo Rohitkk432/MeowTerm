@@ -14,8 +14,8 @@
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
 <title>MeowTerm Remote</title>
 <style>
-:root{--bg:#0d1017;--panel:#0d1017;--panel2:#151a24;--surf:#181e2b;--line:rgba(174,183,203,.14);--text:#e8ecf6;--mute:#8892aa;--sec:#aeb7cb;--acc:#7aa2ff;--accfg:#0b1412;--ok:#7fd69a;--warn:#f2c36b;--bad:#ff7f93;--term:#0a0c10;--termfg:#d6dae3;--chip:#232c3f}
-:root[data-theme=light]{--bg:#eef0f4;--panel:#ffffff;--panel2:#f3f4f8;--surf:#ffffff;--sec:#3d4658;--line:#d7dbe4;--text:#161a22;--mute:#5b6577;--acc:#2f5bd8;--accfg:#ffffff;--ok:#12805a;--warn:#9a6700;--bad:#c62828;--term:#f7f8fa;--termfg:#1c2230;--chip:#e6e9f1}
+:root{--bg:#0d1017;--panel:#0d1017;--panel2:#151a24;--surf:#181e2b;--line:rgba(174,183,203,.14);--text:#e8ecf6;--mute:#8892aa;--sec:#aeb7cb;--acc:#7aa2ff;--accfg:#0b1412;--ok:#7fd69a;--warn:#f2c36b;--bad:#ff7f93;--term:#0a0c10;--termfg:#d6dae3;--chip:#232c3f;--work:#7aa2ff}
+:root[data-theme=light]{--bg:#eef0f4;--panel:#ffffff;--panel2:#f3f4f8;--surf:#ffffff;--sec:#3d4658;--line:#d7dbe4;--text:#161a22;--mute:#5b6577;--acc:#2f5bd8;--accfg:#ffffff;--ok:#12805a;--warn:#9a6700;--bad:#c62828;--term:#f7f8fa;--termfg:#1c2230;--chip:#e6e9f1;--work:#2f5bd8}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
 body{background:var(--bg);color:var(--text);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
@@ -25,7 +25,7 @@ html{background:var(--bg)}
 .a2hs{display:flex;gap:8px;align-items:flex-start;margin:8px 12px 0;padding:10px 12px;background:var(--panel2);border:1px solid var(--line);border-radius:12px;font-size:13px}.a2hs span{flex:1}
 header.top{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);min-height:52px}
 header.top h1{font-size:17px;margin:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.iconbtn{background:var(--chip);border:1px solid var(--line);border-radius:10px;min-width:40px;height:40px;padding:0 10px}
+.iconbtn{background:var(--chip);border:1px solid var(--line);border-radius:10px;min-width:44px;height:44px;padding:0 10px}
 main{flex:1;overflow:auto;overscroll-behavior:contain}
 nav.tabs{display:flex;border-top:1px solid var(--line);background:var(--panel);padding-bottom:env(safe-area-inset-bottom)}
 nav.tabs button{flex:1;background:none;border:0;padding:8px 2px 10px;color:var(--mute);font-size:12px;position:relative;min-height:52px}
@@ -36,7 +36,7 @@ nav.tabs .badge{position:absolute;top:4px;left:calc(50% + 6px);background:var(--
 .card{background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:10px}
 .mute{color:var(--mute)}.small{font-size:13px}.tiny{font-size:12px}
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
-.chip{background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13px;min-height:34px}
+.chip{background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:6px 14px;font-size:13px;min-height:44px}
 .chip:active{background:var(--acc);color:var(--accfg)}
 .chip[aria-pressed=true]{background:var(--acc);color:var(--accfg);border-color:var(--acc)}
 .pill{display:inline-block;border-radius:999px;padding:1px 8px;font-size:12px;background:var(--chip);border:1px solid var(--line);color:var(--mute)}
@@ -54,7 +54,7 @@ nav.tabs .badge{position:absolute;top:4px;left:calc(50% + 6px);background:var(--
 .logo.shell svg{width:62%;height:62%;stroke:#7ee0b5;stroke-width:2.4}
 .logo.sm{width:28px;height:28px;border-radius:8px}
 .dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:none}
-.dot.working{background:var(--acc);animation:pulse 1.4s infinite}.dot.needs{background:var(--warn)}.dot.done{background:var(--ok)}.dot.idle,.dot.none{background:var(--mute)}
+.dot.working{background:var(--work);animation:pulse 1.4s infinite}.dot.needs{background:var(--warn)}.dot.done{background:var(--ok)}.dot.idle,.dot.none{background:var(--mute)}
 @keyframes pulse{50%{opacity:.35}}
 .srow{display:flex;gap:10px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:14px;background:var(--panel2);margin-bottom:8px;width:100%;text-align:left}
 .srow .mid{flex:1;min-width:0}
@@ -64,10 +64,10 @@ nav.tabs .badge{position:absolute;top:4px;left:calc(50% + 6px);background:var(--
 .term a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 #hist{white-space:pre-wrap;overflow-wrap:anywhere}
 .jumpw{position:relative;height:0}
-.jumpw .chip{position:absolute;right:12px;bottom:10px;min-height:40px;background:var(--surf);box-shadow:0 4px 14px rgba(0,0,0,.4)}
+.jumpw .chip{position:absolute;right:12px;bottom:10px;background:var(--surf);box-shadow:0 4px 14px rgba(0,0,0,.4)}
 .term.wrap{white-space:pre-wrap;overflow-wrap:anywhere;overflow-x:hidden;font-size:13px}
 .shead{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:8px 12px}
-.shead .chip{flex:none;min-height:36px}
+.shead .chip{flex:none}
 button,input{touch-action:manipulation}
 .sview{display:flex;flex-direction:column;height:100%}
 .keys{display:flex;gap:5px;padding:6px 8px 0;border-top:1px solid var(--line)}
@@ -86,7 +86,7 @@ textarea.cmd,.cmd{display:block;width:100%;background:var(--term);color:var(--te
 .infobox{border:1px solid var(--warn);background:#f0b42914;border-radius:10px;padding:10px;margin:10px 0}
 .toast{position:absolute;left:12px;right:12px;bottom:70px;background:var(--text);color:var(--bg);padding:10px 14px;border-radius:12px;z-index:40;text-align:center}
 .field{background:var(--term);color:var(--termfg);border:1px solid var(--line);border-radius:10px;padding:10px;font:16px ui-monospace,Menlo,monospace;width:100%}
-h2{font-size:13px;margin:14px 0 6px;color:var(--mute);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+h2{font-size:13px;margin:14px 0 6px;color:var(--mute);font-weight:600}
 .frameview{width:100%;height:60vh;border:1px solid var(--line);border-radius:12px;background:#fff}
 .conn{text-align:center;font-size:12px;background:var(--warn);color:#000;padding:4px 8px}
 @media (prefers-reduced-motion:reduce){.dot.working{animation:none}}
@@ -118,6 +118,18 @@ h2{font-size:13px;margin:14px 0 6px;color:var(--mute);font-weight:600;text-trans
 .lost{text-align:center;padding:26px 8px 8px}.lost .badge-ic{background:var(--warn);color:#000}
 @media (prefers-reduced-motion:reduce){.fx,.fx2,.fx3,.spin,.okcheck circle,.okcheck path{animation:none!important}.okcheck path{stroke-dashoffset:0}}
 
+/* A session that waits for an answer: the question and the answers, on the list itself. */
+.ask{margin:12px 16px 0;padding:14px;border-radius:14px;background:var(--panel2);border:1px solid var(--line)}
+.ask .row b{flex:1;min-width:0;font-weight:600;overflow-wrap:anywhere}.ask .row i{font-style:normal;color:var(--warn);font-size:13px;font-weight:600}
+.ask .logo{width:32px;height:32px;border-radius:9px}
+.ask pre{font:13px/19px ui-monospace,Menlo,monospace;margin:10px 0 6px;color:var(--sec);white-space:pre-wrap;overflow-wrap:anywhere;max-height:152px;overflow:auto}
+.ask .acts{display:flex;gap:8px;margin-top:12px}.ask .acts .btn{flex:1}.ask .acts .btn.q{flex:none;background:none;border-color:transparent}
+.answers{display:flex;gap:8px;padding:10px 12px 0;overflow-x:auto}.answers .btn{flex:1 0 auto;max-width:70vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.checks{background:var(--panel2);border:1px solid var(--line);border-radius:14px;margin:0 0 16px;overflow:hidden}.checks div{padding:15px 16px;border-top:1px solid var(--line)}.checks div:first-child{border-top:0}
+.start{padding:36px 24px 24px}.start h2{font-size:26px;line-height:1.2;color:var(--text);font-weight:700;margin:0}.start .lead{color:var(--sec);margin:8px 0 22px}
+.start .okline{display:flex;gap:10px;align-items:center;margin-bottom:14px}.start .okline .ic{color:var(--ok)}
+.start .field{font-size:16px;min-height:48px;border-radius:12px}.start .btn{width:100%;margin-top:12px;min-height:48px}
+
 /* ---- variant A: bottom tabs, large titles, grouped sessions, sheet (docs frames a1-a5) ---- */
 nav.tabs{padding:6px 8px calc(6px + env(safe-area-inset-bottom));background:var(--panel2)}
 nav.tabs button{display:flex;flex-direction:column;align-items:center;gap:3px;font-weight:600;padding:4px 2px;min-height:52px}
@@ -127,7 +139,7 @@ nav.tabs .badge{top:0;left:calc(50% + 4px);background:var(--warn);color:#1a1405;
 .sub{display:flex;align-items:center;gap:8px;padding:6px 20px 0;color:var(--sec);font-size:15px}
 .sub .dot{width:9px;height:9px}.dot.off{background:var(--bad)}.dot.ok{background:var(--ok)}
 .sessv{min-height:100%;display:flex;flex-direction:column}
-.glabel{margin:22px 20px 6px;font-size:13px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:.08em}
+.glabel{margin:22px 20px 6px;font-size:13px;font-weight:600;color:var(--mute);}
 .arow{display:flex;align-items:center;gap:14px;width:100%;padding:10px 20px;background:none;border:0;text-align:left;color:inherit}
 .arow .logo{width:42px;height:42px;border-radius:11px}
 .arow .mid{flex:1;min-width:0}
@@ -138,8 +150,8 @@ nav.tabs .badge{top:0;left:calc(50% + 4px);background:var(--warn);color:#1a1405;
 .arow .r i{display:block;font-style:normal;font-size:13px;color:var(--mute)}
 .arow+.arow{position:relative}.arow+.arow::before{content:"";position:absolute;left:76px;right:0;top:0;border-top:1px solid var(--line)}
 .arow:active{background:var(--panel2)}
-.st-needs{color:var(--warn)}.st-working{color:var(--acc)}.st-done{color:var(--ok)}.st-idle,.st-none{color:var(--mute)}
-.dot.working{background:var(--acc)}
+.st-needs{color:var(--warn)}.st-working{color:var(--work)}.st-done{color:var(--ok)}.st-idle,.st-none{color:var(--mute)}
+.dot.working{background:var(--work)}
 .fabrow{position:sticky;bottom:16px;display:flex;justify-content:flex-end;padding:16px 16px 0;pointer-events:none;margin-top:auto}
 .fab{pointer-events:auto;height:50px;border-radius:25px;background:var(--acc);color:var(--accfg);border:0;display:flex;align-items:center;gap:8px;padding:0 20px 0 14px;font-weight:700;font-size:16px;box-shadow:0 8px 24px rgba(0,0,0,.45)}
 .fab .ic{width:22px;height:22px;stroke-width:2.2}
@@ -148,7 +160,7 @@ nav.tabs .badge{top:0;left:calc(50% + 4px);background:var(--warn);color:#1a1405;
 @keyframes sup{from{transform:translateY(40px);opacity:0}to{transform:none;opacity:1}}
 .grab{width:44px;height:5px;border-radius:3px;background:var(--line);margin:4px auto 6px;background:rgba(174,183,203,.3)}
 .sheet h2.st{font-size:22px;color:var(--text);text-transform:none;letter-spacing:-.01em;margin:8px 0 0}
-.sheet .lab{font-size:13px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:.08em;margin:16px 0 8px}
+.sheet .lab{font-size:13px;font-weight:600;color:var(--mute);margin:16px 0 8px}
 .agrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .apick{background:var(--panel2);border:2px solid transparent;border-radius:16px;padding:12px 4px 10px;display:flex;flex-direction:column;align-items:center;gap:8px;font-weight:600;font-size:15px;color:var(--sec)}
 .apick .logo{width:44px;height:44px}
@@ -164,9 +176,9 @@ nav.tabs .badge{top:0;left:calc(50% + 4px);background:var(--warn);color:#1a1405;
 .swbtn .logo{width:30px;height:30px;border-radius:9px}.swbtn .tt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.swbtn .ic{width:18px;height:18px;color:var(--mute)}
 .thead #shead{flex:none;font-size:14px;font-weight:600;display:flex;align-items:center;gap:6px;white-space:nowrap}
 .thead #shead .f{display:none}
-.thead .chip{border-radius:999px;min-height:40px;min-width:52px}
+.thead .chip{border-radius:999px;min-width:52px}
 .pop{position:absolute;left:12px;right:12px;top:calc(100% - 4px);z-index:30;background:var(--surf);border:1px solid var(--line);border-radius:22px;box-shadow:0 14px 40px rgba(0,0,0,.5);overflow:hidden}
-.pop .lab{font-size:13px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:.08em;padding:16px 18px 6px}
+.pop .lab{font-size:13px;font-weight:600;color:var(--mute);padding:16px 18px 6px}
 .pop .arow{padding:10px 18px}.pop .arow.cur{background:color-mix(in srgb,var(--acc) 14%,transparent)}
 .pop .arow+.arow::before{left:70px}.pop .arow .logo{width:38px;height:38px}
 .pop .newrow{border-top:1px solid var(--line);color:var(--acc);font-weight:700;font-size:17px;display:flex;align-items:center;gap:12px;width:100%;background:none;border-left:0;border-right:0;border-bottom:0;padding:16px 18px}
@@ -184,11 +196,11 @@ nav.tabs .badge{top:0;left:calc(50% + 4px);background:var(--warn);color:#1a1405;
 .macc .ring{width:58px;height:58px;border-radius:50%;border:2px solid color-mix(in srgb,var(--ok) 50%,transparent);background:color-mix(in srgb,var(--ok) 12%,transparent);display:grid;place-items:center;color:var(--ok);flex:none}
 .macc .ring.off{border-color:var(--bad);background:none;color:var(--bad)}
 .macc h2{font-size:22px;color:var(--text);text-transform:none;letter-spacing:0;margin:0}
-.glab2{margin:24px 20px 8px;font-size:13px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:.08em}
+.glab2{margin:24px 20px 8px;font-size:13px;font-weight:600;color:var(--mute);}
 .prow{display:flex;align-items:center;gap:14px;background:var(--panel2);border:1px solid var(--line);border-radius:18px;margin:8px 16px 0;padding:14px 16px;width:calc(100% - 32px);color:inherit;text-align:left}
 .prow .ic{color:var(--sec)}.prow .mid{flex:1;min-width:0}.prow .mid b{display:block;font-weight:600;font-size:16px}.prow .mid small{color:var(--mute);font-size:14px}
 .prow.btnrow{justify-content:center;color:var(--bad);font-weight:600;font-size:17px}.prow.btnrow .ic{color:var(--bad)}
-.prow .rev{color:var(--bad);font-weight:600;background:none;border:0;padding:6px}
+.prow .rev{color:var(--bad);font-weight:600;background:none;border:0;padding:6px;min-height:44px;min-width:44px}
 .prow .go{color:var(--mute)}
 .dpad{padding-bottom:24px}.macc .ic{width:30px;height:30px}
 @media (prefers-reduced-motion:reduce){.sheet{animation:none}}
@@ -297,7 +309,7 @@ function openWs(){
     let m;try{m=JSON.parse(ev.data)}catch(e){return}
     if(m.t==="sessions"){S.sessions=m.sessions;const r=S.route.name;
       /* The list is replaced only when it changed (logos are not fetched again and nothing flickers). */
-      if(r==="sessions"&&JSON.stringify(m.sessions)+S.wsOk===S.lastList){}else if((r==="sessions"||r==="approvals")&&!$(".sheet-bg"))render();else if(r==="session")refreshSessionHeader();renderNav()}
+      if(r==="sessions"&&JSON.stringify(m.sessions)+S.wsOk===S.lastList){}else if(r==="sessions"&&!$(".sheet-bg"))render();else if(r==="session"){refreshSessionHeader();paintAnswers()}renderNav()}
     else if(m.t==="screen"&&S.route.name==="session"&&m.key===S.route.key){S.fseq++;S.col=m.col;S.wheel=m.wheel;S.tcols=m.cols;setTerm(m.text);colNote();scheduleChips()}
   };
 }
@@ -313,8 +325,7 @@ function colNote(){const n=$("#colnote");if(n)n.hidden=S.col!==false}
 /* ---------- navigation ---------- */
 const TABS=[["sessions","Sessions",IC.stack],["terminal","Terminal",IC.term],["devices","Devices",IC.mac]];
 /* Pages that are not one of the three tabs: they show the top bar with a back arrow and count as "Devices". */
-const DEEP={more:"devices",approvals:"more",artifacts:"more",ports:"more",accounts:"more",audit:"more",artifact:"artifacts",portview:"ports"};
-function pendingCount(){return S.sessions.filter(s=>s.approval).length}
+const DEEP={more:"devices",artifacts:"more",ports:"more",accounts:"more",audit:"more",artifact:"artifacts",portview:"ports"};
 function lastKey(){try{return localStorage.getItem("mt-last")||""}catch(e){return ""}}
 function renderNav(){
   nav.hidden=!S.paired||S.route.name==="pair";
@@ -336,7 +347,7 @@ $("#theme").addEventListener("click",()=>{const r=document.documentElement;const
 (function(){let t=null;try{t=localStorage.getItem("mt-theme")}catch(e){}document.documentElement.dataset.theme=t||(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark")})();
 function go(r){
   if(S.route.name==="session"&&S.ws&&S.wsOk)S.ws.send(JSON.stringify({t:"unsub"}));
-  S.route=r;S.screen="";S.chips=[];S.wheelN=0;render();
+  if(r.name==="approvals")r={name:"sessions"};S.route=r;S.screen="";S.chips=[];S.wheelN=0;render();
 }
 async function render(){
   const r=S.route;
@@ -360,19 +371,16 @@ VIEWS.pair=function(){
   const m=/[#&]p=([0-9a-f]{32})/.exec(location.hash);
   const code=m?m[1]:"";
   const guess=/iPhone/.test(navigator.userAgent)?"iPhone":/iPad/.test(navigator.userAgent)?"iPad":/Android/.test(navigator.userAgent)?"Android phone":"Phone";
-  view.innerHTML=`<div class="pad">
-    <div class="hero fx"><div class="badge-ic">${IC.term.replace('class="ic ','class="ic big ')}</div><h2 class="big">Use your Mac's agents from here</h2>
-    <p class="small mute" style="margin:0">Tailscale is a free private network between your own devices. Only phones signed in to your account can reach this Mac.</p></div>
-    <div class="card fx2">${stepper([
-      [OVER_TS?"done":"active",IC.phone,OVER_TS?"Tailscale is on":"Turn on Tailscale on this phone",OVER_TS?"You reached your Mac, so Tailscale works on this phone.":"Install Tailscale (App Store or Play Store), sign in with the SAME account as on the Mac, and turn the VPN on."],
-      ["active",IC.qr,"Enter the pairing code","On the Mac click the Phone chip, then Show pairing code. Scan it with this phone's camera, or paste it below."],
-      ["pending",IC.check,"Done","Your sessions appear here."]])}
-    <label class="tiny mute" for="code">Pairing code</label>
-    <input class="field" id="code" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="text" maxlength="200" value="${esc(code)}" placeholder="32 characters">
-    <label class="tiny mute" for="dname" style="display:block;margin-top:10px">Name of this phone</label>
-    <input class="field" id="dname" maxlength="40" value="${esc(guess)}">
-    <p class="row"><button class="btn primary" id="pairgo">Pair</button><button class="btn" id="pastebtn" type="button">Paste code or link</button></p>${STANDALONE?'<p class="tiny mute">This installed app keeps its own sign-in, separate from Safari. Get a new code on the Mac, copy it, then tap Paste.</p>':""}<div id="perr" class="small" role="alert" style="color:var(--bad)"></div></div>
-    <div class="fx3">${ANYWHERE}<p class="tiny mute" style="text-align:center">A code lasts 2 minutes and works once.</p></div></div>`;
+  /* The page came over Tailscale, so that step is done and only the code is left. */
+  view.innerHTML=`<div class="start"><h2>Connect to your Mac</h2>
+    <p class="lead">${OVER_TS?"This phone reached your Mac, so Tailscale is working. One step left.":"One step left on this phone."}</p>
+    ${OVER_TS?`<div class="okline">${IC.check}<span>Tailscale is on</span></div>`:""}
+    <label for="code" style="display:block;margin-bottom:8px">Pairing code</label>
+    <input class="field" id="code" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="text" maxlength="200" value="${esc(code)}" placeholder="Paste the code from your Mac">
+    <input id="dname" type="hidden" value="${esc(guess)}">
+    <button class="btn primary" id="pairgo">Pair this phone</button><button class="btn" id="pastebtn" type="button">Paste</button>
+    <div id="perr" class="small" role="alert" style="color:var(--bad);margin-top:10px"></div>
+    <p class="small mute" style="margin-top:18px">On the Mac: Settings, Phone remote, Show pairing code. Scanning the QR code fills this in. A code works once, for 2 minutes.${STANDALONE?" This installed app keeps its own sign-in, separate from the browser.":""}</p></div>`;
   const go1=async()=>{
     $("#perr").textContent="";
     try{await api("/api/pair",{token:$("#code").value.trim(),name:$("#dname").value.trim()});history.replaceState(null,"",location.pathname);paired_ok()}
@@ -401,16 +409,34 @@ function arow(s){
   return `<button class="arow" data-s="${esc(s.key)}">${tile(s)}<span class="mid"><span class="t">${esc(s.title)}</span><span class="f">${esc(tilde(s.folder))}</span></span><span class="r"><b class="st-${esc(s.state)}"><span class="dot ${esc(s.state)}" aria-hidden="true"></span>${ST[s.state]||""}</b><i>${s.state==="none"?"":ago(s.secs)}</i></span></button>`;
 }
 function macLine(){return `<div class="sub" id="macl"><span class="dot ${S.wsOk?"ok":"off"}" aria-hidden="true"></span><span>${esc(S.me.mac||"Mac")} · ${S.wsOk?"connected":"reconnecting"}</span></div>`}
+/* The question of a waiting session, read from its terminal. The answers are the two that work for every agent; Open shows the rest. */
+function askCard(s){
+  const ro=!S.me.device.input,d=ro?"disabled":"";
+  return `<div class="ask" role="group" aria-label="${esc(s.title)} needs you"><div class="row">${tile(s)}<b>${esc(s.title)}</b><i>${ago(s.secs)}</i></div>
+    <pre>${esc(s.approval)}</pre><div class="tiny mute">Read from the terminal screen. Open shows all of it.</div>
+    <div class="acts"><button class="btn primary" data-a="${esc(s.key)}" data-v="1" ${d}>Allow</button><button class="btn" data-a="${esc(s.key)}" data-v="0" ${d}>Deny</button><button class="btn q" data-s="${esc(s.key)}">Open</button></div>
+    ${ro?'<div class="tiny mute" style="margin-top:8px">This phone is read-only. On the Mac: Settings, Phone remote, then let this phone type.</div>':""}</div>`;
+}
+/* The numbered answers of a question ("1. Yes"), for the terminal page. */
+function answersOf(text){
+  const out=[];for(const l of String(text||"").split("\n")){const m=/^[\s\u2502\u276f>\u203a]*([1-9])[.)]\s+(\S.*?)[\s\u2502]*$/.exec(l);if(m&&+m[1]===out.length+1)out.push([m[1],m[2]])}
+  return out.length>1?out.slice(0,5):[];
+}
+/* `asked` is the question as this page showed it: the Mac answers only while its screen still shows that one. */
+async function answer(key,allow,asked){
+  try{await api("/api/approve",{key,allow,asked});toast(allow?"Allowed":"Denied");const s=S.sessions.find(x=>x.key===key);if(s)s.approval=null;S.lastList="";setTimeout(()=>{if(S.route.name==="sessions")render()},600)}catch(x){fail(x);if(S.route.name==="sessions")render()}
+}
 VIEWS.sessions=async function(r,tok){
   if(!S.sessions.length||!S.wsOk)S.sessions=(await api("/api/sessions")).sessions;if(tok!==S.rtok)return;
   const list=S.sessions.slice().sort(byState);
   S.lastList=JSON.stringify(S.sessions)+S.wsOk;
   const known=GROUPS.flatMap(g=>g[2]);
-  const groups=[...GROUPS,["other","Other",null]].map(([k,l,st])=>{const g=list.filter(s=>st?st.includes(s.state):!known.includes(s.state));return g.length?`<div class="glabel">${l}</div>`+g.map(arow).join(""):""}).join("");
+  const groups=[...GROUPS,["other","Other",null]].map(([k,l,st])=>{const g=list.filter(s=>st?st.includes(s.state):!known.includes(s.state));return g.length?(g.some(s=>!s.approval)||k!=="needs"?`<div class="glabel">${l}</div>`:"")+g.map(s=>s.approval?askCard(s):arow(s)).join(""):""}).join("");
   view.innerHTML=`<div class="sessv"><h1 class="bigt">Sessions</h1>${macLine()}
     ${groups||'<div class="empty">'+IC.term+'<p style="margin:0">No sessions yet.<br><span class="small">Tap New session, or open a terminal tab in MeowTerm.</span></p></div>'}
     <div class="fabrow"><button class="fab" id="newbtn">${IC.plus}New session</button></div></div>`;
-  view.onclick=e=>{if(e.target.closest("#newbtn"))return newSession();const b=e.target.closest("[data-s]");if(b)go({name:"session",key:b.dataset.s})};
+  const asked=Object.fromEntries(list.map(s=>[s.key,s.approval]));
+  view.onclick=e=>{if(e.target.closest("#newbtn"))return newSession();const a=e.target.closest("[data-a]");if(a){a.parentNode.querySelectorAll("[data-a]").forEach(x=>x.disabled=true);return answer(a.dataset.a,a.dataset.v==="1",asked[a.dataset.a])}const b=e.target.closest("[data-s]");if(b)go({name:"session",key:b.dataset.s})};
 };
 /* New session: pick an agent the Mac has turned on and a folder (its recent ones, or a path typed here); the Mac opens the tab. */
 async function newSession(){
@@ -475,6 +501,12 @@ function openSwitcher(){
   const th=$(".thead");app.append(bg);th.append(pop);
 }
 function closeSwitcher(){document.querySelectorAll(".pop,.popbg").forEach(e=>e.remove())}
+function paintAnswers(){
+  const el=$("#answers");if(!el)return;
+  const s=S.sessions.find(x=>x.key===S.route.key),a=s&&s.agent!=="shell"?answersOf(s.approval):[];
+  el.hidden=!a.length;el.asked=s&&s.approval;
+  el.innerHTML=a.map(([n,t],i)=>`<button class="btn ${i?"":"primary"}" data-n="${n}" ${S.me.device.input?"":"disabled"}>${n} ${esc(t)}</button>`).join("");
+}
 function paintChips(){
   const el=$("#sugg");if(!el)return;
   const ro=!S.me.device.input;
@@ -496,6 +528,7 @@ VIEWS.session=async function(r,tok){
     <div class="tiny mute" id="colnote" style="padding:4px 12px" role="status" hidden>Colours are not available for this screen right now; showing plain text.</div>
     <pre class="term" id="term" tabindex="0" aria-label="Terminal output"><div id="hist"></div><div id="live" role="log"></div></pre>
     <div class="jumpw"><button class="chip" id="jump" hidden></button></div>
+    <div class="answers" id="answers" role="group" aria-label="Answers" hidden></div>
     <div class="sugg" id="sugg" aria-label="Suggested ! commands"></div>
     <div class="tiny mute" id="shint" style="padding:2px 12px" hidden>Found in the agent's last reply. Tapping opens a sheet; nothing is typed yet.</div>
     <div class="keys" id="keys" role="group" aria-label="Quick keys">${[["Esc","esc"],["Tab","tab"],["\u21e7Tab","shift-tab","w2"],["Ctrl-C","ctrl-c","wide"],["\u2190","left"],["\u2193","down"],["\u2191","up"],["\u2192","right"],["Enter","enter","wide"]].map(([l,k,w])=>`<button class="chip ${w||""}" data-k="${k}" ${ro?"disabled":""}>${l}</button>`).join("")}</div>
@@ -506,7 +539,8 @@ VIEWS.session=async function(r,tok){
   /* Any change of its height: the window, the keyboard, or a row of chips below. */
   new ResizeObserver(()=>setTerm(S.screen,false,true)).observe(t);
   $("#jump").onclick=()=>{getSelection().removeAllRanges();setTerm(S.screen,true)};
-  refreshSessionHeader();paintChips();colNote();
+  refreshSessionHeader();paintAnswers();paintChips();colNote();
+  $("#answers").onclick=async e=>{const b=e.target.closest("[data-n]");if(!b||b.disabled)return;try{await api("/api/approve",{key:r.key,pick:+b.dataset.n,asked:$("#answers").asked});$("#answers").hidden=true;toLive()}catch(x){fail(x)}};
   if(S.ws&&S.wsOk)S.ws.send(JSON.stringify({t:"sub",key:r.key}));
   $("#keys").onclick=async e=>{const b=e.target.closest("[data-k]");if(!b||b.disabled)return;try{await api("/api/key",{key:r.key,name:b.dataset.k});toLive()}catch(x){fail(x)}};
   $("#swbtn").onclick=openSwitcher;
@@ -714,20 +748,6 @@ async function sendWheel(n){
   catch(e){S.wheelN=0;if(e.status!==409)fail(e)}finally{S.wheelBusy=false}
 }
 
-/* ---------- approvals ---------- */
-VIEWS.approvals=async function(r,tok){
-  title.textContent="Approvals";
-  S.sessions=(await api("/api/sessions")).sessions;renderNav();if(tok!==S.rtok)return;
-  const list=S.sessions.filter(s=>s.approval);const ro=!S.me.device.input;
-  view.innerHTML=`<div class="pad">${list.length?list.map(s=>`<div class="card"><div class="row">${tile(s)}<div><strong>${esc(s.title)}</strong><br>${loginChip(s)}</div></div>
-    <pre class="term" style="margin:8px 0;border-radius:10px;min-height:0;max-height:200px;white-space:pre-wrap">${esc(s.approval)}</pre>
-    <div class="tiny mute">Read from the terminal screen, so check it is what you expect. Never approved automatically.</div>
-    <div class="row" style="margin-top:10px"><button class="btn primary" data-a="${esc(s.key)}" data-v="1" ${ro?"disabled":""}>Allow</button><button class="btn" data-a="${esc(s.key)}" data-v="0" ${ro?"disabled":""}>Deny</button><button class="btn" data-o="${esc(s.key)}">Open</button></div></div>`).join(""):'<p class="mute">Nothing is waiting for you.</p>'}
-    ${ro?'<div class="infobox small">Read-only: Allow and Deny need Input turned on for this phone on the Mac.</div>':""}</div>`;
-  view.onclick=async e=>{const b=e.target.closest("button");if(!b||b.disabled)return;if(b.dataset.o)return go({name:"session",key:b.dataset.o});
-    if(b.dataset.a){try{await api("/api/approve",{key:b.dataset.a,allow:b.dataset.v==="1"});toast(b.dataset.v==="1"?"Allowed":"Denied");setTimeout(render,600)}catch(x){fail(x)}}};
-};
-
 /* ---------- artifacts ---------- */
 VIEWS.artifacts=async function(r,tok){
   title.textContent="Artifacts";
@@ -774,7 +794,7 @@ VIEWS.devices=async function(r,tok){
     <div class="glab2">Paired phones</div>
     ${j.devices.map(d=>`<div class="prow">${IC.phone}<div class="mid"><b>${esc(d.name)}</b><small>${d.me?"This phone · seen now":"Seen "+ago(Math.max(0,Date.now()/1000-d.last_seen))+" ago"} · Input ${d.input?"on":"off"}</small></div>${d.me?"":`<button class="rev" data-r="${esc(d.id)}" aria-label="Revoke ${esc(d.name)}">Revoke</button>`}</div>`).join("")}
     <div class="glab2">More</div>
-    <button class="prow" data-go="more">${IC.bolt}<div class="mid"><b>Approvals · Artifacts · Ports</b><small>Accounts and the audit log too${pendingCount()?" · "+pendingCount()+" waiting":""}</small></div><span class="go">${IC.right}</span></button>
+    <button class="prow" data-go="more">${IC.bolt}<div class="mid"><b>Artifacts · Ports</b><small>Accounts and the audit log too</small></div><span class="go">${IC.right}</span></button>
     <button class="prow" id="thm">${light?IC.moon:IC.sun}<div class="mid"><b>${light?"Dark":"Light"} appearance</b><small>This phone only</small></div></button>
     <div style="height:14px"></div>
     <button class="prow btnrow" id="lo">${IC.out}Sign this phone out</button></div>`;
@@ -787,7 +807,7 @@ VIEWS.devices=async function(r,tok){
 };
 VIEWS.more=function(){
   title.textContent="More";
-  view.innerHTML=`<div class="pad">${[["approvals","Approvals",pendingCount()?pendingCount()+" waiting for you":"Allow or deny what an agent asks"],["artifacts","Artifacts","Files agents made on the Mac"],["ports","Ports","Local web servers from your tabs"],["accounts","Accounts","Logins used by your Claude tabs"],["audit","Audit log","What this remote did"]].map(([k,t,d])=>`<button class="srow" data-go="${k}"><span class="mid"><span class="t">${t}</span><span class="tiny mute">${d}</span></span><span aria-hidden="true">&#8250;</span></button>`).join("")}</div>`;
+  view.innerHTML=`<div class="pad">${[["artifacts","Artifacts","Files agents made on the Mac"],["ports","Ports","Local web servers from your tabs"],["accounts","Accounts","Logins used by your Claude tabs"],["audit","Audit log","What this remote did"]].map(([k,t,d])=>`<button class="srow" data-go="${k}"><span class="mid"><span class="t">${t}</span><span class="tiny mute">${d}</span></span><span aria-hidden="true">&#8250;</span></button>`).join("")}</div>`;
   view.onclick=e=>{const b=e.target.closest("[data-go]");if(b)go({name:b.dataset.go})};
 };
 VIEWS.accounts=async function(r,tok){
@@ -822,17 +842,27 @@ window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferredIns
 window.addEventListener("appinstalled",()=>{const el=$("#a2hs");if(el)el.hidden=true});
 
 /* ---------- start ---------- */
+/* The Mac's theme: one set of colours for dark and one for light, or only the one the Mac has. */
+function applyRoles(t){
+  const V={ground:"bg",surface:"panel2",raised:"surf",hover:"chip",term:"term",termfg:"termfg",text:"text",secondary:"sec",tertiary:"mute",accent:"acc",accent_fg:"accfg",success:"ok",warning:"warn",danger:"bad",working:"work"};
+  let css="";for(const m of ["dark","light"]){const p=t&&t[m];if(!p)continue;
+    css+=`:root[data-theme=${m}]{`+Object.entries(V).filter(([k])=>/^#[0-9a-f]{6}$/.test(p[k]||"")).map(([k,v])=>`--${v}:${p[k]};${k==="ground"?`--panel:${p[k]};`:""}`).join("")+"}"}
+  let e=$("#roles");if(!e){e=document.createElement("style");e.id="roles";document.head.append(e)}e.textContent=css;
+}
 async function boot(){
   try{
-    S.me=await api("/api/me");S.paired=true;
+    clearTimeout(S.retry);S.me=await api("/api/me");S.paired=true;applyRoles(S.me.theme);try{localStorage.setItem("mt-seen",Math.floor(Date.now()/1000))}catch(e){}
     if(S.route.name==="pair")S.route={name:"sessions"};
     openWs();render();showA2hs();
   }catch(e){
     if(e&&e.status===401){S.paired=false;S.route={name:"pair"};render()}
-    else{S.paired=false;view.innerHTML=`<div class="pad"><div class="lost fx"><div class="hero" style="padding:0"><div class="badge-ic">${IC.wifi}</div><h2 class="big">Can't reach your Mac</h2><p class="small mute" style="margin:0">${esc(e.error||"No answer.")}</p></div></div><div class="card fx2"><b>Check these, in order</b>${stepper([["active",IC.mac,"The Mac is awake","MeowTerm is open and the Mac is not asleep."],["active",IC.phone,"Tailscale is on, on this phone","Open the Tailscale app and switch it on. Sign in with the SAME account as on the Mac."],["pending",IC.net,"Try again","Works from anywhere with internet."]])}<button class="btn primary" onclick="boot()">Try again</button></div></div>`}
+    else{S.paired=false;nav.hidden=true;let seen=0;try{seen=+localStorage.getItem("mt-seen")||0}catch(x){}
+      const a=seen?ago(Math.max(0,Math.floor(Date.now()/1000)-seen)):"";
+      view.innerHTML=`<div class="start"><h2>Your Mac is not answering</h2><p class="lead">${a?"Last seen "+(a==="just now"?a:a+" ago")+". ":""}Trying again every 5 s.</p><div class="checks"><div>The Mac is awake and MeowTerm is open</div><div>Tailscale is on, on this phone</div><div>Tailscale is on, on the Mac</div></div><button class="btn primary" id="again">Try now</button></div>`;
+      $("#again").onclick=boot;clearTimeout(S.retry);S.retry=setTimeout(boot,5000)}
   }
 }
-document.addEventListener("visibilitychange",()=>{if(!document.hidden&&S.paired){if(!S.ws)openWs();if((S.route.name==="sessions"||S.route.name==="approvals")&&!$(".sheet-bg"))render()}});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&S.paired){if(!S.ws)openWs();if(S.route.name==="sessions"&&!$(".sheet-bg"))render()}});
 boot();
 </script>
 </body>

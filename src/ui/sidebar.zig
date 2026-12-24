@@ -1,6 +1,6 @@
-//! The vertical tab sidebar, drawn from the model. One view, one row height, one mouse-down
-//! handler that decides click or drag at 4 points. The drop spot is arithmetic on the pointer
-//! (geometry.zig), the model does the move, and the view never keeps order of its own.
+//! The vertical tab sidebar, drawn from the model with `tabdraw.row`. One view, one mouse-down handler that decides click or drag
+//! at 4 points. The drop spot is arithmetic on the pointer (geometry.zig), the model does the move, and the view never keeps
+//! order of its own. The toggle and + sit in the title row above it (titlerow.zig), the rename field in rename.zig.
 const std = @import("std");
 const u = @import("../app/objc_util.zig");
 const objc = u.objc;
@@ -13,6 +13,7 @@ const runtime = @import("../ghostty/runtime.zig");
 const look = @import("look.zig");
 const Win = window.Win;
 const commands = @import("commands.zig");
+const config = @import("../app/config.zig");
 const keys = @import("keys.zig");
 const focus = @import("focus.zig");
 const acctmenu = @import("acctmenu.zig");
@@ -26,8 +27,8 @@ const program = @import("../agent/program.zig");
 const reporoot = @import("../agent/reporoot.zig");
 const gitwatch = @import("../agent/gitwatch.zig");
 const gitstatus = @import("../model/gitstatus.zig");
-const agentbar = @import("agentbar.zig");
 const rowanim = @import("rowanim.zig");
+const rename = @import("rename.zig");
 const state_mod = @import("../agent/state.zig");
 const a11y = @import("a11y.zig");
 const a11y_text = @import("a11y_text.zig");
@@ -40,25 +41,20 @@ const textfile = @import("../model/textfile.zig");
 const grouppop = @import("grouppop.zig");
 const sysmon = @import("../app/sysmon.zig");
 const sysrate = @import("../app/sysrate.zig");
+const tabdraw = @import("tabdraw.zig");
+const tabstrip = @import("tabstrip.zig");
 const titlerow = @import("titlerow.zig");
-const tiles = @import("tiles.zig");
 const calmrow = @import("../model/calmrow.zig");
 const gpa = std.heap.c_allocator;
 
-pub const Edit = struct { field: objc.Object, is_group: bool, id: ws.Id };
-
-const Down = struct { p: u.Point, row: ?usize, strip: bool, plus: bool = false, close: bool, clicks: i64 };
+/// `target` is what the row held at the press: rows can move or go before the button is released.
+const Down = struct { p: u.Point, row: ?usize, target: ?ws.Row, close: bool, clicks: i64 };
 
 pub const MenuTarget = struct { is_group: bool, id: ws.Id };
 
 pub const State = struct {
     scroll: f64 = 0,
     hover: ?usize = null,
-    hover_strip: bool = false,
-    hover_plus: bool = false,
-    /// The pointer is over the resource box (expanded) or its icon (collapsed).
-    hover_mon: bool = false,
-    mon_ticking: bool = false,
     down: ?Down = null,
     dragging: bool = false,
     drag_row: usize = 0,
@@ -68,8 +64,10 @@ pub const State = struct {
     /// The dragged tab is over the board shown (it shows its ghost there; the sidebar has no drop spot).
     over_board: bool = false,
     dwell_on: bool = false,
+    /// The pointer is over the system usage at the bottom.
+    hover_mon: bool = false,
     dwell_gen: u64 = 0,
-    editing: ?Edit = null,
+    editing: ?rename.Edit = null,
     menu: ?MenuTarget = null,
     /// "Attach to <board>" entries of the open tab menu: the board and its section (0 is a new one), by tag.
     attach: [64]struct { board: ws.Id, section: ws.Id } = undefined,
@@ -93,7 +91,7 @@ pub const State = struct {
 
 /// Gap between two frames of the working-row animation, here and in the tab strip (`tabstrip.zig`). The phase of every
 /// animation comes from the clock (`nowMs`), so the gap changes smoothness, never speed. 83 ms is one step of the
-/// spinner (`rowanim.spinnerStep`): each frame shows the next spoke.
+/// agent bar's spinner (`rowanim.spinnerStep`).
 pub const anim_ms = 83;
 
 fn pulseTick(ctx: ?*anyopaque) callconv(.c) void {
@@ -106,6 +104,11 @@ fn pulseTick(ctx: ?*anyopaque) callconv(.c) void {
 }
 
 extern fn CFAbsoluteTimeGetCurrent() f64;
+
+/// Where the working arc is in its 1.6 second turn, 0 to 1. It stands still under Reduce Motion.
+pub fn arcTurn() f64 {
+    return if (overlay.reduceMotion()) 0 else rowanim.bandPhase(nowMs());
+}
 
 fn nowMs() i64 {
     return @intFromFloat(CFAbsoluteTimeGetCurrent() * 1000.0);
@@ -152,8 +155,8 @@ fn animTick(ctx: ?*anyopaque) callconv(.c) void {
     }
 }
 
-const color_names = [8][:0]const u8{ "Blue", "Teal", "Green", "Sand", "Orange", "Rose", "Violet", "Grey" };
 // The reference design's twelve (Settings/TabLooks.swift:16), 3.4 row 27.
+const color_names = [8][:0]const u8{ "Blue", "Teal", "Green", "Sand", "Orange", "Rose", "Violet", "Grey" };
 const presets = [12][:0]const u8{ "🤖", "🧠", "⚡", "🔥", "🐛", "🧪", "📦", "🚀", "🛠", "📝", "🔍", "⭐" };
 
 // Menu tags
@@ -175,6 +178,10 @@ const T_ICON = 200; // +0..11, 199 none, 198 other
 const T_GCOLOR = 300;
 const T_GICON = 400; // 499 none, 498 other
 const T_ADD_TO = 500; // + group index
+const T_DUPLICATE = 14;
+const T_SPLIT_RIGHT = 15;
+const T_SPLIT_DOWN = 16;
+const T_CLOSE_OTHERS = 17;
 const T_SUB = 800; // + sub-agent number (20 at most)
 const T_MOVE = 1100; // + login number (16 at most)
 const T_SWITCH = 1120;
@@ -187,50 +194,252 @@ fn winOf(self: u.Id) ?*Win {
     if (p == null) return null;
     const w: *Win = @ptrCast(@alignCast(p));
     if (w.dead) return null;
-    syncTall(w);
+    syncRows(w);
     return w;
 }
 
-/// Row heights depend on which tabs run an agent; geometry needs the list of this window.
-fn syncTall(w: *Win) void {
-    var ids: [geometry.max_tall]ws.Id = undefined;
-    geometry.setTall(ids[0..agents.tallTabs(w, &ids)]);
-    geometry.setCalm(runtime.settings.calm_rows and !w.collapsed);
-    var heads: [geometry.max_tall]ws.Id = undefined;
-    geometry.setHeadings(heads[0..projectHeadings(w, &heads)]);
+/// The look of this window's rows: the setting, or its other side after ⌘B (`Win.rail`).
+pub fn rowsOf(w: *const Win) config.SidebarRows {
+    if (w.rail()) return .icons;
+    return if (runtime.settings.sidebar_rows == .icons) .two_lines else runtime.settings.sidebar_rows;
 }
 
-/// The repository name of an ungrouped tab, from the cached lookup (the walk up the folder tree runs on a worker).
-fn projectOf(w: *Win, id: ws.Id) ?[]const u8 {
+/// Tells geometry how this window's rows are laid out.
+pub fn syncRows(w: *Win) void {
+    geometry.setRows(rowsOf(w), w.side_state.find_len > 0);
+    var ids: [geometry.max_ids]ws.Id = undefined;
+    var n: usize = 0;
+    for (w.model.items.items) |*it| if (it.* == .group and it.group.folded and n < ids.len) {
+        ids[n] = it.group.id;
+        n += 1;
+    };
+    geometry.setFolded(ids[0..n]);
+    geometry.setHeadings(if (rowsOf(w) == .one_line) ids[0..sectionStarts(w, &ids)] else &.{});
+}
+
+// Sections. One-line rows have no second line for the folder, so every tab outside a group stands under a heading: "Pinned", its
+// repository or folder, "Files" or "Boards".
+
+fn sectionOf(w: *Win, id: ws.Id) ?[]const u8 {
     if (w.model.groupOf(id) != null) return null;
-    const cwd = w.model.activeCwd(id) orelse return null;
-    return reporoot.nameOf(cwd);
+    const t = w.model.tab(id) orelse return null;
+    if (t.pinned) return "Pinned";
+    if (t.isBoard()) return "Boards";
+    if (t.kind() == .file) return "Files";
+    const cwd = w.model.activeCwd(id) orelse return "Terminals";
+    reporoot.on_change = onRepoChange;
+    if (reporoot.nameOf(cwd)) |n| return n;
+    return if (std.mem.eql(u8, cwd, fsutil.home())) "~" else std.fs.path.basename(cwd);
 }
 
-/// The tabs that start a run of the same repository (automatic headings, a Settings option, off by default). A run never
-/// crosses a manual group, and a tab outside any repository has none.
-fn projectHeadings(w: *Win, out: []ws.Id) usize {
-    // R1: a calm row carries its project in the second line, so no heading above it.
-    if (!(runtime.settings.sidebar_projects or runtime.settings.sidebar_compact) or w.collapsed or runtime.settings.calm_rows) return 0;
-    reporoot.on_change = onRepoChange;
+/// The tabs that start a section, in row order.
+fn sectionStarts(w: *Win, out: []ws.Id) usize {
     var n: usize = 0;
     var prev: ?[]const u8 = null;
     for (w.rows.items) |r| {
-        const name = switch (r) {
-            .tab => |id| projectOf(w, id),
-            .header => null,
+        const name = if (r == .tab) sectionOf(w, r.tab) else null;
+        if (name) |nm| if (n < out.len and (prev == null or !std.mem.eql(u8, prev.?, nm))) {
+            out[n] = r.tab;
+            n += 1;
         };
-        if (name) |nm| {
-            if (prev == null or !std.mem.eql(u8, prev.?, nm)) {
-                if (n < out.len) {
-                    out[n] = r.tab;
-                    n += 1;
-                }
-            }
-        }
         prev = name;
     }
     return n;
+}
+
+/// Puts the rows of one-line tabs of the same section next to each other, in the order the sections first appear. The order in
+/// the model does not change. `window.changed` calls it when it has made the rows.
+pub fn arrange(w: *Win) void {
+    if (rowsOf(w) != .one_line) return;
+    const rows = w.rows.items;
+    var i: usize = 0;
+    while (i < rows.len) : (i += 1) {
+        const name = if (rows[i] == .tab) sectionOf(w, rows[i].tab) orelse continue else continue;
+        var to = i + 1;
+        for (i + 1..rows.len) |k| {
+            if (rows[k] != .tab) continue;
+            const other = sectionOf(w, rows[k].tab) orelse continue;
+            if (!std.mem.eql(u8, other, name)) continue;
+            const r = rows[k];
+            std.mem.copyBackwards(ws.Row, rows[to + 1 .. k + 1], rows[to..k]);
+            rows[to] = r;
+            to += 1;
+        }
+        i = to - 1;
+    }
+}
+
+/// The rows are not in the model's order: "next tab" and ⌘1 to ⌘9 follow the rows.
+pub fn arranged(w: *Win) bool {
+    return runtime.settings.vertical_tabs and w.sidebar_visible and w.side_state.find_len == 0 and rowsOf(w) == .one_line;
+}
+
+/// Tab `n` of the rows, counted from 1; 9 is the last one.
+pub fn shownTab(w: *Win, n: u8) ?ws.Id {
+    var k: u8 = 0;
+    var last: ?ws.Id = null;
+    for (w.rows.items) |r| if (r == .tab) {
+        last = r.tab;
+        k +|= 1;
+        if (k == n and n != 9) return r.tab;
+    };
+    return if (n == 9) last else null;
+}
+
+/// The number the "tab 1 to 9" shortcuts reach this tab by, or 0.
+fn numberOf(w: *Win, id: ws.Id) u8 {
+    for (1..10) |n| {
+        const at = if (arranged(w)) shownTab(w, @intCast(n)) else w.model.gotoNumber(@intCast(n)) catch null;
+        if (at == id) return @intCast(n);
+    }
+    return 0;
+}
+
+// The face of a tab: what `tabdraw` needs to know. The sidebar and the strip on top share it.
+
+pub const FaceBuf = struct { title: [200]u8 = undefined, parent: [96]u8 = undefined, rest: [160]u8 = undefined, extra: [96]u8 = undefined, chip: [48]u8 = undefined, info: [192]u8 = undefined };
+
+/// The name shown for a tab. A shell is named by its program, never by a path.
+pub fn titleOf(w: *Win, id: ws.Id) []const u8 {
+    const t = w.model.tab(id) orelse return "Terminal";
+    const title = w.model.displayTitle(id);
+    if (t.user_title != null or t.kind() != .terminal) return title;
+    if (agents.entryOfTab(w, id)) |e| if (e.reading()) |r| {
+        if (!runtime.settings.tab_follow_title) if (w.model.activeCwd(id)) |cwd| return std.fs.path.basename(cwd);
+        // In a split the tab keeps the name of its agent's chat while another pane has the keyboard.
+        const chat = if (e.pane == t.active_pane) title else if (w.model.paneRef(e.pane)) |p| p.title orelse "" else title;
+        // An agent that has not named its chat yet has the shell's path as title.
+        const s = calmrow.shellTitle(null, chat);
+        return if (s.ptr == chat.ptr) s else state_mod.nameOf(r.provider);
+    };
+    return calmrow.shellTitle(agents.programOf(w, id), title);
+}
+
+/// The folder's own name: "~" for the home folder.
+fn folderOf(w: *Win, id: ws.Id) []const u8 {
+    const t = w.model.tab(id) orelse return "";
+    if (t.isBoard()) return "Board";
+    if (w.model.filePathOf(id)) |fp| return std.fs.path.basename(std.fs.path.dirname(fp) orelse "");
+    const cwd = w.model.activeCwd(id) orelse return "";
+    return if (std.mem.eql(u8, cwd, fsutil.home())) "~" else std.fs.path.basename(cwd);
+}
+
+fn tileOf(w: *Win, id: ws.Id, t: *const ws.Tab, prov: ?agents.Provider) tabdraw.Tile {
+    if (prov) |p| {
+        const own = switch (p) {
+            .claude => runtime.settings.agent_icon_claude,
+            .kiro => runtime.settings.agent_icon_kiro,
+            .codex => runtime.settings.agent_icon_codex,
+        };
+        if (t.icon == null and own.len > 0) return .{ .emoji = own };
+        if (t.icon == null) return .{ .agent = switch (p) {
+            .claude => .claude,
+            .kiro => .kiro,
+            .codex => .codex,
+        } };
+    }
+    if (t.icon) |ic| return .{ .emoji = ic };
+    return switch (t.kind()) {
+        .board => .{ .symbol = "square.grid.2x2" },
+        .file => .{ .symbol = textfile.symbolFor(std.fs.path.basename(w.model.filePathOf(id) orelse ""), false) },
+        .terminal => if (agents.programOf(w, id)) |pn| .{ .program = program.symbolFor(pn) } else .shell,
+    };
+}
+
+pub fn wordOf(w: *Win, id: ws.Id) calmrow.Word {
+    const t = w.model.tab(id) orelse return .none;
+    if (t.isBoard()) return switch (agents.boardState(w, id)) {
+        .waiting => .needs_you,
+        .working => .working,
+        .idle => .none,
+    };
+    if (agents.agentState(w, id)) |s| return switch (s) {
+        .needs_you => .needs_you,
+        .working => .working,
+        .idle => if (agents.tabGroup(w, id)) |g| (if (g == .done) .done else .none) else .none,
+        else => .none,
+    };
+    if (agents.reportedTabState(w, id)) |rs| switch (rs) {
+        .needs_you => return .needs_you,
+        .working => return .working,
+        else => {},
+    };
+    // Something happened in a plain tab nobody looked at since.
+    return if (t.badge) .done else .none;
+}
+
+pub fn faceOf(w: *Win, id: ws.Id, buf: *FaceBuf) ?tabdraw.Tab {
+    const t = w.model.tab(id) orelse return null;
+    const active = id == w.model.active;
+    const info = agents.sidebarInfo(w, id, &buf.info);
+    const prov: ?agents.Provider = if (agents.entryOfTab(w, id)) |e| (if (e.reading()) |rd| rd.provider else null) else null;
+    const word = wordOf(w, id);
+    const age: ?i64 = if (info) |ag| (if (ag.state != .unknown) ag.secs else null) else null;
+    const file_path = w.model.filePathOf(id);
+    const gone = if (file_path) |fp| fileGone(fp) else false;
+    // Two open files with one name: the folder that tells them apart, after the name where a tab has no second line.
+    const parent = if (file_path != null) w.model.duplicateParent(id, &buf.parent) else null;
+    var title = titleOf(w, id);
+    if (parent) |pn| if (!runtime.settings.vertical_tabs or runtime.settings.sidebar_rows == .one_line) {
+        title = std.fmt.bufPrint(&buf.title, "{s} \u{2014} {s}", .{ title, pn }) catch title;
+    };
+    // After the folder: the branch of a shell, the login, "muted", the working sub-agents, the last command's result.
+    var ex = std.Io.Writer.fixed(&buf.extra);
+    if (prov == null and file_path == null and runtime.settings.tab_git) if (w.model.activeCwd(id)) |cwd| {
+        gitwatch.on_change = onGitChange;
+        gitwatch.touch(cwd, runtime.settings.tab_git_pr);
+        if (gitwatch.lookup(cwd)) |g| if (g.branch.len > 0) part(&ex, "{s}{s}", .{ g.branch, if (g.dirty) "*" else "" });
+    };
+    if (agents.accountChip(w, id)) |c| part(&ex, "{s}", .{c});
+    if (notifications.isMuted(w, id)) part(&ex, "muted", .{});
+    if (prov != null and runtime.settings.subagent_dots) {
+        const n = agents.subCount(w, id);
+        if (n > 0) part(&ex, "{d} sub-agent{s}", .{ n, if (n == 1) "" else "s" });
+    }
+    if (active) notifications.chips.clear(w.uid, id) else if (runtime.settings.command_chip) if (notifications.chips.get(w.uid, id)) |res| part(&ex, "{s}", .{cmdchip.text(&buf.chip, res.exit, res.secs)});
+    const gid = w.model.groupOf(id);
+    return .{
+        .title = title,
+        .rest = calmrow.rest(&buf.rest, word, parent orelse folderOf(w, id), age, ex.buffered()),
+        .tile = tileOf(w, id, t, prov),
+        .number = if (runtime.settings.tab_numbering) numberOf(w, id) else 0,
+        .word = word,
+        .age = age,
+        .open = active,
+        .pinned = t.pinned,
+        .dirty = t.isDirty(),
+        .renaming = rename.of(w, false, id),
+        .face = if (gone) .strike else if (t.isPreview()) .italic else null,
+        .tint = if (gone) window.palette.danger else if (t.color) |c| groupColor(c) else null,
+        .group = if (gid) |g| groupColor(w.model.group(g).?.color) else null,
+    };
+}
+
+/// One more part of a row's second line. What does not fit is left out.
+fn part(ex: *std.Io.Writer, comptime fmt: []const u8, args: anytype) void {
+    const at = ex.end;
+    if (at > 0) ex.writeAll(" \u{b7} ") catch {};
+    ex.print(fmt, args) catch {
+        ex.end = at;
+    };
+}
+
+/// The box of row `i` in the sidebar. A tab in a group stands in by 9, clear of the group's line.
+pub fn rowRect(w: *Win, i: usize) u.Rect {
+    const rows = w.rows.items;
+    const width = w.side.getProperty(u.Rect, "bounds").w;
+    const in: f64 = if (rowsOf(w) == .two_lines and i < rows.len and rows[i] == .tab and w.model.groupOf(rows[i].tab) != null) z(S.member_indent) else 0;
+    return .{ .x = geometry.rowX(width) + in, .y = geometry.rowTop(rows, i, w.side_state.scroll), .w = @max(0, geometry.rowW(width) - in), .h = geometry.rowHeight(rows, i) };
+}
+
+/// Scrolls so that row `i` shows whole.
+pub fn revealRow(w: *Win, i: usize) void {
+    syncRows(w);
+    const st = &w.side_state;
+    const h = listH(w);
+    const r = rowRect(w, i);
+    if (r.y < geometry.listTop()) st.scroll -= geometry.listTop() - r.y else if (r.y + r.h > h) st.scroll += r.y + r.h - h;
+    st.scroll = std.math.clamp(st.scroll, 0, geometry.maxScroll(w.rows.items, h));
 }
 
 pub fn redraw(w: *Win) void {
@@ -239,8 +448,8 @@ pub fn redraw(w: *Win) void {
 
 /// The row list changed: keep the scroll position legal and redraw.
 pub fn reload(w: *Win) void {
-    syncTall(w);
-    const h = w.side.getProperty(u.Rect, "bounds").h - monBand(w);
+    syncRows(w);
+    const h = listH(w);
     w.side_state.scroll = std.math.clamp(w.side_state.scroll, 0, geometry.maxScroll(w.rows.items, h));
     if (w.side_state.hover) |r| if (r >= w.rows.items.len) {
         w.side_state.hover = null;
@@ -255,21 +464,42 @@ fn axLabel(_: u.Id, _: u.Sel) callconv(.c) u.Id {
     return u.str("Tabs").value;
 }
 
+/// "Add rate limits per API key, tab 3 of 6, needs you".
+pub fn axTab(w: *Win, id: ws.Id, buf: []u8) []const u8 {
+    var info = a11y_text.TabInfo{ .title = titleOf(w, id), .place = (w.model.flatIndex(id) orelse 0) + 1, .total = w.model.tabCount(), .selected = id == w.model.active };
+    if (w.model.groupOf(id)) |gid| if (w.model.group(gid)) |g| {
+        info.group = g.name;
+    };
+    if (w.model.tab(id)) |t| info.activity = t.badge;
+    var db: [192]u8 = undefined;
+    var ab: [192]u8 = undefined;
+    if (agents.sidebarInfo(w, id, &db)) |ag| info.agent = std.fmt.bufPrint(&ab, "{s}, {s}", .{ ag.a, ag.b }) catch ag.a;
+    return a11y_text.tabLabel(buf, info);
+}
+
 fn axChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
     const w = winOf(self) orelse return null;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const rows = w.rows.items;
-    const specs = a.alloc(a11y.Spec, rows.len) catch return null;
-    const b = u.obj(self).getProperty(u.Rect, "bounds");
-    const total = w.model.tabCount();
-    for (rows, specs, 0..) |r, *sp, i| {
-        const top = geometry.rowTop(rows, i, w.side_state.scroll);
-        const rect = u.Rect{ .x = z(S.list_pad), .y = top, .w = b.w - 2 * z(S.list_pad), .h = geometry.rowHeight(rows, i) };
+    syncRows(w);
+    var starts: [geometry.max_ids]ws.Id = undefined;
+    const heads = starts[0..if (rowsOf(w) == .one_line) sectionStarts(w, &starts) else 0];
+    var specs: std.ArrayList(a11y.Spec) = .empty;
+    for (rows, 0..) |r, i| {
+        if (r == .tab and std.mem.indexOfScalar(ws.Id, heads, r.tab) != null) {
+            const hh = z(S.header_h);
+            const at = rowRect(w, i);
+            specs.append(a, .{ .role = a11y.roles.heading, .label = sectionOf(w, r.tab) orelse "", .rect = .{ .x = at.x, .y = at.y - hh, .w = at.w, .h = hh } }) catch return null;
+        }
+        const sp = specs.addOne(a) catch return null;
+        const rect = rowRect(w, i);
         const lb = a.alloc(u8, 240) catch return null;
         const ib = a.alloc(u8, 40) catch return null;
-        const ident = std.fmt.bufPrint(ib, "side:{d}:{d}", .{ w.uid, i }) catch "";
+        const ident = switch (r) {
+            inline else => |id, kind| std.fmt.bufPrint(ib, "side:{d}:{s}:{d}", .{ w.uid, @tagName(kind), id }) catch "",
+        };
         switch (r) {
             .header => |gid| {
                 const g = w.model.group(gid) orelse {
@@ -279,34 +509,31 @@ fn axChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
                 sp.* = .{ .role = a11y.roles.button, .label = a11y_text.groupLabel(lb, g.name, g.tabs.items.len, g.folded, agents.groupWorking(w, g)), .rect = rect, .ident = ident };
             },
             .tab => |id| {
-                var info = a11y_text.TabInfo{ .title = w.model.displayTitle(id), .place = (w.model.flatIndex(id) orelse 0) + 1, .total = total, .selected = id == w.model.active };
-                if (w.model.groupOf(id)) |gid| if (w.model.group(gid)) |g| {
-                    info.group = g.name;
-                };
-                if (w.model.tab(id)) |t| info.activity = t.badge;
-                var db: [192]u8 = undefined;
-                var ab: [192]u8 = undefined;
-                if (agents.sidebarInfo(w, id, &db)) |ag| info.agent = std.fmt.bufPrint(&ab, "{s}, {s}", .{ ag.a, ag.b }) catch ag.a;
-                sp.* = .{ .role = a11y.roles.button, .label = a11y_text.tabLabel(lb, info), .rect = rect, .selected = info.selected, .ident = ident };
+                sp.* = .{ .role = a11y.roles.button, .label = axTab(w, id, lb), .rect = rect, .selected = id == w.model.active, .ident = ident };
             },
         }
     }
-    return a11y.elements(u.obj(self), specs);
+    if (monBand(w) > 0) {
+        const lb = a.alloc(u8, 60) catch return null;
+        const rd = sysmon.latest();
+        const t = sysrate.badgeText(a.alloc(u8, 40) catch return null, rd.cpu, rd.mem_used);
+        specs.append(a, .{ .role = a11y.roles.text, .label = std.fmt.bufPrint(lb, "System usage, {s}", .{t}) catch "System usage", .rect = monRect(w, u.obj(self).getProperty(u.Rect, "bounds")) }) catch return null;
+    }
+    return a11y.elements(u.obj(self), specs.items);
 }
 
 /// Press on a row: a tab is selected, a group header folds or unfolds.
 fn axPress(rest: []const u8) void {
     var it = std.mem.splitScalar(u8, rest, ':');
     const uid = std.fmt.parseInt(u64, it.next() orelse return, 10) catch return;
-    const row = std.fmt.parseInt(usize, it.next() orelse return, 10) catch return;
+    const kind = it.next() orelse return;
+    const id = std.fmt.parseInt(ws.Id, it.next() orelse return, 10) catch return;
     const w = window.byUid(uid) orelse return;
-    if (row >= w.rows.items.len) return;
-    switch (w.rows.items[row]) {
-        .tab => |id| commands.selectTab(w, id),
-        .header => |gid| {
-            if (w.model.group(gid)) |g| w.model.setFolded(gid, !g.folded);
-            window.changed(w);
-        },
+    if (std.mem.eql(u8, kind, "tab")) {
+        if (w.model.tab(id) != null) commands.selectTab(w, id);
+    } else if (w.model.group(id)) |g| {
+        w.model.setFolded(id, !g.folded);
+        window.changed(w);
     }
 }
 
@@ -327,12 +554,11 @@ pub fn create(w: *Win, width: f64, height: f64) objc.Object {
             .{ "mouseDown:", mouseDown },
             .{ "mouseDragged:", mouseDragged },
             .{ "mouseUp:", mouseUp },
+            .{ "otherMouseUp:", otherMouseUp },
             .{ "rightMouseDown:", rightMouseDown },
             .{ "mouseMoved:", mouseMoved },
             .{ "mouseExited:", mouseExited },
             .{ "scrollWheel:", scrollWheel },
-            .{ "controlTextDidEndEditing:", textDidEnd },
-            .{ "control:textView:doCommandBySelector:", doCommand },
         }, null);
         break :blk view_class.?;
     };
@@ -378,9 +604,10 @@ fn resignFirstResponder(self: u.Id, _: u.Sel) callconv(.c) bool {
     return true;
 }
 
-/// Key codes: 126 Up, 125 Down, 36 Return, 76 Enter, 53 Escape, 51 Delete, 49 Space, 120 F2.
+/// Key codes: 126 Up, 125 Down, 123 Left, 124 Right, 109 F10, 48 Tab, 36 Return, 76 Enter, 53 Escape, 51 Delete, 49 Space, 120 F2.
 /// Typing filters the rows by title and folder (`rowsMatching`); Up and Down walk the rows left; Return keeps the tab and
-/// goes back to the terminal; Escape clears the query first. F2 renames, ⌘↑ and ⌘↓ move the tab, Space folds its group.
+/// goes back to the terminal; Escape clears the query first. F2 renames, ⌘↑ and ⌘↓ move the tab, Left and Right fold and unfold
+/// its group, Space does either, Shift-F10 opens its menu.
 fn keyDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const w = winOf(self) orelse return;
     const st = &w.side_state;
@@ -398,9 +625,23 @@ fn keyDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
             st.find_len -= 1;
             findChanged(w);
         },
+        48 => if (flags & keys.MOD_SHIFT != 0) window.focusPane(w) else titlerow.focusRow(w, false),
+        123 => foldActive(w, true),
+        124 => foldActive(w, false),
+        109 => if (flags & keys.MOD_SHIFT != 0) if (rowOfTab(w, w.model.active)) |i| {
+            const r = rowRect(w, i);
+            rowMenu(w, .{ .x = r.x + r.w / 2, .y = r.y + r.h }, i);
+        },
         120 => if (w.model.active != 0) beginRenameTab(w, w.model.active),
         else => typedKey(w, ev, flags),
     }
+}
+
+fn foldActive(w: *Win, folded: ?bool) void {
+    const gid = w.model.groupOf(w.model.active) orelse return;
+    const g = w.model.group(gid) orelse return;
+    w.model.setFolded(gid, folded orelse !g.folded);
+    window.changed(w);
 }
 
 /// A printable key: it extends the query, except Space with no query, which folds the group of the active tab.
@@ -409,13 +650,7 @@ fn typedKey(w: *Win, ev: u.Id, flags: u64) void {
     const st = &w.side_state;
     const chars = u.utf8(u.obj(ev).msgSend(objc.Object, "characters", .{}));
     if (chars.len == 0 or chars[0] < 0x20 or chars[0] == 0x7f) return;
-    if (std.mem.eql(u8, chars, " ") and st.find_len == 0) {
-        if (w.model.groupOf(w.model.active)) |gid| if (w.model.group(gid)) |g| {
-            w.model.setFolded(gid, !g.folded);
-            window.changed(w);
-        };
-        return;
-    }
+    if (std.mem.eql(u8, chars, " ") and st.find_len == 0) return foldActive(w, null);
     if (st.find_len + chars.len > st.find.len) return;
     @memcpy(st.find[st.find_len..][0..chars.len], chars);
     st.find_len += chars.len;
@@ -436,8 +671,8 @@ pub fn clearFind(w: *Win) void {
 }
 
 /// Up or Down: the next tab among the rows listed (all of them, or the matches).
-fn stepRow(w: *Win, step: i32) void {
-    if (w.side_state.find_len == 0) return commands.cycle(w, step);
+pub fn stepRow(w: *Win, step: i32) void {
+    if (w.side_state.find_len == 0 and !arranged(w)) return commands.cycle(w, step);
     const rows = w.rows.items;
     var at: ?usize = null;
     var tabs: usize = 0;
@@ -458,6 +693,7 @@ fn stepRow(w: *Win, step: i32) void {
 
 /// `focus_sidebar`: shows the sidebar if it was hidden, then takes the keyboard.
 pub fn focusSidebar(w: *Win) void {
+    if (!runtime.settings.vertical_tabs) return titlerow.focusRow(w, false);
     if (!w.sidebar_visible) {
         w.sidebar_visible = true;
         window.applySidebar(w);
@@ -470,206 +706,16 @@ pub fn focusSidebar(w: *Win) void {
 // Drawing
 
 const draw = @import("draw.zig");
-const col = draw.col;
 const fillRect = draw.fillRect;
 const fillRound = draw.fillRound;
 const fillDot = draw.fillDot;
 const text = draw.text;
 const z = look.z;
 const S = look.sidebar;
+const T = look.tab;
 
-fn groupColor(i: u8) theme.Color {
+pub fn groupColor(i: u8) theme.Color {
     return window.palette.group[i % 8];
-}
-
-/// First row of item `g` (a gap in the item list), for drawing the group-drag line.
-fn itemFirstRow(w: *Win, g: usize) usize {
-    var seen: usize = 0;
-    for (w.rows.items, 0..) |r, i| {
-        const boundary = switch (r) {
-            .header => true,
-            .tab => |id| w.model.groupOf(id) == null,
-        };
-        if (!boundary) continue;
-        if (seen == g) return i;
-        seen += 1;
-    }
-    return w.rows.items.len;
-}
-
-/// The mark of a tab: its emoji, else the number (only when `tab-numbering` is on), else the `terminal` symbol.
-pub fn drawTabMark(t: *const ws.Tab, ordinal: usize, cx: f64, cy: f64, active: bool, tint: theme.Color, agent_prov: ?agents.Provider, working: bool, board_state: agents.BoardState) void {
-    const pal = window.palette;
-    // the reference design `TabMark`: a working chat shows the spinner, whatever its icon is; the logo or the emoji come back when it idles.
-    // The spinner takes the CLI's colour: Claude's orange, the others plain white.
-    if (working) if (agent_prov) |prov| {
-        const spin = if (prov == .claude) agentbar.claudeColor() else pal.text; // The reference design multiplies a white image; on a light theme white would vanish (K4)
-        return draw.spinner(cx, cy, z(look.space.xxl), spin, if (overlay.reduceMotion()) 0 else rowanim.spinnerStep(nowMs()));
-    };
-    if (t.icon) |ic| {
-        const sz = z(look.font.tab_emoji);
-        text(ic, cx - z(S.mark_emoji_box) / 2, cy - (sz + 5) / 2 + 1, z(S.mark_emoji_box) + 4, sz, pal.text, false);
-    } else if (agent_prov) |prov| {
-        // The reference design's mark of an agent tab is the provider's logo, or the emoji set for the provider in Settings
-        // (`TabLooks.providerIcons`); a coloured dot stands in without the file.
-        const own = switch (prov) {
-            .claude => runtime.settings.agent_icon_claude,
-            .kiro => runtime.settings.agent_icon_kiro,
-            .codex => runtime.settings.agent_icon_codex,
-        };
-        if (own.len > 0) {
-            const sz = z(look.font.tab_emoji);
-            text(own, cx - z(S.mark_emoji_box) / 2, cy - (sz + 5) / 2 + 1, z(S.mark_emoji_box) + 4, sz, pal.text, false);
-            return;
-        }
-        draw.providerMark(prov, cx, cy, z(S.mark_box), pal.text, agentbar.providerColor(prov));
-    } else if (ordinal <= 9 and runtime.settings.tab_numbering) {
-        var one: [4]u8 = undefined;
-        const n = std.fmt.bufPrint(&one, "{d}", .{ordinal}) catch "";
-        draw.textMid(n, cx - z(S.mark_box) / 2 + z(4), cy, z(S.mark_box), z(look.font.caption), pal.tertiary, .regular);
-    } else switch (t.kind()) {
-        // R6 and R5: a board is a grid, a file has the symbol of its kind.
-        .board => {
-            // The grid takes its tiles' most urgent state: the accent while an agent waits for you, and a dot while one works.
-            const st = board_state;
-            const gcol = if (st == .waiting) pal.accent else if (active) pal.text else tint;
-            draw.symbolAt("square.grid.2x2", cx, cy, z(S.mark_symbol), look.weight.regular, gcol, 1);
-            if (st == .working) fillDot(cx + z(S.mark_symbol) / 2, cy - z(S.mark_symbol) / 2, z(6), pal.accent);
-        },
-        .file => {
-            const p = t.panes.find(t.active_pane);
-            const fpath = if (p) |x| (x.path orelse "") else "";
-            const sym = textfile.symbolFor(std.fs.path.basename(fpath), false);
-            draw.symbolAt(sym, cx, cy, z(S.mark_symbol), look.weight.regular, if (active) pal.text else tint, 1);
-        },
-        .terminal => draw.symbolAt("terminal", cx, cy, z(S.mark_symbol), look.weight.regular, if (active) pal.text else tint, 1),
-    }
-}
-
-/// The mark of a tab in a calm row (I1 with brand tiles, else the row's own mark), centred on (cx, cy), `size` square.
-fn drawCalmMark(w: *Win, id: ws.Id, t: *const ws.Tab, ordinal: usize, cx: f64, cy: f64, size: f64, active: bool, prov: ?agents.Provider) void {
-    const pal = window.palette;
-    if (!runtime.settings.brand_tiles) {
-        const prog: ?[]const u8 = if (prov == null and t.icon == null and t.kind() == .terminal) agents.programOf(w, id) else null;
-        if (prog) |pn| {
-            draw.symbolAt(program.symbolFor(pn), cx, cy, z(S.mark_symbol), look.weight.regular, if (active) pal.text else pal.secondary, 1);
-        } else drawTabMark(t, ordinal, cx, cy, active, pal.secondary, prov, agents.tabWorking(w, id) and prov == null, agents.boardState(w, id));
-        return;
-    }
-    if (prov) |p| return tiles.agent(switch (p) {
-        .claude => .claude,
-        .kiro => .kiro,
-        .codex => .codex,
-    }, cx, cy, size, runtime.settings.tile_marks);
-    if (t.icon) |ic| {
-        draw.fillRound(.{ .x = cx - size / 2, .y = cy - size / 2, .w = size, .h = size }, size * 0.27, pal.surface_raised, 1);
-        text(ic, cx - z(S.mark_emoji_box) / 2, cy - (z(look.font.tab_emoji) + 5) / 2 + 1, z(S.mark_emoji_box) + 4, z(look.font.tab_emoji), pal.text, false);
-        return;
-    }
-    const sym: [:0]const u8 = switch (t.kind()) {
-        .board => "square.grid.2x2",
-        .file => textfile.symbolFor(std.fs.path.basename(w.model.filePathOf(id) orelse ""), false),
-        .terminal => if (agents.programOf(w, id)) |pn| program.symbolFor(pn) else "terminal",
-    };
-    if (runtime.settings.tile_marks and t.kind() == .terminal) {
-        if (agents.programOf(w, id)) |pn| return tiles.program(program.symbolFor(pn), cx, cy, size, pal);
-        return tiles.shell(cx, cy, size);
-    }
-    tiles.symbol(sym, cx, cy, size, pal);
-}
-
-/// R1: the calm two-line row. A tile with the state dot on its corner, the full title, one muted line "project · age · state",
-/// and the close mark only while the pointer is over the row.
-fn drawCalmTab(w: *Win, id: ws.Id, rect: u.Rect, ytop: f64, h: f64, hovered: bool, ordinal: usize, row_alpha: f64) void {
-    const pal = window.palette;
-    const t = w.model.tab(id) orelse return;
-    const gid = w.model.groupOf(id);
-    const active = id == w.model.active;
-    const tab_rect = if (gid != null) u.Rect{ .x = rect.x + z(S.member_indent), .y = rect.y, .w = rect.w - z(S.member_indent), .h = rect.h } else rect;
-    const radius = z(look.radius.control);
-    const cy = ytop + h / 2;
-    var db: [192]u8 = undefined;
-    const info = agents.sidebarInfo(w, id, &db);
-    const ast = agents.agentState(w, id);
-    const needs = ast != null and ast.? == .needs_you;
-    if (info) |ag| if (ag.dim and !active) draw.setAlpha(row_alpha * look.alpha.dimmed);
-    if (active) {
-        if (pal.is_light) {
-            fillRound(tab_rect, radius, theme.Color.rgb(0xff, 0xff, 0xff), 1);
-            draw.strokeRound(tab_rect, radius, pal.text, look.alpha.border, look.stroke.hairline);
-        } else fillRound(tab_rect, radius, pal.surface_raised, 1);
-    } else if (hovered) fillRound(tab_rect, radius, pal.surface_hover, 1);
-    if (needs) fillRound(.{ .x = tab_rect.x + z(look.sidebar_pill.bar_inset_x), .y = tab_rect.y + z(look.sidebar_pill.bar_inset_y), .w = z(look.sidebar_pill.bar_w), .h = tab_rect.h - 2 * z(look.sidebar_pill.bar_inset_y) }, z(look.sidebar_pill.bar_w) / 2, pal.warning, 1);
-    if (w.side_state.kbd and active) draw.strokeRound(tab_rect, radius, pal.accent, 1, look.stroke.outline);
-    if (agents.flashing(w.uid, id, u.nowMs())) draw.strokeRound(tab_rect, radius, pal.accent, 1, look.stroke.outline);
-    if (gid) |g| fillRect(.{ .x = rect.x, .y = rect.y + z(S.group_line_inset), .w = z(S.group_line_w), .h = rect.h - 2 * z(S.group_line_inset) }, groupColor(w.model.group(g).?.color), look.alpha.group_line);
-    const kind = agents.entryOfTab(w, id);
-    const prov: ?agents.Provider = if (kind) |e| (if (e.reading()) |rd| rd.provider else null) else null;
-    const tile = z(S.calm_tile);
-    const tcx = tab_rect.x + z(S.calm_pad) + tile / 2;
-    drawCalmMark(w, id, t, ordinal, tcx, cy, tile, active, prov);
-    // The state dot on the tile's corner: amber waiting, accent working, green done. A ring in the row's ground cuts it out.
-    const done = if (agents.tabGroup(w, id)) |g| g == .done else false;
-    const dot_col: ?theme.Color = if (ast) |s| switch (s) {
-        .needs_you => pal.warning,
-        .working => pal.accent,
-        .idle => if (done) pal.success else null,
-        else => null,
-    } else if (agents.reportedTabState(w, id)) |rs| switch (rs) {
-        .needs_you => pal.warning,
-        .working => pal.accent,
-        else => null,
-    } else if (t.badge) pal.accent else null;
-    if (dot_col) |dc| {
-        const dx = tcx + tile / 2 - z(2);
-        const dy = cy - tile / 2 + z(2);
-        fillDot(dx, dy, z(11), if (active) pal.surface_raised else if (hovered) pal.surface_hover else pal.sidebar);
-        fillDot(dx, dy, z(8), dc);
-    }
-    const name_x = tcx + tile / 2 + z(S.calm_gap);
-    const row_r = rect.x + rect.w - z(S.calm_pad);
-    const close_cx = rect.x + rect.w - z(S.close_from_right);
-    var right = row_r;
-    if (hovered) right = close_cx - z(S.close_box) / 2 - z(look.space.xs) else if (t.pinned or t.isDirty()) right = close_cx - z(S.close_box) / 2;
-    var title = w.model.displayTitle(id);
-    if (info != null and !runtime.settings.tab_follow_title and t.user_title == null) if (w.model.activeCwd(id)) |cwd| {
-        title = std.fs.path.basename(cwd);
-    };
-    const file_path = w.model.filePathOf(id);
-    const gone = if (file_path) |fp| fileGone(fp) else false;
-    const face: draw.Face = if (gone) .strike else if (t.isPreview()) .italic else if (active) .rounded_semibold else .rounded;
-    const tcol: theme.Color = if (gone) pal.danger else if (t.color) |ci| groupColor(ci) else pal.text;
-    const renaming = if (w.side_state.editing) |e| (!e.is_group and e.id == id) else false;
-    if (renaming and runtime.settings.inline_rename) {
-        const box = u.Rect{ .x = name_x - z(6), .y = ytop + h * 0.34 - z(13), .w = @max(z(40), rect.x + rect.w - z(S.calm_pad) - name_x + z(6)), .h = z(26) };
-        // P3 flat: radius 5 and a 1 px accent edge; classic keeps 7 and the 2 px outline.
-        const rr: f64 = if (look.popup.flat) look.popup.ctlR() else 7;
-        fillRound(box, z(rr), pal.surface, 1);
-        draw.strokeRound(box, z(rr), pal.accent, 1, if (look.popup.flat) look.stroke.hairline else look.stroke.outline);
-    } else draw.textMid(title, name_x, ytop + h * 0.34, @max(0, right - name_x), z(look.font.body), tcol, face);
-    // Second line.
-    var cb: [48]u8 = undefined;
-    var extra_buf: [96]u8 = undefined;
-    var extra: []const u8 = "";
-    if (agents.accountChip(w, id)) |c| extra = c;
-    if (notifications.isMuted(w, id)) extra = std.fmt.bufPrint(&extra_buf, "{s}{s}muted", .{ extra, if (extra.len > 0) " \u{b7} " else "" }) catch extra;
-    if (active) notifications.chips.clear(w.uid, id) else if (runtime.settings.command_chip) if (notifications.chips.get(w.uid, id)) |res| {
-        const ct = cmdchip.text(&cb, res.exit, res.secs);
-        extra = std.fmt.bufPrint(&extra_buf, "{s}{s}{s}", .{ extra, if (extra.len > 0) " \u{b7} " else "", ct }) catch extra;
-    };
-    var project_buf: [64]u8 = undefined;
-    const project: []const u8 = if (file_path) |fp| std.fs.path.basename(std.fs.path.dirname(fp) orelse "") else if (t.kind() == .board) "Board" else if (w.model.activeCwd(id)) |cwd| (if (std.mem.eql(u8, cwd, fsutil.home())) "~" else program.shortPath(&project_buf, cwd, fsutil.home())) else "";
-    const word: calmrow.Word = if (ast) |s| switch (s) {
-        .needs_you => .needs_you,
-        .working => .working,
-        .idle => if (done) .done else .none,
-        else => .none,
-    } else .none;
-    var sb: [160]u8 = undefined;
-    const age: ?i64 = if (info) |ag| (if (ag.state != .unknown) ag.secs else null) else null;
-    const line2 = calmrow.subline(&sb, std.fs.path.basename(project), age, word, extra);
-    draw.textMid(line2, name_x, ytop + h * 0.70, @max(0, right - name_x), z(look.font.label), if (needs) pal.warning else pal.tertiary, .regular);
-    if (hovered) draw.symbolAt("xmark", close_cx, cy, z(look.font.glyph_close), look.weight.bold, pal.secondary, 1) else if (t.pinned) draw.symbolAt("pin.fill", close_cx, cy, z(look.font.glyph_close), look.weight.regular, pal.tertiary, 1) else if (t.isDirty()) fillDot(close_cx, cy, z(S.tab_dirty), pal.secondary);
 }
 
 fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
@@ -677,353 +723,140 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const pal = window.palette;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
     const st = &w.side_state;
-    // Light themes with the Settings option: a pale sidebar, and the selected tab is one white pill with a hairline.
-    const single_pill = runtime.settings.sidebar_light_pill;
-    const light_pill = single_pill and pal.is_light;
-    const state_bar = runtime.settings.sidebar_state_bar;
-    fillRect(b, if (light_pill) pal.sidebar.mix(0.05, theme.Color.rgb(0, 0, 0)) else pal.sidebar, 1);
-    defer {
-        // 10 frames a second while an agent row works and the window can be seen (was 30: it cost a full redraw of the
-        // sidebar each time). A covered window draws no frame; the redraw when it is exposed again starts the timer.
-        if (st.pulse_wanted and !st.pulse_ticking and !overlay.reduceMotion() and u.windowShown(w.ns)) {
-            st.pulse_ticking = true;
-            u.onMainAfter(anim_ms, @ptrFromInt(w.uid), pulseTick);
-        }
-    }
+    fillRect(b, pal.sidebar, 1);
     st.pulse_wanted = false;
-    const narrow = w.collapsed;
+    // A frame every `anim_ms` while an agent row works and the window can be seen. A covered window draws no frame; the redraw
+    // when it is exposed again starts the timer.
+    defer if (st.pulse_wanted and !st.pulse_ticking and !overlay.reduceMotion() and u.windowShown(w.ns)) {
+        st.pulse_ticking = true;
+        u.onMainAfter(anim_ms, @ptrFromInt(w.uid), pulseTick);
+    };
+    const looks = tabdraw.Looks{ .rows = rowsOf(w), .state = runtime.settings.tab_state, .needs = runtime.settings.tab_needs, .open = runtime.settings.tab_open };
     const rows = w.rows.items;
-    const pad = z(S.list_pad);
-    const radius = z(look.radius.control);
-    var ordinal: usize = 0;
-    var top = geometry.rowTop(rows, 0, st.scroll);
     const now = nowMs();
+    const turn = arcTurn();
     for (rows, 0..) |r, i| {
-        const h = geometry.rowHeight(rows, i);
-        const next = top + h + geometry.rowGap() + geometry.headingH(rows, i + 1);
-        defer top = next;
-        const is_tab = r == .tab;
-        if (is_tab) ordinal += 1;
-        const mo = st.anim.sample(rowKey(r), now);
-        const ytop = top + mo.dy;
-        if (ytop + h < geometry.stripH() or ytop > b.h) continue;
+        const m = st.anim.sample(rowKey(r), now);
+        var rect = rowRect(w, i);
+        rect.y += m.dy;
+        if (rect.y - geometry.headingH(rows, i) > b.h) break;
+        if (rect.y + rect.h < 0) continue;
+        const alpha = m.alpha * (if (st.dragging and st.drag_row == i) look.alpha.dimmed else 1);
         draw.saveState();
         defer draw.restoreState();
-        if (mo.alpha < 1) draw.setAlpha(mo.alpha);
-        const rect = u.Rect{ .x = pad, .y = ytop, .w = b.w - 2 * pad, .h = h };
-        const cy = ytop + h / 2;
-        // An automatic project heading sits in the space above the first tab of its run.
-        const hh = geometry.headingH(rows, i);
-        if (hh > 0) if (projectOf(w, r.tab)) |proj| draw.textMid(proj, pad + z(S.header_pad), ytop - hh / 2 - geometry.rowGap() / 2, rect.w - 2 * z(S.header_pad), z(look.font.label), pal.tertiary, .rounded_semibold);
-        const hovered = st.hover != null and st.hover.? == i;
-        const dim = look.alpha.dragged_row;
+        if (alpha < 1) draw.setAlpha(alpha);
+        const hovered = st.hover != null and st.hover.? == i and !st.dragging;
         switch (r) {
-            .header => |gid| {
-                const g = w.model.group(gid) orelse continue;
-                if (hovered) fillRound(rect, radius, pal.accent, look.alpha.tab_hover * dim);
-                const gc = groupColor(g.color);
-                const counts = if (g.folded) agents.groupCounts(w, g) else agents.GroupCounts{};
-                if (narrow) {
-                    groupMark(g, b.w / 2, cy, pal);
-                    if (counts.waiting > 0 or counts.working > 0) fillDot(b.w / 2 + z(S.group_mark_box) / 2, cy - z(S.group_mark_box) / 2 + z(look.space.xxs), z(S.point), if (counts.waiting > 0) pal.warning else pal.accent);
-                    continue;
-                }
-                var x = rect.x + z(S.header_pad);
-                draw.symbolAt(if (g.folded) "chevron.right" else "chevron.down", x + z(S.chevron_box) / 2, cy, z(S.chevron_symbol), look.weight.regular, pal.tertiary, 1);
-                x += z(S.chevron_box) + z(S.header_gap);
-                groupMark(g, x + z(S.group_mark_box) / 2, cy, pal);
-                x += z(S.group_mark_box) + z(S.header_gap);
-                const close_cx = rect.x + rect.w - z(S.close_from_right);
-                var nb: [8]u8 = undefined;
-                const count = std.fmt.bufPrint(&nb, "{d}", .{g.tabs.items.len}) catch "";
-                const count_w = draw.textWidth(count, z(look.font.label), .regular);
-                const count_x = close_cx - z(S.close_box) / 2 - z(S.header_gap) - count_w;
-                // A folded group hides its tabs: the number working (teal) and waiting (amber) stand beside the tab count.
-                var name_right = count_x;
-                if (counts.working > 0) name_right = drawGroupCount(name_right, cy, counts.working, pal.accent, pal);
-                if (counts.waiting > 0) name_right = drawGroupCount(name_right, cy, counts.waiting, pal.warning, pal);
-                draw.textMid(g.name, x, cy, @max(0, name_right - x - z(S.header_gap)), z(look.font.label), gc, .rounded_semibold);
-                draw.textMid(count, count_x, cy, count_w + 2, z(look.font.label), pal.tertiary, .regular);
-                // the reference design shows a group's close mark always.
-                draw.symbolAt("xmark", close_cx, cy, z(look.font.glyph_close), look.weight.bold, pal.secondary, 1);
-            },
+            .header => |gid| drawHeader(w, gid, rect, hovered, i == 0),
             .tab => |id| {
-                if (runtime.settings.calm_rows and !narrow) {
-                    drawCalmTab(w, id, rect, ytop, h, hovered, ordinal, mo.alpha);
-                    continue;
-                }
-                const t = w.model.tab(id) orelse continue;
-                const gid = w.model.groupOf(id);
-                const active = id == w.model.active;
-                // the reference design insets a member's whole row by 10 (`.padding(.leading, Space.lg)`): fill, hover, outline and
-                // the underline start there. The group line sits on the full row's left edge, outside the inset.
-                const tab_rect = if (gid != null) u.Rect{ .x = rect.x + z(S.member_indent), .y = rect.y, .w = rect.w - z(S.member_indent), .h = rect.h } else rect;
-                var detail_buf: [192]u8 = undefined;
-                const agent = if (narrow) null else agents.sidebarInfo(w, id, &detail_buf);
-                const tall = agent != null and !agent.?.compact;
-                const needs = agent != null and agent.?.state == .needs_you;
-                // An agent idle past the Settings limit is faded; the selected tab never is.
-                if (agent) |ag| if (ag.dim and !active) draw.setAlpha(mo.alpha * look.alpha.dimmed);
-                // 2e-B: no row background; the selected row is one pill (white on a light theme, a raised tint on a dark one).
-                if (single_pill) {
-                    if (active) {
-                        if (light_pill) fillRound(tab_rect, radius, theme.Color.rgb(0xff, 0xff, 0xff), 1) else fillRound(tab_rect, radius, pal.text, look.sidebar_pill.dark_fill);
-                        draw.strokeRound(tab_rect, radius, pal.text, look.alpha.border, look.stroke.hairline);
-                    } else if (hovered) fillRound(tab_rect, radius, pal.text, look.sidebar_pill.hover * dim);
-                } else if (active) fillRound(tab_rect, radius, pal.accent, look.alpha.selected_focused) else if (hovered) fillRound(tab_rect, radius, pal.accent, look.alpha.tab_hover * dim);
-                // A detail row has a thin border, stronger on the selected tab. A row that waits for you has the amber ring and glow instead.
-                // 2b-B: with the state bar a row that waits has a 3 point bar at its left edge instead of the ring; the single pill has no outlines.
-                if (needs and state_bar) {
-                    fillRound(.{ .x = tab_rect.x + z(look.sidebar_pill.bar_inset_x), .y = tab_rect.y + z(look.sidebar_pill.bar_inset_y), .w = z(look.sidebar_pill.bar_w), .h = tab_rect.h - 2 * z(look.sidebar_pill.bar_inset_y) }, z(look.sidebar_pill.bar_w) / 2, pal.warning, 1);
-                } else if (needs) draw.glowRing(tab_rect, radius, pal.warning, look.alpha.needs_glow, look.stroke.hairline, z(S.glow_blur)) else if (tall and !single_pill) draw.strokeRound(tab_rect, radius, pal.text, if (active) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
-                // Text was just pasted into this agent's prompt: a teal ring for `flash_ms`; the manager asks for the redraw that removes it.
-                if (agents.flashing(w.uid, id, u.nowMs())) draw.strokeRound(tab_rect, radius, pal.accent, 1, look.stroke.outline);
-                // The keyboard has the sidebar (focus_sidebar): a ring on the row Up and Down move.
-                if (st.kbd and active) draw.strokeRound(tab_rect, radius, pal.accent, 1, look.stroke.outline);
-                if (gid) |g| {
-                    // A plain 2 point line at the row's left edge, 4 in from the top and the bottom.
-                    fillRect(.{ .x = rect.x, .y = rect.y + z(S.group_line_inset), .w = z(S.group_line_w), .h = rect.h - 2 * z(S.group_line_inset) }, groupColor(w.model.group(g).?.color), look.alpha.group_line);
-                }
-                const tab_color: ?theme.Color = if (t.color) |ci| groupColor(ci) else null;
-                const base = if (active) pal.text else pal.secondary;
-                const tab_label_color = tab_color orelse base;
-                // The mark's box is its own width: 16 for an emoji, 14 otherwise.
-                const box = z(if (t.icon != null) S.mark_emoji_box else S.mark_box);
-                // Collapsed, the mark is centred in the row after the reference design's 6 point leading pad (`.padding(.leading, Space.sm)`).
-                const mark_cx = if (narrow) tab_rect.x + (z(look.space.sm) + tab_rect.w) / 2 else tab_rect.x + z(S.mark_x) + box / 2;
-                // The detail row's content sits between 4 above and 8 below.
-                const mark_cy = if (tall) ytop + z(S.agent_name_y) else cy;
-                const kind = agents.entryOfTab(w, id);
-                const agent_prov: ?agents.Provider = if (kind) |e| (if (e.reading()) |rd| rd.provider else null) else null;
-                // An agent row draws the paw dots when it works, so the mark keeps still; the spinner stays on rows without detail.
-                // A plain terminal running a program (nvim, docker, git) shows the program's symbol instead of the terminal one.
-                const prog: ?[]const u8 = if (agent == null and agent_prov == null and t.icon == null and t.kind() == .terminal) agents.programOf(w, id) else null;
-                if (prog) |pn| {
-                    draw.symbolAt(program.symbolFor(pn), mark_cx, mark_cy, z(S.mark_symbol), look.weight.regular, if (active) pal.text else (tab_color orelse pal.secondary), 1);
-                } else drawTabMark(t, ordinal, mark_cx, mark_cy, active, tab_color orelse pal.secondary, agent_prov, agents.tabWorking(w, id) and agent == null, agents.boardState(w, id));
-                // The badge dot: amber while an agent waits, the provider's colour while it works (this is what the collapsed rail shows), else the activity dot.
-                const badge_x = mark_cx + box / 2 + z(S.badge_dx) - z(S.badge) / 2;
-                const badge_y = mark_cy - z(S.mark_box) / 2 + z(S.badge_dy) + z(S.badge) / 2;
-                if (narrow) if (agents.agentState(w, id)) |ag_state| switch (ag_state) {
-                    .needs_you => fillDot(badge_x, badge_y, z(S.badge), pal.warning),
-                    .working => fillDot(badge_x, badge_y, z(S.badge), agentbar.providerColor(agent_prov orelse .claude)),
-                    else => {},
+                var fb: FaceBuf = .{};
+                var t = faceOf(w, id, &fb) orelse continue;
+                t.hover = hovered;
+                t.focused = (st.kbd and t.open) or agents.flashing(w.uid, id, u.nowMs());
+                if (t.word == .working) st.pulse_wanted = true;
+                if (looks.rows == .one_line and geometry.headingH(rows, i) > 0) if (sectionOf(w, id)) |name| {
+                    drawHeading(.{ .x = rect.x, .y = rect.y - z(T.one_gap) - z(T.head_h), .w = rect.w, .h = z(T.head_h) }, name, sectionLen(w, i), .{});
                 };
-                // A plain tab whose program reported a state (`meow status`): the same dots an agent row shows.
-                if (agent_prov == null) if (agents.reportedTabState(w, id)) |rs| switch (rs) {
-                    .needs_you => fillDot(badge_x, badge_y, z(S.badge), pal.warning),
-                    .working => fillDot(badge_x, badge_y, z(S.badge), pal.accent),
-                    else => {},
-                };
-                if (t.badge and !(narrow and agents.agentState(w, id) != null and agents.agentState(w, id).? != .idle)) fillDot(badge_x, badge_y, z(S.badge), pal.accent);
-                if (narrow) continue;
-                const name_x = tab_rect.x + z(S.mark_x) + box + z(S.mark_gap);
-                const close_cx = rect.x + rect.w - z(S.close_from_right);
-                const show_close = hovered or active or t.isDirty();
-                // The pinned block ends in a hairline.
-                if (t.pinned and !(i + 1 < rows.len and rows[i + 1] == .tab and (w.model.tab(rows[i + 1].tab) orelse t).pinned)) fillRect(.{ .x = rect.x + z(look.space.md), .y = ytop + h + geometry.rowGap() / 2, .w = rect.w - 2 * z(look.space.md), .h = look.stroke.hairline }, pal.text, look.alpha.border);
-                var name_right = close_cx - z(S.close_box) / 2 - z(look.space.xs);
-                // Round 2: a muted tab shows a bell with a slash (3h-A), a finished command its exit chip (3s-A).
-                if (notifications.isMuted(w, id)) {
-                    draw.symbolAt("bell.slash", name_right - z(7), cy, z(11), look.weight.regular, pal.tertiary, 1);
-                    name_right -= z(20);
-                }
-                if (active) notifications.chips.clear(w.uid, id) else if (runtime.settings.command_chip) if (notifications.chips.get(w.uid, id)) |res| {
-                    var cb: [48]u8 = undefined;
-                    const ct = cmdchip.text(&cb, res.exit, res.secs);
-                    const cw = @min(draw.textWidth(ct, z(look.font.caption), .regular) + 2, (name_right - tab_rect.x) * 0.5);
-                    draw.textMid(ct, name_right - cw, cy, cw, z(look.font.caption), if (res.exit == 0) pal.tertiary else pal.danger, .regular);
-                    name_right -= cw + z(look.space.md);
-                };
-                var title = w.model.displayTitle(id);
-                // 3p-A: with the setting off an agent row keeps its folder's name, not the title the agent reports.
-                if (agent != null and !runtime.settings.tab_follow_title and t.user_title == null) if (w.model.activeCwd(id)) |cwd| {
-                    title = std.fs.path.basename(cwd);
-                };
-                const file_path = w.model.filePathOf(id);
-                // A file deleted on disk has a struck-through title.
-                const gone = if (file_path) |fp| fileGone(fp) else false;
-                const face: draw.Face = if (gone) .strike else if (t.isPreview()) .italic else .rounded;
-                // the reference design `TabMark.fileTint`: a file deleted on disk is `Theme.Git.deleted` (the danger colour), struck through.
-                const label_color = if (gone) pal.danger else tab_label_color;
-                var parent_buf: [96]u8 = undefined;
-                var text_right = name_right;
-                // File tabs of one name show the folder that tells them apart, tertiary, head-truncated, after the title.
-                if (agent == null) if (w.model.duplicateParent(id, &parent_buf)) |parent| {
-                    const avail = @max(0, name_right - name_x);
-                    const pw = @min(draw.textWidth(parent, z(look.font.label), .regular), avail * 0.4);
-                    const tw = @min(draw.textWidth(title, z(look.font.body), .regular), avail - pw - z(look.space.md));
-                    text_right = name_x + tw;
-                    draw.textCut(parent, .head, text_right + z(look.space.md), cy, pw, z(look.font.label), pal.tertiary);
-                };
-                if (agent) |ag| {
-                    // Name and the cue at the right of its line: the amber "needs you" pill, or the paw dots while it works.
-                    const line_cy = if (tall) ytop + z(S.agent_name_y) else cy;
-                    var cue_w: f64 = 0;
-                    const cue_gap = z(look.space.md);
-                    const fs_c = z(look.font.caption);
-                    switch (ag.state) {
-                        .needs_you => if (state_bar) {
-                            const d = z(look.sidebar_pill.dot);
-                            fillDot(name_right - d / 2, line_cy, d, pal.warning);
-                            cue_w = d + cue_gap;
-                        } else {
-                            const pw = draw.pillWidth("needs you", fs_c, z(S.pill_pad));
-                            const pr = u.Rect{ .x = name_right - pw, .y = line_cy - z(S.pill_h) / 2, .w = pw, .h = z(S.pill_h) };
-                            draw.pill(pr, "needs you", fs_c, pal.warning, look.alpha.needs_pill, pal.warning);
-                            cue_w = pw + cue_gap;
-                        },
-                        .working => {
-                            const dw = draw.pawWidth(z(S.paw_dot), z(S.paw_gap));
-                            const reduce = overlay.reduceMotion();
-                            draw.pawDots(name_right - dw, line_cy, z(S.paw_dot), z(S.paw_gap), agentbar.providerColor(ag.provider), now, reduce);
-                            if (!reduce) st.pulse_wanted = true;
-                            cue_w = dw + cue_gap;
-                        },
-                        else => if (state_bar) {
-                            // Done (finished a turn lately): green. Idle: grey. One dot, no words.
-                            const d = z(look.sidebar_pill.dot);
-                            const done = if (agents.tabGroup(w, id)) |g| g == .done else false;
-                            if (ag.state == .idle) {
-                                fillDot(name_right - d / 2, line_cy, d, if (done) pal.success else pal.tertiary);
-                                cue_w = d + cue_gap;
-                            }
-                        },
-                    }
-                    // Compact rows have one line: the elapsed time stands where the second line would be.
-                    var el_w: f64 = 0;
-                    if (!tall and ag.state == .idle and ag.secs >= 60) {
-                        var eb: [12]u8 = undefined;
-                        const el = state_mod.elapsedText(&eb, ag.secs);
-                        el_w = draw.textWidth(el, fs_c, .regular) + cue_gap;
-                        draw.textMid(el, name_right - cue_w - el_w + cue_gap, line_cy, el_w, fs_c, pal.tertiary, .regular);
-                    }
-                    // 3b-B: one small dot per working sub-agent after the name (five at most, then "+"); 3p-A: a pencil after the
-                    // name of a tab you renamed yourself, so you can tell it will not follow the agent's title.
-                    const subs: u32 = if (runtime.settings.subagent_dots) agents.subCount(w, id) else 0;
-                    const sd = z(5);
-                    const dots_n: u32 = @min(subs, 5);
-                    const dots_w: f64 = if (subs == 0) 0 else @as(f64, @floatFromInt(dots_n)) * (sd + z(3)) + (if (subs > 5) z(10) else 0) + z(4);
-                    const pencil = runtime.settings.tab_follow_title and t.user_title != null;
-                    const pencil_w: f64 = if (pencil) z(16) else 0;
-                    // C5: the login's name in a small chip for a Claude tab on an extra account.
-                    const chip_txt: ?[]const u8 = agents.accountChip(w, id);
-                    const chip_w: f64 = if (chip_txt) |c| @min(draw.textWidth(c, fs_c, .medium), z(70)) + z(10) + z(4) else 0;
-                    const extra_w = dots_w + pencil_w + chip_w;
-                    const room = @max(0, text_right - cue_w - el_w - extra_w - name_x);
-                    const name_w = @min(draw.textWidth(title, z(look.font.body), .rounded), room);
-                    var ex = name_x + name_w + z(4);
-                    if (pencil and room > z(30)) {
-                        draw.symbolAt("pencil", ex + z(6), line_cy, z(10), look.weight.regular, pal.tertiary, 1);
-                        ex += pencil_w;
-                    }
-                    if (chip_txt) |c| if (room > z(40)) {
-                        const cw = chip_w - z(4);
-                        draw.pill(.{ .x = ex, .y = line_cy - z(S.pill_h) / 2, .w = cw, .h = z(S.pill_h) }, c, fs_c, pal.accent, 0.18, pal.accent);
-                        ex += chip_w;
-                    };
-                    if (subs > 0 and room > z(30)) {
-                        var di: u32 = 0;
-                        while (di < dots_n) : (di += 1) {
-                            fillDot(ex + sd / 2, line_cy, sd, agentbar.providerColor(ag.provider));
-                            ex += sd + z(3);
-                        }
-                        if (subs > 5) draw.textMid("+", ex, line_cy, z(10), z(look.font.caption), pal.tertiary, .regular);
-                    }
-                    // 2a-B: a one-line agent row ends in its folder, grey, when 60 points are left (the live tool is in the tooltip).
-                    var title_room = room;
-                    if (!tall and runtime.settings.sidebar_compact) if (w.model.activeCwd(id)) |cwd| {
-                        const tw = name_w + 2;
-                        if (room - tw > z(60)) {
-                            var pbuf2: [64]u8 = undefined;
-                            title_room = tw;
-                            draw.textCut(program.shortPath(&pbuf2, cwd, fsutil.home()), .head, name_x + tw + extra_w + z(look.space.md), line_cy, room - tw - z(look.space.md), z(look.font.label), pal.tertiary);
-                        }
-                    };
-                    draw.textMid(title, name_x, line_cy, title_room, z(look.font.body), label_color, face);
-                    // The model's name follows the title in tertiary when there is room for it.
-                    if (tall) if (ag.model) |mname| {
-                        const mx = name_x + name_w + z(look.space.md);
-                        const mw = name_x + room - mx;
-                        if (mw > z(S.model_min_w)) draw.textMid(mname, mx, line_cy, mw, fs_c, pal.tertiary, .regular);
-                    };
-                    if (tall) draw.textMid(ag.b, name_x, ytop + z(S.agent_line1_y), @max(0, name_right - name_x), z(look.font.label), if (needs) pal.warning else pal.tertiary, .regular);
-                } else {
-                    // A terminal row ends in its folder's branch, a dot for uncommitted changes and the pull request number.
-                    const shown_right = if (runtime.settings.tab_git and file_path == null) drawGit(w, id, name_x, cy, text_right, pal) else text_right;
-                    const avail = @max(0, shown_right - name_x);
-                    // A row with a program also shows its folder in grey after the title, when 60 points are left for it.
-                    var title_room = avail;
-                    var path_text: []const u8 = "";
-                    var pbuf: [64]u8 = undefined;
-                    if (prog != null) if (w.model.activeCwd(id)) |cwd| {
-                        const tw = draw.textWidth(title, z(look.font.body), .rounded) + 2;
-                        if (avail - tw > z(60)) {
-                            title_room = tw;
-                            path_text = program.shortPath(&pbuf, cwd, fsutil.home());
-                        }
-                    };
-                    draw.textMid(title, name_x, cy, title_room, z(look.font.body), label_color, face);
-                    if (path_text.len > 0) draw.textCut(path_text, .head, name_x + title_room + z(look.space.md), cy, avail - title_room - z(look.space.md), z(look.font.label), pal.tertiary);
-                }
-                // A file with unsaved edits shows a dot where the close mark is, until the pointer is over the close mark.
-                if (t.pinned) draw.symbolAt("pin.fill", close_cx, cy, z(look.font.glyph_close), look.weight.regular, if (hovered or active) pal.accent else pal.tertiary, 1) else if (t.isDirty() and !hovered) fillDot(close_cx, cy, z(S.tab_dirty), if (active) pal.text else pal.secondary) else if (show_close) draw.symbolAt("xmark", close_cx, cy, z(look.font.glyph_close), look.weight.bold, pal.secondary, 1);
+                if (looks.rows == .two_lines) if (t.group) |c| fillRect(.{ .x = rect.x - z(6), .y = rect.y + z(S.group_line_inset), .w = z(S.group_line_w), .h = rect.h - 2 * z(S.group_line_inset) }, c, look.alpha.group_line);
+                // An agent that has been idle for long steps back.
+                var ib: [192]u8 = undefined;
+                if (!t.open and !hovered) if (agents.sidebarInfo(w, id, &ib)) |ag| if (ag.dim) draw.setAlpha(alpha * look.alpha.dimmed);
+                tabdraw.row(t, looks, rect, pal, look.scale, turn);
             },
         }
     }
-    drawDropMarks(w, b);
     drawMon(w, b);
-    drawStrip(w, b);
+    drawDropMarks(w, b);
+    if (st.find_len > 0) drawFind(w, b);
+}
+
+/// How many tabs stand under the section heading above row `i`.
+fn sectionLen(w: *Win, i: usize) usize {
+    const rows = w.rows.items;
+    var n: usize = 1;
+    while (i + n < rows.len and rows[i + n] == .tab and geometry.headingH(rows, i + n) == 0) n += 1;
+    return n;
+}
+
+const Heading = struct { folded: ?bool = null, hover: bool = false, group: ?*const ws.Group = null, counts: agents.GroupCounts = .{} };
+
+/// A heading: the fold mark (a group), its icon, the name and at the right the number of tabs.
+fn drawHeading(r: u.Rect, name: []const u8, tabs: usize, h: Heading) void {
+    const pal = window.palette;
+    const cy = r.y + r.h / 2;
+    const c = if (h.hover) pal.text else pal.tertiary;
+    const fs = z(look.font.label);
+    var x = r.x + z(6);
+    if (h.folded) |f| {
+        draw.symbolAt(if (f) "chevron.right" else "chevron.down", x + z(5), cy, z(8), look.weight.bold, c, 1);
+        x += z(16);
+    }
+    if (h.group) |g| if (g.icon != null) {
+        groupMark(g, x + z(S.group_mark_box) / 2, cy, pal);
+        x += z(S.group_mark_box) + z(4);
+    };
+    var nb: [8]u8 = undefined;
+    const n = std.fmt.bufPrint(&nb, "{d}", .{tabs}) catch "";
+    const nw = draw.textWidth(n, fs, .medium);
+    var right = r.x + r.w - z(6) - nw;
+    draw.textMid(n, right, cy, nw + 2, fs, c, .medium);
+    // A folded group still says what its agents do.
+    if (h.folded orelse false) {
+        if (h.counts.working > 0) right = drawGroupCount(right, cy, h.counts.working, pal.working);
+        if (h.counts.waiting > 0) right = drawGroupCount(right, cy, h.counts.waiting, pal.warning);
+    }
+    draw.textMid(name, x, cy, @max(0, right - z(6) - x), fs, c, .semibold);
+}
+
+fn drawHeader(w: *Win, gid: ws.Id, r: u.Rect, hovered: bool, first: bool) void {
+    const pal = window.palette;
+    const g = w.model.group(gid) orelse return;
+    if (rowsOf(w) != .icons) {
+        if (rename.of(w, true, gid)) return;
+        return drawHeading(r, g.name, g.tabs.items.len, .{ .folded = g.folded, .hover = hovered, .group = g, .counts = agents.groupCounts(w, g) });
+    }
+    // The rail: a hairline between groups, and a folded group as one small tile with its state.
+    if (!g.folded) {
+        if (!first) fillRect(.{ .x = r.x + z(4), .y = r.y, .w = r.w - z(8), .h = look.stroke.hairline }, pal.text, look.alpha.border);
+        return;
+    }
+    const d = r.h;
+    const cx = r.x + r.w / 2;
+    const cy = r.y + r.h / 2;
+    const c = groupColor(g.color);
+    fillRound(.{ .x = cx - d / 2, .y = r.y, .w = d, .h = d }, z(look.corner), c, if (hovered) 0.30 else 0.18);
+    if (g.icon != null) groupMark(g, cx, cy, pal) else {
+        const len = std.unicode.utf8ByteSequenceLength(if (g.name.len > 0) g.name[0] else 'G') catch 1;
+        const letter = if (g.name.len >= len) g.name[0..len] else "G";
+        const lw = draw.textWidth(letter, z(look.font.body), .semibold);
+        draw.textMid(letter, cx - lw / 2, cy, lw + 2, z(look.font.body), c, .semibold);
+    }
+    const mark: ?draw.Mark = switch (agents.groupState(w, g)) {
+        .waiting => .needs_you,
+        .working => .working,
+        .idle => null,
+    };
+    if (mark) |m| {
+        if (m == .working) w.side_state.pulse_wanted = true;
+        draw.stateMark(m, cx + d / 2 - z(1), r.y + z(1), z(T.badge_small), z(T.badge_ring), pal, pal.sidebar, arcTurn());
+    }
 }
 
 /// A repository lookup finished: headings may appear or move rows, so rebuild rows and scroll bounds, not only redraw.
 fn onRepoChange() void {
-    for (window.wins.items) |w| if (!w.dead) reload(w);
+    // Not while a row is dragged: the rows must stay in place under the pointer.
+    for (window.wins.items) |w| if (!w.dead) if (w.side_state.dragging) redraw(w) else window.rebuildRows(w);
 }
 
 pub fn onGitChange() void {
     for (window.wins.items) |w| if (!w.dead) {
-        redraw(w);
-        statusbar.redraw(w);
+        window.chrome(w);
+        w.agent_view.msgSend(void, "setNeedsDisplay:", .{true});
     };
 }
 
-/// The git suffix of a terminal row, drawn right to left from `right`: pull request, dot, branch.
-/// Returns where the suffix starts (the title must end before it), or `right` when nothing is drawn.
-/// Asks gitwatch for a fresh read; the read happens on its worker thread.
-fn drawGit(w: *Win, id: ws.Id, name_x: f64, cy: f64, right: f64, pal: theme.Palette) f64 {
-    const folder = w.model.activeCwd(id) orelse return right;
-    gitwatch.on_change = onGitChange;
-    gitwatch.touch(folder, runtime.settings.tab_git_pr);
-    const info = gitwatch.lookup(folder) orelse return right;
-    const room = right - name_x;
-    if (room < z(S.git_min_row)) return right;
-    const fs = z(look.font.caption);
-    const gap = z(look.space.md);
-    var x = right;
-    if (info.pr > 0) {
-        var pb: [12]u8 = undefined;
-        const t = std.fmt.bufPrint(&pb, "#{d}", .{info.pr}) catch "";
-        const pw = draw.textWidth(t, fs, .regular);
-        x -= pw;
-        draw.textMid(t, x, cy, pw + 2, fs, pal.accent, .regular);
-        x -= gap;
-    }
-    if (info.dirty) {
-        const d = z(S.point);
-        x -= d / 2;
-        fillDot(x, cy, d, pal.accent);
-        x -= d / 2 + gap;
-    }
-    const bw = @min(draw.textWidth(info.branch, fs, .regular), room * S.git_max_share);
-    x -= bw;
-    draw.textCut(info.branch, .head, x, cy, bw, fs, pal.tertiary);
-    return x - gap;
-}
-
 /// "● 2" ending at `right`, in colour `c`; returns where it starts, so the next item can end there.
-fn drawGroupCount(right: f64, cy: f64, n: u32, c: theme.Color, pal: theme.Palette) f64 {
-    _ = pal;
+fn drawGroupCount(right: f64, cy: f64, n: u32, c: theme.Color) f64 {
     var nb: [8]u8 = undefined;
     const label = std.fmt.bufPrint(&nb, "{d}", .{n}) catch "";
     const fs = z(look.font.label);
@@ -1036,7 +869,7 @@ fn drawGroupCount(right: f64, cy: f64, n: u32, c: theme.Color, pal: theme.Palett
     return dx - dot / 2;
 }
 
-fn groupMark(g: *const ws.Group, cx: f64, cy: f64, pal: theme.Palette) void {
+pub fn groupMark(g: *const ws.Group, cx: f64, cy: f64, pal: theme.Palette) void {
     if (g.icon) |ic| {
         if (groupimage.draw(ic, .{ .x = cx - z(S.group_mark_box) / 2, .y = cy - z(S.group_mark_box) / 2, .w = z(S.group_mark_box), .h = z(S.group_mark_box) })) return;
         if (groupicon.isImage(ic) or std.mem.startsWith(u8, ic, groupicon.prefix)) return fillDot(cx, cy, z(S.group_dot), groupColor(g.color));
@@ -1045,47 +878,24 @@ fn groupMark(g: *const ws.Group, cx: f64, cy: f64, pal: theme.Palette) void {
     } else fillDot(cx, cy, z(S.group_dot), groupColor(g.color));
 }
 
-/// The top bar sits over the scrolled rows: the collapse button (`sidebar.left`) at the left and, while the sidebar
-/// is wide, the new-tab button (`plus`) at the right. Both match the title row's buttons: 30 square, a 13 point
-/// medium symbol, the `surface` fill on hover. The cog and the rest live in the title row (ui/titlerow.zig).
-fn drawStrip(w: *Win, b: u.Rect) void {
-    const st = &w.side_state;
-    const pal = window.palette;
-    fillRect(.{ .x = 0, .y = 0, .w = b.w, .h = geometry.stripH() }, pal.sidebar, 1);
-    const bs = z(S.strip_button);
-    const bx = geometry.stripButtonX(b.w, w.collapsed);
-    const by = z(S.strip_top);
-    if (st.find_len > 0 and !w.collapsed) return drawFind(w, b);
-    if (st.hover_strip) fillRound(.{ .x = bx, .y = by, .w = bs, .h = bs }, z(look.radius.control), pal.surface, 1);
-    draw.symbolAt("sidebar.left", bx + bs / 2, by + bs / 2, z(S.strip_symbol), look.weight.medium, if (st.hover_strip) pal.text else pal.secondary, 1);
-    if (w.collapsed) {
-        // The rail's count: how many agents wait, in an amber chip on the button's corner.
-        const wt = agents.waiting(w);
-        if (wt.count > 0) {
-            var nb: [8]u8 = undefined;
-            const label = std.fmt.bufPrint(&nb, "{d}", .{wt.count}) catch "";
-            const fs = z(look.font.caption);
-            const cw = @max(z(S.chip_h), draw.pillWidth(label, fs, z(S.chip_pad)));
-            draw.pill(.{ .x = b.w - cw - z(look.space.xs), .y = by - z(look.stroke.hairline), .w = cw, .h = z(S.chip_h) }, label, fs, pal.warning, 1, pal.accent_fg);
-        }
-        return;
-    }
-    const px = geometry.plusButtonX(b.w);
-    if (st.hover_plus) fillRound(.{ .x = px, .y = by, .w = bs, .h = bs }, z(look.radius.control), pal.surface, 1);
-    draw.symbolAt("plus", px + bs / 2, by + bs / 2, z(S.strip_symbol), look.weight.medium, if (st.hover_plus) pal.text else pal.secondary, 1);
-}
-
-/// The type-to-find field: the query on a raised pill, in the strip's place, with a note when no tab matches.
+/// The type-to-find field: the query on a raised box above the rows, with a note when no tab matches.
 fn drawFind(w: *Win, b: u.Rect) void {
     const pal = window.palette;
     const h = z(S.find_h);
-    const r = u.Rect{ .x = z(S.list_pad), .y = (geometry.stripH() - h) / 2, .w = b.w - 2 * z(S.list_pad), .h = h };
-    fillRound(r, z(look.radius.control), pal.surface, 1);
-    draw.strokeRound(r, z(look.radius.control), pal.accent, 1, look.stroke.emphasis);
-    draw.symbolAt("magnifyingglass", r.x + z(look.space.xl), r.y + h / 2, z(S.strip_symbol), look.weight.medium, pal.accent, 1);
+    const r = u.Rect{ .x = z(S.list_pad), .y = z(T.list_top), .w = b.w - z(S.list_pad), .h = h };
+    fillRect(.{ .x = 0, .y = 0, .w = b.w, .h = geometry.listTop() }, pal.sidebar, 1);
+    fillRound(r, z(look.corner), pal.surface, 1);
+    draw.strokeRound(r, z(look.corner), pal.accent, 1, look.stroke.emphasis);
+    draw.symbolAt("magnifyingglass", r.x + z(look.space.xl), r.y + h / 2, z(look.title_row.symbol), look.weight.medium, pal.accent, 1);
     const tx = r.x + z(look.space.xl) + z(look.space.xxxl);
     draw.textMid(w.side_state.findText(), tx, r.y + h / 2, r.x + r.w - tx - z(look.space.md), z(look.font.body), pal.text, .regular);
-    if (w.rows.items.len == 0) draw.textMid("No tab matches", z(S.list_pad) + z(look.space.xl), geometry.stripH() + z(look.space.xxxxl), b.w - 2 * z(S.list_pad), z(look.font.label), pal.tertiary, .regular);
+    if (w.rows.items.len == 0) draw.textMid("No tab matches", r.x + z(look.space.xl), geometry.listTop() + z(look.space.xxxxl), r.w, z(look.font.label), pal.tertiary, .regular);
+}
+
+/// First row of item `gap` of the model, for the line that shows where a dragged group lands.
+fn itemFirstRow(w: *Win, gap: usize) usize {
+    for (w.rows.items, 0..) |r, i| if (w.model.groupGap(w.rows.items, i, false) == gap and (r == .header or w.model.groupOf(r.tab) == null)) return i;
+    return w.rows.items.len;
 }
 
 fn drawDropMarks(w: *Win, b: u.Rect) void {
@@ -1096,24 +906,25 @@ fn drawDropMarks(w: *Win, b: u.Rect) void {
     const n = rows.len;
     if (st.drag_row >= n) return;
     const dragged = rows[st.drag_row];
-    const pad = z(S.list_pad);
-    const radius = z(look.radius.control);
+    const radius = z(look.corner + 2);
+    const x = geometry.rowX(b.w);
+    const width = geometry.rowW(b.w);
     // The dragged row follows the pointer at 85 percent.
     const gh = geometry.rowHeight(rows, st.drag_row);
     const gy = st.pointer.y - gh / 2;
-    fillRound(.{ .x = pad, .y = gy, .w = b.w - 2 * pad, .h = gh }, radius, pal.surface_raised, look.alpha.drag_ghost);
+    fillRound(.{ .x = x, .y = gy, .w = width, .h = gh }, radius, pal.surface_raised, look.alpha.drag_ghost);
     const label: []const u8 = switch (dragged) {
-        .tab => |id| w.model.displayTitle(id),
+        .tab => |id| titleOf(w, id),
         .header => |gid| if (w.model.group(gid)) |g| g.name else "",
     };
-    if (!w.collapsed) draw.textMid(label, pad + z(S.mark_x), gy + gh / 2, b.w - 2 * pad - 2 * z(S.mark_x), z(look.font.body), pal.text, .regular);
+    if (!w.rail()) draw.textMid(label, x + z(S.mark_x), gy + gh / 2, width - 2 * z(S.mark_x), z(look.font.body), pal.text, .regular);
     const t = st.target orelse return;
     // Holding a tab over another: its outline and wash, in the colour of its group or of the group
     // that would be made (3.4 row 26).
     if (dragged == .tab and st.dwell_on and t.row < n and rows[t.row] == .tab) {
         const id = rows[t.row].tab;
         const c = if (w.model.groupOf(id)) |g| groupColor(w.model.group(g).?.color) else groupColor(w.model.firstUnusedColor());
-        dwellOutline(rows, t.row, st.scroll, b.w, c, if (w.model.groupOf(id) != null) z(S.member_indent) else 0);
+        dwellOutline(rowRect(w, t.row), c);
         return;
     }
     var line_row: usize = undefined;
@@ -1125,21 +936,18 @@ fn drawDropMarks(w: *Win, b: u.Rect) void {
         line_row = t.row;
         below = st.after;
         if (t.zone == .onto and t.row < n and rows[t.row] == .header) {
-            dwellOutline(rows, t.row, st.scroll, b.w, groupColor(w.model.group(rows[t.row].header).?.color), 0);
+            dwellOutline(rowRect(w, t.row), groupColor(w.model.group(rows[t.row].header).?.color));
             return;
         }
     }
-    // Accent, 1.5 points, a capsule across the row, centred in the 4 point gap between two rows.
+    // Accent, 1.5 points, a capsule across the row, centred in the gap between two rows.
     const edge = geometry.rowTop(rows, line_row, st.scroll);
     const y = if (below and line_row < n) edge + geometry.rowHeight(rows, line_row) + geometry.rowGap() / 2 else edge - geometry.rowGap() / 2;
-    draw.fillCapsule(.{ .x = pad, .y = y - look.stroke.emphasis / 2, .w = b.w - 2 * pad, .h = look.stroke.emphasis }, pal.accent, 1);
+    draw.fillCapsule(.{ .x = x, .y = y - look.stroke.emphasis / 2, .w = width, .h = look.stroke.emphasis }, pal.accent, 1);
 }
 
-/// `inset` is a member row's 10 point inset: The reference design's outline is part of the tab item, inside it.
-fn dwellOutline(rows: []const ws.Row, row: usize, scroll: f64, width: f64, c: theme.Color, inset: f64) void {
-    const pad = z(S.list_pad);
-    const r = u.Rect{ .x = pad + inset, .y = geometry.rowTop(rows, row, scroll), .w = width - 2 * pad - inset, .h = geometry.rowHeight(rows, row) };
-    const radius = z(look.radius.control);
+fn dwellOutline(r: u.Rect, c: theme.Color) void {
+    const radius = z(look.corner + 2);
     fillRound(r, radius, c, look.alpha.group_target);
     draw.strokeDashed(r, radius, c, 1, look.stroke.outline, look.stroke.dash_on, look.stroke.dash_off);
 }
@@ -1166,7 +974,7 @@ fn richTip(w: *Win, id: ws.Id) ?[]const u8 {
     if (rich.uid == w.uid and rich.tab == id and now - rich.at < 2 and rich.len > 0) return rich_buf[0..rich.len];
     var db: [192]u8 = undefined;
     const ag = agents.sidebarInfo(w, id, &db);
-    var info = tabtip.Info{ .title = w.model.displayTitle(id), .folder = w.model.activeCwd(id), .home = fsutil.home() };
+    var info = tabtip.Info{ .title = titleOf(w, id), .folder = w.model.activeCwd(id), .home = fsutil.home() };
     var bb: [128]u8 = undefined;
     var prb: [220]u8 = undefined;
     if (info.folder) |f| {
@@ -1183,7 +991,7 @@ fn richTip(w: *Win, id: ws.Id) ?[]const u8 {
         info.agent = if (r.modelName()) |m| (std.fmt.bufPrint(&line, "{s} \u{b7} {s}", .{ name, m }) catch name) else name;
         if (e.attached_at > 0) info.running_secs = fsutil.now() - e.attached_at;
         info.session = r.sessionId();
-        if (ag) |a| if (w.collapsed or a.compact) {
+        if (ag) |a| if (rowsOf(w) != .two_lines) {
             info.state_line = a.b;
         };
     };
@@ -1219,28 +1027,23 @@ var rich_buf: [1200]u8 = undefined;
 var rich: struct { uid: u64 = 0, tab: ws.Id = 0, at: i64 = 0, len: usize = 0 } = .{};
 
 fn tipFor(w: *Win, p: u.Point) ?[]const u8 {
-    const b = w.side.getProperty(u.Rect, "bounds");
-    if (rectHas(monPillRect(w, b), p)) return null; // it has its own card
-    if (inMonBand(w, p)) return null;
-    const h = geometry.hit(w.rows.items, b.w, w.collapsed, p.x, p.y, w.side_state.scroll);
+    if (w.side_state.editing != null) return null;
+    const h = hitAt(w, p);
     switch (h.part) {
         .none => return null,
-        .strip => return if (w.collapsed) "Expand tabs" else "Collapse tabs to icons",
-        .plus => return "New tab (⌘T)",
-        .close => return switch (w.rows.items[h.row]) {
-            .tab => |id| if (w.model.tab(id)) |t| (if (t.pinned) "Pinned (⌥⌘P unpins; Close Tab is in the tab menu)" else "Close tab") else null,
-            .header => "Close group and its tabs",
-        },
+        .close => return "Close tab",
         .body => return switch (w.rows.items[h.row]) {
-            // the reference design `TabItem.help`: a file tab adds its path under the title, and says when it is gone.
-            .tab => |id| if (w.model.filePathOf(id)) |fp| std.fmt.bufPrint(&tip_buf, "{s}\n{s}{s}", .{
-                w.model.displayTitle(id),
-                if (!fileGone(fp)) "" else "Deleted on disk\n",
-                fp,
-            }) catch w.model.displayTitle(id) else richTip(w, id) orelse w.model.displayTitle(id),
+            .tab => |id| tabTip(w, id),
             .header => |gid| if (w.model.group(gid)) |g| g.name else null,
         },
     }
+}
+
+/// A tab's tooltip: a file has its path under the title, and says when it is gone.
+pub fn tabTip(w: *Win, id: ws.Id) []const u8 {
+    const title = titleOf(w, id);
+    const fp = w.model.filePathOf(id) orelse return richTip(w, id) orelse title;
+    return std.fmt.bufPrint(&tip_buf, "{s}\n{s}{s}", .{ title, if (fileGone(fp)) "Deleted on disk\n" else "", fp }) catch title;
 }
 
 fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
@@ -1248,70 +1051,21 @@ fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
     return tipFor(w, p);
 }
 
-// Resource pill: CPU and memory at the bottom of the sidebar, a dark pill like the usage notch. Hovering it opens a card
-// with every reading and its history graph (the last 60 samples, `sysmon.history`).
-
-/// Height the pill takes at the bottom, with the gap above it. Zero when the sidebar is hidden.
-/// B1: the status bar carries CPU and memory, so the sidebar has no footer pill.
-fn monHidden() bool {
-    return runtime.settings.calm_status_bar and runtime.settings.status_bar;
-}
-
-/// With the sidebar hidden and no status bar, the title row carries the reading (calm title only): it is sampled by `monTick`.
-pub fn monInTitle(w: *Win) bool {
-    return !w.sidebar_visible and !monHidden() and titlerow.calmOn();
-}
-
-fn monBand(w: *Win) f64 {
-    if (!w.sidebar_visible or monHidden()) return 0;
-    return z(S.mon_gap) + z(S.strip_button) + z(S.list_pad);
-}
-
-fn inMonBand(w: *Win, p: u.Point) bool {
-    const b = w.side.getProperty(u.Rect, "bounds");
-    return p.y >= b.h - monBand(w);
-}
-
-/// The pill: the strip button's square in the collapsed rail, the sidebar's width (less its padding) when expanded.
-fn monPillRect(w: *Win, b: u.Rect) u.Rect {
-    const s = z(S.strip_button);
-    if (w.collapsed) return .{ .x = (b.w - s) / 2, .y = b.h - z(S.list_pad) - s, .w = s, .h = s };
-    const pad = z(S.list_pad);
-    // UI fix 6: a badge flush with the sidebar's left padding. R6-1 #3/#4: its width comes from the widest reading ("CPU 100% \u{b7} 99.9G"),
-    // measured once per font size, so it does not change with the digits (the hover card's arrow stays on it) and no text is measured per mouse move.
-    const full = b.w - 2 * pad;
-    return .{ .x = pad, .y = b.h - pad - s, .w = @min(monPillTextW() + z(20), full), .h = s };
-}
-
-var mon_w_cache: struct { fs: f64 = 0, w: f64 = 0 } = .{};
-
-fn monPillTextW() f64 {
-    const fs = z(look.font.caption);
-    if (mon_w_cache.fs != fs) mon_w_cache = .{ .fs = fs, .w = draw.textWidth(sysrate.badge_widest, fs, .digits) + 2 };
-    return mon_w_cache.w;
-}
+// CPU and memory at the bottom of the sidebar, or in the status bar while that is on. Hovering them opens a card with every
+// reading and its history graph (the last 60 samples, `sysmon.history`).
 
 fn monTick(ctx: ?*anyopaque) callconv(.c) void {
     const w = window.byUid(@intFromPtr(ctx)) orelse return; // the window is gone: the timer ends with it
     if (w.dead) return;
     u.onMainAfter(S.mon_interval_ms, ctx, monTick);
-    // A covered or minimised window draws nothing anyone sees: no sample (IOKit, getifaddrs) and no redraw. The graphs
-    // resume at the next tick after the window is shown again. shortcut: the whole sidebar redraws, not only the pill
-    // (a partial redraw would drop `pulse_wanted` of the rows above it).
-    // R4-3: the status bar label needs the sample even when the sidebar is hidden.
-    if (!u.windowShown(w.ns) or !(w.sidebar_visible or monHidden() or monInTitle(w))) return;
+    // The sidebar went away under the pointer: no event says so, and the card must not stay.
+    if (w.side_state.hover_mon and monBand(w) == 0) hoverMon(w, w.side, null);
+    // No sample (IOKit, getifaddrs) unless something on screen shows it. The E2E window is always behind others.
+    if (!(u.test_mode or u.windowShown(w.ns)) or !(monBand(w) > 0 or runtime.settings.status_bar or overlay.popoverOpen(w.ns))) return;
     _ = sysmon.sample(u.nowMs());
-    if (w.sidebar_visible) redraw(w) else if (monInTitle(w)) w.title_view.msgSend(void, "setNeedsDisplay:", .{true});
-    if (monHidden()) statusbar.redraw(w);
+    statusbar.redraw(w);
+    if (monBand(w) > 0) redraw(w);
     if (w.side_state.hover_mon or statusbar.badgeHot(w.uid)) overlay.refreshCard(w.ns);
-}
-
-fn rectHas(r: u.Rect, p: u.Point) bool {
-    return p.x >= r.x and p.x < r.x + r.w and p.y >= r.y and p.y < r.y + r.h;
-}
-
-fn resources_bytes(buf: []u8, v: ?u64) []const u8 {
-    return @import("../app/resources.zig").bytesText(buf, v);
 }
 
 const sym_gauge: [:0]const u8 = "gauge.with.dots.needle.33percent";
@@ -1322,37 +1076,59 @@ const sym_dw: [:0]const u8 = "arrow.up.doc";
 const sym_nd: [:0]const u8 = "arrow.down.circle";
 const sym_nu: [:0]const u8 = "arrow.up.circle";
 
-fn monPillColor(pal: theme.Palette) theme.Color {
-    return if (pal.is_light) theme.Color.rgb(0x17, 0x1b, 0x1f) else theme.Color.rgb(0x08, 0x0b, 0x0d);
+/// The band at the bottom of the sidebar that holds the reading; nothing while the status bar shows it.
+fn monBand(w: *Win) f64 {
+    if (!w.sidebar_visible or !runtime.settings.vertical_tabs or (runtime.settings.status_bar and runtime.settings.calm_status_bar)) return 0;
+    return z(S.mon_h + 2 * S.mon_pad);
+}
+
+/// The height the rows have, clear of the reading.
+fn listH(w: *Win) f64 {
+    return w.side.getProperty(u.Rect, "bounds").h - monBand(w);
+}
+
+/// In line with the rows: as wide as its widest text, so it does not move with the digits. In the icon rail one icon.
+fn monRect(w: *Win, b: u.Rect) u.Rect {
+    const h = z(S.mon_h);
+    const y = b.h - z(S.mon_pad) - h;
+    if (rowsOf(w) == .icons) return .{ .x = (b.w - h) / 2, .y = y, .w = h, .h = h };
+    const x = geometry.rowX(b.w);
+    return .{ .x = x, .y = y, .w = @min(draw.textWidth(sysrate.badge_widest, z(look.font.label), .digits) + z(2 * S.mon_pad_x), b.w - 2 * x), .h = h };
 }
 
 fn drawMon(w: *Win, b: u.Rect) void {
-    if (!w.sidebar_visible or monHidden()) return;
-    const pal = window.palette;
     const band = monBand(w);
-    // The band hides the rows under it, so a scrolled row never shows through the pill.
+    if (band <= 0) return;
+    const pal = window.palette;
+    // Rows that scroll under the band do not show through.
     fillRect(.{ .x = 0, .y = b.h - band, .w = b.w, .h = band }, pal.sidebar, 1);
-    const r = monPillRect(w, b);
+    const r = monRect(w, b);
     const hot = w.side_state.hover_mon;
-    fillRound(r, r.h / 2, monPillColor(pal), 1);
-    draw.strokeRound(r, r.h / 2, theme.Color.rgb(0xff, 0xff, 0xff), if (hot) 0.22 else 0.10, look.stroke.hairline);
-    const ink = theme.Color.rgb(0xe8, 0xea, 0xee);
-    const dim = theme.Color.rgb(0x9a, 0xa0, 0xa8);
     const cy = r.y + r.h / 2;
-    if (w.collapsed) return draw.symbolAt(sym_gauge, r.x + r.w / 2, cy, z(S.strip_symbol), look.weight.medium, if (hot) ink else dim, 1);
+    const c = if (hot) pal.text else pal.secondary;
+    if (rowsOf(w) == .icons) {
+        if (hot) fillRound(r, z(look.corner), pal.surface_hover, 1);
+        return draw.symbolAt(sym_gauge, r.x + r.w / 2, cy, z(look.title_row.symbol), look.weight.medium, c, 1);
+    }
+    draw.fillCapsule(r, if (hot) pal.surface_raised else pal.surface_hover, 1);
     const rd = sysmon.latest();
-    // UI fix 5: one short line, "CPU 12% \u{b7} 12.2G", from the same two second sample (no timer of its own).
+    const fs = z(look.font.label);
+    const room = r.w - z(2 * S.mon_pad_x) + 2;
     var lb: [40]u8 = undefined;
-    const t = sysrate.badgeText(&lb, rd.cpu, rd.mem_used);
-    const fs = z(look.font.caption);
-    const room = r.w - z(20);
-    if (t.len == 0 or room <= 0) return; // no sample yet: the pill stays text-sized and empty
-    // A narrow sidebar gets "CPU 12%" instead of a clipped line.
-    var sb: [16]u8 = undefined;
-    const short = sysrate.badgeText(&sb, rd.cpu, null);
-    const shown = if (!sysrate.fitsRoom(draw.textWidth(t, fs, .digits) + 2, room) and short.len > 0) short else t;
-    const tw = @min(draw.textWidth(shown, fs, .digits) + 2, room);
-    draw.textMid(shown, r.x + (r.w - tw) / 2, cy, tw, fs, ink, .digits); // the badge is text-sized, so this is its padding
+    var t = sysrate.badgeText(&lb, rd.cpu, rd.mem_used);
+    // A narrow sidebar shows the CPU alone.
+    if (draw.textWidth(t, fs, .digits) > room) t = sysrate.badgeText(&lb, rd.cpu, null);
+    draw.textMid(t, r.x + z(S.mon_pad_x), cy, room, fs, c, .digits);
+}
+
+/// The pointer came to the reading or left it: its card opens, stays or closes.
+fn hoverMon(w: *Win, view: objc.Object, p: ?u.Point) void {
+    const r = monRect(w, view.getProperty(u.Rect, "bounds"));
+    const in = monBand(w) > 0 and p != null and p.?.x >= r.x and p.?.x < r.x + r.w and p.?.y >= r.y and p.?.y < r.y + r.h;
+    if (in == w.side_state.hover_mon) return if (in) monCardKeep(w);
+    w.side_state.hover_mon = in;
+    monCardHover(w, view, r, in);
+    redraw(w);
 }
 
 // The hover card: each reading with its icon, label, value and history graph, in the dark card of the usage meter.
@@ -1393,8 +1169,8 @@ fn monRows(out: *[6]MonRow) void {
 }
 
 fn monCardDraw(body: u.Rect) void {
-    const white = theme.Color.rgb(0xf2, 0xf4, 0xf6);
-    const grey = theme.Color.rgb(0x9a, 0xa0, 0xa8);
+    const white = window.palette.text;
+    const grey = window.palette.secondary;
     const pad = z(mk(mon_card_pad));
     const w = body.w - 2 * pad;
     var y = body.y + pad;
@@ -1411,7 +1187,7 @@ fn monCardDraw(body: u.Rect) void {
         draw.textMid(row.label, body.x + pad + z(26), cy, w - z(26) - vw - z(8), z(mk(12)), grey, .regular);
         draw.textMid(row.value, body.x + body.w - pad - vw, cy, vw + 2, z(mk(12)), white, .digits);
         const g = u.Rect{ .x = body.x + pad, .y = y + z(mk(mon_line_h)) + z(2), .w = w, .h = z(mk(mon_graph_h)) - z(2) };
-        draw.fillRound(g, z(4), theme.Color.rgb(0xff, 0xff, 0xff), 0.05);
+        draw.fillRound(g, z(4), white, 0.05);
         const vals = sysmon.history(row.metric).items();
         var top: f64 = 100;
         if (!row.percent) {
@@ -1425,18 +1201,14 @@ fn monCardDraw(body: u.Rect) void {
 
 fn monCardClick(_: u.Point) void {}
 
-fn monCardShow(w: *Win, view: objc.Object) void {
-    monCardShowAt(w, view, monPillRect(w, view.getProperty(u.Rect, "bounds")));
-}
-
-/// The card anchored on `r`, a rectangle of `view` (the sidebar's pill, or the status bar's badge).
+/// The card anchored on `r`, a rectangle of `view` (the reading in the sidebar, or in the status bar).
 fn monCardShowAt(w: *Win, view: objc.Object, r: u.Rect) void {
     const hb = overlay.hostFor(w.ns) orelse return;
     const a = overlay.rectToHost(hb, view, r);
     overlay.showCard(w.ns, a, z(mk(mon_card_w)), monCardH(), &mon_card_ops);
 }
 
-/// The status bar badge's hover: the same card, opened and kept as the sidebar pill does.
+/// The hover over a reading: the card opens, or stays.
 pub fn monCardHover(w: *Win, view: objc.Object, r: u.Rect, entering: bool) void {
     if (entering) {
         if (overlay.cardShown(w.ns, &mon_card_ops)) overlay.cardKeep(w.ns) else monCardShowAt(w, view, r);
@@ -1455,23 +1227,16 @@ fn pointOf(self: u.Id, event: u.Id) u.Point {
 
 fn hitAt(w: *Win, p: u.Point) geometry.Hit {
     const width = w.side.getProperty(u.Rect, "bounds").w;
-    if (inMonBand(w, p)) return .{};
-    return geometry.hit(w.rows.items, width, w.collapsed, p.x, p.y, w.side_state.scroll);
+    if (p.y >= listH(w)) return .{};
+    return geometry.hit(w.rows.items, width, p.x, p.y, w.side_state.scroll);
 }
 
 fn mouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     const w = winOf(self) orelse return;
     const st = &w.side_state;
-    if (st.editing != null) finishEdit(w, true);
     const p = pointOf(self, event);
     const h = hitAt(w, p);
-    // The field covers the strip's buttons: a click there ends the query instead.
-    if (st.find_len > 0 and (h.part == .strip or h.part == .plus)) {
-        clearFind(w);
-        st.down = null;
-        return;
-    }
-    st.down = .{ .p = p, .row = if (h.part == .body or h.part == .close) h.row else null, .strip = h.part == .strip, .plus = h.part == .plus, .close = h.part == .close, .clicks = u.obj(event).getProperty(i64, "clickCount") };
+    st.down = .{ .p = p, .row = if (h.part == .body or h.part == .close) h.row else null, .target = if (h.row < w.rows.items.len) w.rows.items[h.row] else null, .close = h.part == .close, .clicks = u.obj(event).getProperty(i64, "clickCount") };
     st.dragging = false;
 }
 
@@ -1479,14 +1244,20 @@ fn mouseDragged(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     const w = winOf(self) orelse return;
     const st = &w.side_state;
     const down = st.down orelse return;
-    const row = down.row orelse return; // a press on the strip or on empty space never drags
+    if (down.row == null) return; // a press on empty space never drags
+    const row = rowOfTarget(w, down) orelse {
+        // The tab closed under the pointer.
+        st.down = null;
+        _ = cancelDrag(w);
+        return;
+    };
+    st.drag_row = row;
     if (st.find_len > 0) return; // the filtered list is not the order a drop would change
     const p = pointOf(self, event);
     st.pointer = p;
     if (!st.dragging) {
         if (!geometry.dragStarted(p.x - down.p.x, p.y - down.p.y) or down.close) return;
         st.dragging = true;
-        st.drag_row = row;
         st.target = null;
     }
     // Over a shown board a chat tab lands on it where the ghost shows, as from the strip.
@@ -1559,6 +1330,10 @@ fn mouseUp(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     const down = st.down orelse return;
     st.down = null;
     _ = event;
+    if (st.dragging) st.drag_row = rowOfTarget(w, down) orelse {
+        _ = cancelDrag(w);
+        return;
+    };
     if (st.dragging and st.over_board) {
         st.dragging = false;
         st.over_board = false;
@@ -1613,26 +1388,52 @@ fn drop(w: *Win) ?ws.Id {
     return null;
 }
 
+/// Esc while a row is dragged: it goes back and nothing moves. False when no row is dragged.
+pub fn cancelDrag(w: *Win) bool {
+    const st = &w.side_state;
+    if (!st.dragging) return false;
+    st.dragging = false;
+    st.down = null;
+    st.target = null;
+    st.dwell_on = false;
+    st.dwell_gen += 1;
+    if (st.over_board) _ = boardui.incomingClear(w);
+    st.over_board = false;
+    window.rebuildRows(w); // what waited for the end of the drag
+    return true;
+}
+
+/// A click with the middle button closes a tab.
+fn otherMouseUp(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
+    const w = winOf(self) orelse return;
+    if (u.obj(event).getProperty(i64, "buttonNumber") != 2) return;
+    const h = hitAt(w, pointOf(self, event));
+    if (h.part != .none and w.rows.items[h.row] == .tab) commands.closeTabUser(w, w.rows.items[h.row].tab);
+}
+
+/// Where the pressed row is now, or null when it is gone.
+fn rowOfTarget(w: *Win, down: Down) ?usize {
+    const t = down.target orelse return null;
+    return for (w.rows.items, 0..) |r, i| {
+        if (std.meta.eql(r, t)) break i;
+    } else null;
+}
+
 fn click(w: *Win, down: Down) void {
-    const rows = w.rows.items;
-    if (down.strip) return commands.toggleCollapsed(w);
-    if (down.plus) return commands.newTab(w);
-    const row = down.row orelse {
+    if (down.row == null) {
         clearFind(w);
         return focusBack(w);
-    };
+    }
     // A click ends the query; the row clicked was read from the filtered list first.
-    const target = rows[row];
+    const target = w.rows.items[rowOfTarget(w, down) orelse return];
     w.side_state.find_len = 0;
     switch (target) {
         .tab => |id| {
-            // A pinned tab shows a pin where the close mark is; closing it goes through the menu.
-            if (down.close and !(w.model.tab(id) orelse return).pinned) return commands.closeTabUser(w, id);
+            if (down.close) return commands.closeTabUser(w, id);
             commands.selectTab(w, id);
             if (down.clicks >= 2) deferRename(w, false, id);
         },
         .header => |gid| {
-            if (down.close) return commands.closeGroupUser(w, gid);
             const g = w.model.group(gid) orelse return;
             w.model.setFolded(gid, !g.folded);
             window.changed(w);
@@ -1648,49 +1449,33 @@ fn focusBack(w: *Win) void {
 fn rightMouseDown(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     const w = winOf(self) orelse return;
     const p = pointOf(self, event);
-    if (inMonBand(w, p)) return;
-    if (hitAt(w, p).part == .plus) return @import("titlerow.zig").plusMenu(w, u.obj(self), p);
-    const row = geometry.rowAt(p.y, w.side_state.scroll, w.rows.items) orelse return;
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    const items = buildItems(arena.allocator(), w, row) orelse return;
-    overlay.showMenu(w.ns, u.obj(self), pointOf(self, event), items, w, menuPicked);
+    rowMenu(w, p, geometry.rowAt(p.y, w.side_state.scroll, w.rows.items) orelse return);
 }
 
 fn mouseMoved(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     const w = winOf(self) orelse return;
-    const st = &w.side_state;
     const p = pointOf(self, event);
+    hoverMon(w, u.obj(self), p);
     const h = hitAt(w, p);
-    const row: ?usize = if (h.part == .body or h.part == .close) h.row else null;
-    const strip = h.part == .strip;
-    const plus = h.part == .plus;
-    const mon = !monHidden() and rectHas(monPillRect(w, u.obj(self).getProperty(u.Rect, "bounds")), p);
-    if (row != st.hover or strip != st.hover_strip or plus != st.hover_plus or mon != st.hover_mon) {
-        if (mon and !st.hover_mon) (if (overlay.cardShown(w.ns, &mon_card_ops)) overlay.cardKeep(w.ns) else monCardShow(w, u.obj(self))) else if (mon) overlay.cardKeep(w.ns) else if (st.hover_mon) overlay.cardLeave(w.ns);
-        st.hover_mon = mon;
-        st.hover = row;
-        st.hover_strip = strip;
-        st.hover_plus = plus;
-        redraw(w);
-    }
+    const row: ?usize = if (h.part == .none) null else h.row;
+    if (row == w.side_state.hover) return;
+    w.side_state.hover = row;
+    redraw(w);
 }
 
 fn mouseExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     const w = winOf(self) orelse return;
     w.side_state.hover = null;
-    w.side_state.hover_strip = false;
-    w.side_state.hover_plus = false;
-    if (w.side_state.hover_mon) overlay.cardLeave(w.ns);
-    w.side_state.hover_mon = false;
+    hoverMon(w, u.obj(self), null);
     redraw(w);
 }
 
 fn scrollWheel(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
     const w = winOf(self) orelse return;
     const st = &w.side_state;
-    const h = u.obj(self).getProperty(u.Rect, "bounds").h - monBand(w);
+    const h = listH(w);
     st.scroll = std.math.clamp(st.scroll - u.obj(event).getProperty(f64, "scrollingDeltaY"), 0, geometry.maxScroll(w.rows.items, h));
+    rename.relayout(w);
     redraw(w);
 }
 
@@ -1698,156 +1483,143 @@ fn scrollWheel(self: u.Id, _: u.Sel, event: u.Id) callconv(.c) void {
 
 const Item = overlay.Item;
 
-fn sub(a: std.mem.Allocator, n: usize) []Item {
-    return a.alloc(Item, n) catch &.{};
-}
-
-/// Set while the strip builds a tab menu, so `buildItems` picks the strip's account switch.
+/// Set while the strip builds a tab menu, so `tabItems` picks the strip's account switch.
 var menu_from_strip = false;
 
+/// The shortcut bound to `action`, or `fallback` for the ones that Ghostty's own bindings carry.
+pub fn keyOf(a: std.mem.Allocator, action: keys.Action, fallback: []const u8) []const u8 {
+    const t = keys.triggerFor(action) orelse return fallback;
+    const b = a.alloc(u8, 32) catch return fallback;
+    return keys.formatTrigger(t, b);
+}
+
 fn buildItems(a: std.mem.Allocator, w: *Win, row: usize) ?[]const Item {
-    const st = &w.side_state;
     var out: std.ArrayList(Item) = .empty;
-    switch (w.rows.items[row]) {
-        .tab => |id| {
-            const t = w.model.tab(id) orelse return null;
-            st.menu = .{ .is_group = false, .id = id };
-            // the reference design `TabItem` menu (WorkspaceView.swift:1514-1560): Keep Open for a preview tab, Rename, Tab Icon,
-            // Tab Colour, then the group entries, then Close Tab.
-            if (t.isPreview()) out.append(a, .{ .title = "Keep Open", .tag = T_KEEP }) catch return null;
-            // the reference design enables Rename for chats only and offers Icon, Colour and Attach there only: a terminal or agent
-            // tab is the chat here; a file tab has no name of its own, a board keeps Rename (it has no other way).
-            const chat_like = !t.isBoard() and !(t.panes.root.* == .leaf and t.panes.root.leaf.kind == .file);
-            out.append(a, .{ .title = "Rename…", .enabled = t.isBoard() or chat_like, .tag = T_RENAME }) catch return null;
-            out.append(a, .{ .title = if (t.pinned) "Unpin Tab" else "Pin Tab", .tag = T_PIN, .key = "\u{2325}\u{2318}P" }) catch return null;
-            if (runtime.settings.tab_mute) out.append(a, .{ .title = if (notifications.isMuted(w, id)) "Unmute Notifications" else "Mute Notifications", .tag = T_MUTE }) catch return null;
-            if (agents.entryOfTab(w, id)) |e| {
-                const subs = agents.subAgentList(a, e);
-                if (subs.len > 0) {
-                    const kids = sub(a, subs.len);
-                    for (subs, 0..) |r, i| {
-                        const lb = a.alloc(u8, 64) catch return null;
-                        kids[i] = .{ .title = subagents.label(lb, r, @import("../agent/fsutil.zig").now()), .tag = T_SUB + @as(i64, @intCast(i)) };
-                    }
-                    out.append(a, .{ .title = "Open Sub-agent Transcript", .children = kids }) catch return null;
-                }
-            }
-            acctmenu.append(a, &out, w, id, T_MOVE, T_SWITCH, if (menu_from_strip) .tabstrip else .sidebar) catch return null;
-            if (chat_like) {
-                const icons = sub(a, presets.len + 2);
-                for (presets, 0..) |e, i| icons[i] = .{ .title = e, .tag = T_ICON + @as(i64, @intCast(i)), .checked = if (t.icon) |cur| std.mem.eql(u8, cur, e) else false };
-                icons[presets.len] = .{ .title = "Other…", .tag = T_ICON - 2 };
-                icons[presets.len + 1] = .{ .title = "None", .tag = T_ICON - 1, .checked = t.icon == null };
-                out.append(a, .{ .title = "Tab Icon", .children = icons }) catch return null;
-                const colors = sub(a, color_names.len + 2);
-                for (color_names, 0..) |n, i| colors[i] = .{ .title = n, .tag = T_COLOR + @as(i64, @intCast(i)), .checked = t.color != null and t.color.? == i, .tint = groupColor(@intCast(i)) };
-                colors[color_names.len] = .{ .rule = true };
-                colors[color_names.len + 1] = .{ .title = "Default", .tag = T_COLOR - 1, .checked = t.color == null };
-                out.append(a, .{ .title = "Tab Colour", .children = colors }) catch return null;
-            }
-            // A tab goes onto a board: into one of its sections, or a new one.
-            st.attach_n = 0;
-            if (chat_like) for (w.model.items.items) |it| {
-                const tabs: []const ws.Tab = switch (it) {
-                    .tab => |*x| @as([*]const ws.Tab, @ptrCast(x))[0..1],
-                    .group => |g| g.tabs.items,
-                };
-                for (tabs) |bt| {
-                    if (!bt.isBoard() or st.attach_n + 40 > st.attach.len) continue;
-                    var kids: std.ArrayList(Item) = .empty;
-                    var sids: std.ArrayList(ws.Id) = .empty;
-                    bt.panes.sectionIds(&sids) catch return null;
-                    for (sids.items) |sid| {
-                        const sec = bt.panes.findSection(sid) orelse continue;
-                        if (st.attach_n >= st.attach.len) break;
-                        st.attach[st.attach_n] = .{ .board = bt.id, .section = sid };
-                        kids.append(a, .{ .title = a.dupe(u8, sec.name) catch return null, .tag = T_ATTACH + @as(i64, @intCast(st.attach_n)) }) catch return null;
-                        st.attach_n += 1;
-                    }
-                    sids.deinit(gpa);
-                    if (st.attach_n >= st.attach.len) continue;
-                    st.attach[st.attach_n] = .{ .board = bt.id, .section = 0 };
-                    kids.append(a, .{ .rule = true }) catch return null;
-                    kids.append(a, .{ .title = "New Section", .tag = T_ATTACH + @as(i64, @intCast(st.attach_n)) }) catch return null;
-                    st.attach_n += 1;
-                    const label = std.fmt.allocPrint(a, "Attach to {s}", .{w.model.displayTitle(bt.id)}) catch return null;
-                    out.append(a, .{ .title = label, .children = kids.items }) catch return null;
-                }
-            };
-            out.append(a, .{ .rule = true }) catch return null;
-            // "Add Tab to Group" (or "Move Tab to Group"): New Group, then the other groups, each in its colour.
-            const own = w.model.groupOf(id);
-            var into: std.ArrayList(Item) = .empty;
-            into.append(a, .{ .title = "New Group", .tag = T_NEW_GROUP, .glyph = "plus" }) catch return null;
-            var first_other = true;
-            for (w.model.items.items, 0..) |it, gi| if (it == .group and (own == null or own.? != it.group.id)) {
-                if (first_other) into.append(a, .{ .rule = true }) catch return null;
-                first_other = false;
-                const name = if (it.group.name.len > 0) it.group.name else color_names[it.group.color % 8];
-                into.append(a, .{ .title = name, .tag = T_ADD_TO + @as(i64, @intCast(gi)), .tint = groupColor(it.group.color) }) catch return null;
-            };
-            out.append(a, .{ .title = if (own == null) "Add Tab to Group" else "Move Tab to Group", .children = into.items }) catch return null;
-            if (own != null) out.append(a, .{ .title = "Remove from Group", .tag = T_REMOVE }) catch return null;
-            out.append(a, .{ .rule = true }) catch return null;
-            out.append(a, .{ .title = "Close Tab", .tag = T_CLOSE }) catch return null;
-        },
-        .header => |gid| {
-            _ = w.model.group(gid) orelse return null;
-            st.menu = .{ .is_group = true, .id = gid };
-            // the reference design header menu (WorkspaceView.swift:1301-1309): the rest is in the editing popover.
-            out.append(a, .{ .title = "Edit Group…", .tag = T_EDIT_GROUP }) catch return null;
-            out.append(a, .{ .title = "New Tab in Group", .tag = T_NEW_IN_GROUP }) catch return null;
-            out.append(a, .{ .title = "Ungroup", .tag = T_UNGROUP }) catch return null;
-        },
+    (switch (w.rows.items[row]) {
+        .tab => |id| tabItems(a, &out, w, id),
+        .header => |gid| groupItems(a, &out, w, gid),
+    }) catch return null;
+    return if (out.items.len > 0) out.items else null;
+}
+
+/// Twelve entries in four groups, and those that only some tabs have: Keep open (a preview), the sub-agents and the other logins
+/// (an agent).
+fn tabItems(a: std.mem.Allocator, out: *std.ArrayList(Item), w: *Win, id: ws.Id) !void {
+    const st = &w.side_state;
+    const t = w.model.tab(id) orelse return;
+    st.menu = .{ .is_group = false, .id = id };
+    const file = t.kind() == .file;
+    const board = t.isBoard();
+    if (t.isPreview()) try out.append(a, .{ .title = "Keep open", .tag = T_KEEP, .glyph = "checkmark" });
+    // A file has no name of its own.
+    try out.append(a, .{ .title = "Rename", .tag = T_RENAME, .glyph = "pencil", .enabled = !file, .key = keyOf(a, .rename_tab, "") });
+    try out.append(a, .{ .title = "Duplicate", .tag = T_DUPLICATE, .glyph = "plus.square.on.square", .enabled = !file and !board });
+    try out.append(a, .{ .title = if (t.pinned) "Unpin" else "Pin", .tag = T_PIN, .glyph = if (t.pinned) "pin.slash" else "pin", .key = keyOf(a, .toggle_pin, "") });
+    const muted = notifications.isMuted(w, id);
+    if (muted or runtime.settings.tab_mute) try out.append(a, .{ .title = if (muted) "Unmute notifications" else "Mute notifications", .tag = T_MUTE, .glyph = if (muted) "bell" else "bell.slash" });
+    if (agents.entryOfTab(w, id)) |e| {
+        const subs = agents.subAgentList(a, e);
+        if (subs.len > 0) {
+            const kids = try a.alloc(Item, subs.len);
+            for (subs, 0..) |r, i| kids[i] = .{ .title = subagents.label(try a.alloc(u8, 64), r, fsutil.now()), .tag = T_SUB + @as(i64, @intCast(i)) };
+            try out.append(a, .{ .title = "Sub-agents", .children = kids, .glyph = "person.2" });
+        }
     }
-    if (runtime.settings.styled_menus) decorate(out.items, row < w.rows.items.len and w.rows.items[row] == .tab and w.rows.items[row].tab == w.model.active);
+    try acctmenu.append(a, out, w, id, T_MOVE, T_SWITCH, if (menu_from_strip) .tabstrip else .sidebar);
+    try out.append(a, .{ .rule = true });
+    try out.append(a, .{ .title = "Move to group", .children = try groupChoices(a, w, id, !file and !board), .glyph = "folder" });
+    if (!file and !board) try out.append(a, .{ .title = "Icon and colour", .children = try lookChoices(a, t), .glyph = "paintpalette" });
+    try out.append(a, .{ .rule = true });
+    try out.append(a, .{ .title = "Split right", .tag = T_SPLIT_RIGHT, .glyph = "rectangle.split.2x1", .enabled = !file and !board, .key = keyOf(a, .split_right, "\u{2318}D") });
+    try out.append(a, .{ .title = "Split down", .tag = T_SPLIT_DOWN, .glyph = "rectangle.split.1x2", .enabled = !file and !board, .key = keyOf(a, .split_down, "\u{21e7}\u{2318}D") });
+    try out.append(a, .{ .rule = true });
+    try out.append(a, .{ .title = "Close others", .tag = T_CLOSE_OTHERS, .glyph = "xmark.square", .enabled = w.model.tabCount() > 1 });
+    try out.append(a, .{ .title = "Close", .tag = T_CLOSE, .glyph = "xmark", .destructive = true, .key = keyOf(a, .close_tab, "\u{2318}W") });
+}
+
+/// New group, the other groups in their colours, out of the group, and the sections of the boards that take this tab.
+fn groupChoices(a: std.mem.Allocator, w: *Win, id: ws.Id, to_board: bool) ![]const Item {
+    const st = &w.side_state;
+    const own = w.model.groupOf(id);
+    var out: std.ArrayList(Item) = .empty;
+    try out.append(a, .{ .title = "New group", .tag = T_NEW_GROUP, .glyph = "plus" });
+    if (own != null) try out.append(a, .{ .title = "Remove from group", .tag = T_REMOVE, .glyph = "minus.circle" });
+    var first = true;
+    for (w.model.items.items, 0..) |it, gi| if (it == .group and (own == null or own.? != it.group.id)) {
+        if (first) try out.append(a, .{ .rule = true });
+        first = false;
+        try out.append(a, .{ .title = if (it.group.name.len > 0) it.group.name else color_names[it.group.color % 8], .tag = T_ADD_TO + @as(i64, @intCast(gi)), .tint = groupColor(it.group.color) });
+    };
+    st.attach_n = 0;
+    if (!to_board) return out.items;
+    for (w.model.items.items) |*it| {
+        const tabs: []const ws.Tab = switch (it.*) {
+            .tab => |*x| @as([*]const ws.Tab, @ptrCast(x))[0..1],
+            .group => |g| g.tabs.items,
+        };
+        for (tabs) |*bt| {
+            if (!bt.isBoard()) continue;
+            var sids: std.ArrayList(ws.Id) = .empty;
+            defer sids.deinit(gpa);
+            try bt.panes.sectionIds(&sids);
+            // Section 0 is a new one.
+            try sids.append(gpa, 0);
+            if (st.attach_n + sids.items.len > st.attach.len) return out.items;
+            try out.append(a, .{ .rule = true });
+            const name = w.model.displayTitle(bt.id);
+            for (sids.items) |sid| {
+                const sec: []const u8 = if (sid == 0) "new section" else (bt.panes.findSection(sid) orelse continue).name;
+                st.attach[st.attach_n] = .{ .board = bt.id, .section = sid };
+                try out.append(a, .{ .title = try std.fmt.allocPrint(a, "{s}: {s}", .{ name, sec }), .tag = T_ATTACH + @as(i64, @intCast(st.attach_n)), .glyph = "square.grid.2x2" });
+                st.attach_n += 1;
+            }
+        }
+    }
     return out.items;
 }
 
-/// N3: an icon before each entry that has none, and the shortcut where there is one. Entries are told by their tag.
-/// The shortcut shows on Close Tab only for the active tab: ⌘W closes the active tab, not the row clicked (R4-9).
-fn decorate(items: []Item, active_row: bool) void {
-    for (items) |*it| {
-        if (it.rule or it.glyph.len > 0) continue;
-        switch (it.tag) {
-            T_KEEP => it.glyph = "checkmark",
-            T_RENAME, T_EDIT_GROUP => it.glyph = "pencil",
-            T_PIN => it.glyph = "pin",
-            T_MUTE => it.glyph = "bell.slash",
-            T_NEW_IN_GROUP, T_NEW_GROUP => it.glyph = "plus",
-            T_UNGROUP, T_REMOVE => it.glyph = "minus.circle",
-            T_CLOSE => {
-                it.glyph = "xmark";
-                it.destructive = true;
-                if (it.key.len == 0 and active_row) it.key = "\u{2318}W";
-            },
-            else => if (it.children.len > 0) {
-                if (std.mem.eql(u8, it.title, "Tab Colour")) it.glyph = "paintpalette" else if (std.mem.eql(u8, it.title, "Tab Icon")) it.glyph = "face.smiling" else if (std.mem.endsWith(u8, it.title, "to Group")) it.glyph = "folder.badge.plus" else if (std.mem.startsWith(u8, it.title, "Attach to")) it.glyph = "square.grid.2x2" else if (std.mem.startsWith(u8, it.title, "Open Sub-agent")) it.glyph = "person.2";
-            },
-        }
-    }
+fn lookChoices(a: std.mem.Allocator, t: *const ws.Tab) ![]const Item {
+    var out: std.ArrayList(Item) = .empty;
+    try out.append(a, .{ .title = "Default colour", .tag = T_COLOR - 1, .checked = t.color == null });
+    for (color_names, 0..) |n, i| try out.append(a, .{ .title = n, .tag = T_COLOR + @as(i64, @intCast(i)), .checked = t.color != null and t.color.? == i, .tint = groupColor(@intCast(i)) });
+    try out.append(a, .{ .rule = true });
+    try out.append(a, .{ .title = "No icon of its own", .tag = T_ICON - 1, .checked = t.icon == null });
+    for (presets, 0..) |e, i| try out.append(a, .{ .title = e, .tag = T_ICON + @as(i64, @intCast(i)), .checked = if (t.icon) |cur| std.mem.eql(u8, cur, e) else false });
+    try out.append(a, .{ .title = "Other icon\u{2026}", .tag = T_ICON - 2 });
+    return out.items;
 }
 
-/// The context menu of a tab row, opened from another view (the horizontal strip). `p` is a point of `view`.
-pub fn tabMenuAt(w: *Win, view: objc.Object, p: u.Point, row: usize) void {
-    if (row >= w.rows.items.len or w.rows.items[row] != .tab) return;
+/// The rest is in the editing popover.
+fn groupItems(a: std.mem.Allocator, out: *std.ArrayList(Item), w: *Win, gid: ws.Id) !void {
+    _ = w.model.group(gid) orelse return;
+    w.side_state.menu = .{ .is_group = true, .id = gid };
+    try out.append(a, .{ .title = "Rename", .tag = T_RENAME_GROUP, .glyph = "pencil" });
+    try out.append(a, .{ .title = "Edit group\u{2026}", .tag = T_EDIT_GROUP, .glyph = "paintpalette" });
+    try out.append(a, .{ .title = "New tab in group", .tag = T_NEW_IN_GROUP, .glyph = "plus" });
+    try out.append(a, .{ .rule = true });
+    try out.append(a, .{ .title = "Ungroup", .tag = T_UNGROUP, .glyph = "minus.circle" });
+    try out.append(a, .{ .title = "Close group", .tag = T_CLOSE_GROUP, .glyph = "xmark", .destructive = true });
+}
+
+/// The menu of row `row`, opened in the sidebar.
+fn rowMenu(w: *Win, p: u.Point, row: usize) void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
+    const items = buildItems(arena.allocator(), w, row) orelse return;
+    overlay.showMenu(w.ns, w.side, p, items, w, menuPicked);
+}
+
+/// The menu of a tab or a group, opened from the strip on top. `p` is a point of `view`.
+pub fn menuAt(w: *Win, view: objc.Object, p: u.Point, is_group: bool, id: ws.Id) void {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
     // The account entries have their own switch for the strip (acct-entry-tabstrip).
     menu_from_strip = true;
     defer menu_from_strip = false;
-    const items = buildItems(arena.allocator(), w, row) orelse return;
-    overlay.showMenu(w.ns, view, p, items, w, menuPicked);
-}
-
-/// The context menu of a group row, as `tabMenuAt`: the editing popover of the reference design needs the sidebar's row, so
-/// the strip gets the menu.
-pub fn groupMenuAt(w: *Win, view: objc.Object, p: u.Point, row: usize) void {
-    if (row >= w.rows.items.len or w.rows.items[row] != .header) return;
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    const items = buildItems(arena.allocator(), w, row) orelse return;
-    overlay.showMenu(w.ns, view, p, items, w, menuPicked);
+    var out: std.ArrayList(Item) = .empty;
+    (if (is_group) groupItems(a, &out, w, id) else tabItems(a, &out, w, id)) catch return;
+    if (out.items.len > 0) overlay.showMenu(w.ns, view, p, out.items, w, menuPicked);
 }
 
 fn menuPicked(ctx: ?*anyopaque, tag: i64) void {
@@ -1875,13 +1647,46 @@ fn iconDone(ctx: ?*anyopaque, typed: ?[]const u8) void {
     window.changed(w);
 }
 
-/// "Edit Group…": the editing popover hangs from the group's header row in the sidebar.
+/// Every tab but `id`; pinned tabs stay. One question for all of them when an agent or a command would stop.
+fn closeOthers(w: *Win, id: ws.Id) void {
+    var ids: std.ArrayList(ws.Id) = .empty;
+    defer ids.deinit(gpa);
+    for (w.model.items.items) |*it| switch (it.*) {
+        .tab => |*t| if (t.id != id and !t.pinned) ids.append(gpa, t.id) catch return,
+        .group => |*g| for (g.tabs.items) |*t| if (t.id != id and !t.pinned) ids.append(gpa, t.id) catch return,
+    };
+    commands.closeTabsUser(w, ids.items);
+}
+
+/// A new tab after `id` with its folder, its group and its look; the tab of an agent starts the same agent, with a new chat.
+fn duplicate(w: *Win, id: ws.Id) void {
+    const t = w.model.tab(id) orelse return;
+    const icon: ?[]u8 = if (t.icon) |ic| gpa.dupe(u8, ic) catch null else null;
+    defer if (icon) |ic| gpa.free(ic);
+    const color = t.color;
+    const provider: ?agents.Provider = if (agents.entryOfTab(w, id)) |e| (if (e.reading()) |rd| rd.provider else null) else null;
+    const cwd: ?[]u8 = if (w.model.activeCwd(id)) |d| gpa.dupe(u8, d) catch null else null;
+    defer if (cwd) |d| gpa.free(d);
+    const made = if (provider) |p|
+        agents.startInNewTab(w, p, cwd, null) catch |e| return u.log("duplicate tab failed: {s}", .{@errorName(e)})
+    else
+        w.model.newTab(.{ .cwd = cwd }) catch |e| return u.log("duplicate tab failed: {s}", .{@errorName(e)});
+    if (w.model.locate(id)) |loc| w.model.moveTab(made.tab, if (loc.sub) |j|
+        .{ .group = .{ .id = w.model.items.items[loc.item].group.id, .index = j + 1 } }
+    else
+        .{ .top = loc.item + 1 }) catch {};
+    w.model.setIcon(made.tab, icon) catch {};
+    w.model.setColor(made.tab, color);
+    window.changed(w);
+}
+
+/// "Edit group…": the editing popover hangs from the group's heading, or from its chip in the strip.
 fn editGroup(w: *Win, gid: ws.Id) void {
-    const row = rowOfGroup(w, gid);
-    const b = w.side.getProperty(u.Rect, "bounds");
-    const pad = z(S.list_pad);
-    const top = if (row) |r| geometry.rowTop(w.rows.items, r, w.side_state.scroll) else geometry.stripH();
-    grouppop.show(w, gid, .{ .x = pad, .y = top, .w = b.w - 2 * pad, .h = z(S.header_h) });
+    const r = if (runtime.settings.vertical_tabs)
+        (if (rowOfGroup(w, gid)) |i| rowRect(w, i) else return)
+    else
+        w.side.msgSend(u.Rect, "convertRect:fromView:", .{ tabstrip.chipBox(w, gid) orelse return, w.title_view.value });
+    grouppop.show(w, gid, r);
 }
 
 /// Applies a context-menu choice to the row the menu was opened on.
@@ -1891,6 +1696,13 @@ pub fn runMenu(w: *Win, tag: i64) void {
     const id = target.id;
     switch (tag) {
         T_RENAME => beginRenameTab(w, id),
+        T_DUPLICATE => return duplicate(w, id),
+        T_SPLIT_RIGHT, T_SPLIT_DOWN => {
+            if (id != m.active) commands.selectTab(w, id);
+            const pane = w.activePane() orelse return;
+            return commands.splitPane(w, w.surfaces.get(pane) orelse return, if (tag == T_SPLIT_RIGHT) .horizontal else .vertical, false);
+        },
+        T_CLOSE_OTHERS => return closeOthers(w, id),
         T_KEEP => w.model.keepOpen(id),
         T_PIN => return commands.togglePin(w, id),
         T_MUTE => _ = notifications.toggleMute(w, id),
@@ -1977,95 +1789,15 @@ fn runRename(ctx: ?*anyopaque) callconv(.c) void {
 }
 
 pub fn beginRenameTab(w: *Win, id: ws.Id) void {
-    const row = rowOfTab(w, id) orelse return;
-    beginRename(w, false, id, row, w.model.displayTitle(id));
+    if (w.model.tab(id) != null) rename.begin(w, false, id, titleOf(w, id));
 }
 
 pub fn beginRenameGroup(w: *Win, id: ws.Id) void {
-    const row = rowOfGroup(w, id) orelse return;
-    const g = w.model.group(id) orelse return;
-    beginRename(w, true, id, row, g.name);
-}
-
-fn beginRename(w: *Win, is_group: bool, id: ws.Id, row: usize, current: []const u8) void {
-    const st = &w.side_state;
-    if (st.editing != null) finishEdit(w, true);
-    if (w.collapsed or !w.sidebar_visible) {
-        w.collapsed = false;
-        w.sidebar_visible = true;
-        window.applySidebar(w);
-    }
-    const b = w.side.getProperty(u.Rect, "bounds");
-    const x: f64 = if (is_group) 6 + 8 + 10 + 6 + 14 + 6 else (if (w.model.groupOf(id) != null) 6 + 10 + 12 + 14 + 8 else 6 + 12 + 14 + 8);
-    const pal = window.palette;
-    // R1 with N1: in a calm row the field sits on the title line, in a rounded box the row draws (drawCalmTab).
-    // With N1 off the calm frame still places the field on the title line, clear of the tile (R4-12), but draws no box.
-    const calm_frame = runtime.settings.calm_rows and !is_group;
-    const calm_edit = calm_frame and runtime.settings.inline_rename;
-    const calm_x = (if (w.model.groupOf(id) != null) z(S.member_indent) else 0) + z(S.list_pad) + z(S.calm_pad) + z(S.calm_tile) + z(S.calm_gap);
-    const frame = if (calm_frame)
-        u.Rect{ .x = calm_x, .y = geometry.rowTop(w.rows.items, row, st.scroll) + geometry.rowHeight(w.rows.items, row) * 0.34 - z(12), .w = @max(z(40), b.w - calm_x - z(S.list_pad) - z(S.calm_pad) - z(6)), .h = z(24) }
-    else
-        u.Rect{ .x = x - 4, .y = geometry.rowTop(w.rows.items, row, st.scroll) + (geometry.rowHeight(w.rows.items, row) - 24) / 2, .w = b.w - x - 8, .h = 24 };
-    const field = u.cls("NSTextField").msgSend(objc.Object, "alloc", .{})
-        .msgSend(objc.Object, "initWithFrame:", .{frame});
-    field.msgSend(void, "setStringValue:", .{u.strn(current).value});
-    field.msgSend(void, "setFont:", .{u.cls("NSFont").msgSend(objc.Object, "systemFontOfSize:", .{look.font.body}).value});
-    field.msgSend(void, "setTextColor:", .{col(pal.text, 1).value});
-    field.msgSend(void, "setBackgroundColor:", .{col(pal.surface_raised, 1).value});
-    field.msgSend(void, "setDrawsBackground:", .{true});
-    field.msgSend(void, "setBezeled:", .{false});
-    field.msgSend(void, "setFocusRingType:", .{@as(u64, 1)}); // none
-    field.msgSend(void, "setDelegate:", .{w.side.value});
-    if (runtime.settings.inline_rename) {
-        draw.styleInlineField(field, pal, look.font.body, !calm_edit);
-        // Calm row: the row draws the box, the field is plain text inside it.
-        if (calm_edit) field.getProperty(objc.Object, "layer").msgSend(void, "setBackgroundColor:", .{@as(?*anyopaque, null)});
-    }
-    w.side.msgSend(void, "addSubview:", .{field.value});
-    st.editing = .{ .field = field, .is_group = is_group, .id = id };
-    focus.editor(field);
-    u.log("rename: began on row {d}, first responder {s}", .{ row, u.utf8(w.ns.getProperty(objc.Object, "firstResponder").msgSend(objc.Object, "className", .{})) });
-    // The field editor is now first responder; select its text without asking the field again.
-    w.ns.getProperty(objc.Object, "firstResponder").msgSend(void, "selectAll:", .{@as(?*anyopaque, null)});
-}
-
-fn finishEdit(w: *Win, commit: bool) void {
-    const st = &w.side_state;
-    const e = st.editing orelse return;
-    st.editing = null;
-    u.log("rename: finish commit={} length={d}", .{ commit, u.utf8(e.field.msgSend(objc.Object, "stringValue", .{})).len });
-    if (commit) {
-        const s = u.utf8(e.field.msgSend(objc.Object, "stringValue", .{}));
-        if (e.is_group) w.model.renameGroup(e.id, s) catch {} else w.model.setUserTitle(e.id, s) catch {};
-    }
-    e.field.msgSend(void, "setDelegate:", .{@as(?*anyopaque, null)});
-    e.field.msgSend(void, "removeFromSuperview", .{});
-    // Ends the +1 of `alloc` in `beginEdit`; autorelease, so the field outlives the editor that is still resigning.
-    e.field.msgSend(void, "autorelease", .{});
-    // The editor is still resigning; the model change and focus return follow right after.
-    u.onMain(w, afterEdit);
+    if (w.model.group(id)) |g| rename.begin(w, true, id, g.name);
 }
 
 fn afterEdit(ctx: ?*anyopaque) callconv(.c) void {
     const w: *Win = @ptrCast(@alignCast(ctx.?));
     if (w.dead) return;
     window.changed(w);
-}
-
-fn textDidEnd(self: u.Id, _: u.Sel, note: u.Id) callconv(.c) void {
-    const w = winOf(self) orelse return;
-    const info = u.obj(note).msgSend(objc.Object, "userInfo", .{});
-    const mv = info.msgSend(u.Id, "objectForKey:", .{u.str("NSTextMovement").value});
-    u.log("rename: end editing notification, movement={d}, first responder {s}", .{ if (mv != null) u.obj(mv).msgSend(i64, "integerValue", .{}) else -1, u.utf8(w.ns.getProperty(objc.Object, "firstResponder").msgSend(objc.Object, "className", .{})) });
-    finishEdit(w, true);
-}
-
-fn doCommand(self: u.Id, _: u.Sel, _: u.Id, _: u.Id, sel: u.Sel) callconv(.c) bool {
-    const w = winOf(self) orelse return false;
-    if (std.mem.eql(u8, std.mem.span(u.objc.c.sel_getName(sel)), "cancelOperation:")) {
-        finishEdit(w, false);
-        return true;
-    }
-    return false;
 }

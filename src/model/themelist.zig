@@ -139,6 +139,12 @@ pub fn filter(gpa: std.mem.Allocator, names: []const []u8, query: []const u8, ou
     for (names, 0..) |n, i| if (matches(n, query)) try out.append(gpa, i);
 }
 
+/// The theme of `value` that shows now: one half of a `light:A,dark:B` pair, or `value` itself.
+pub fn halfOf(value: []const u8, dark: bool) []const u8 {
+    const p = parsePair(value) orelse return value;
+    return if (dark) p.dark else p.light;
+}
+
 /// `theme = light:A,dark:B` (Ghostty's pair; the system appearance picks one).
 pub const Pair = struct { light: []const u8, dark: []const u8 };
 
@@ -174,66 +180,6 @@ pub fn withSlot(buf: []u8, current: ?[]const u8, slot: Slot, name: []const u8) ?
     const dark = if (slot == .dark) name else other;
     return std.fmt.bufPrint(buf, "light:{s},dark:{s}", .{ light, dark }) catch null;
 }
-
-/// What is saved and what is only being previewed. Names live in fixed buffers.
-pub const Session = struct {
-    saved_buf: [128]u8 = undefined,
-    saved_len: ?usize = null,
-    prev_buf: [128]u8 = undefined,
-    prev_len: ?usize = null,
-
-    /// The saved theme; MeowTerm while none is saved.
-    pub fn saved(self: *const Session) ?[]const u8 {
-        return if (self.saved_len) |n| self.saved_buf[0..n] else default_theme;
-    }
-
-    pub fn previewing(self: *const Session) ?[]const u8 {
-        return if (self.prev_len) |n| self.prev_buf[0..n] else null;
-    }
-
-    /// The theme the terminals show: the preview, else the saved one, else the built-in default.
-    pub fn shown(self: *const Session) ?[]const u8 {
-        return self.previewing() orelse self.saved();
-    }
-
-    /// Follows the config file (after a reload).
-    pub fn setSaved(self: *Session, name: ?[]const u8) void {
-        if (name) |n| {
-            if (n.len > self.saved_buf.len) return;
-            @memcpy(self.saved_buf[0..n.len], n);
-            self.saved_len = n.len;
-        } else self.saved_len = null;
-    }
-
-    /// False when the name is too long to keep.
-    pub fn preview(self: *Session, name: []const u8) bool {
-        if (name.len == 0 or name.len > self.prev_buf.len) return false;
-        @memcpy(self.prev_buf[0..name.len], name);
-        self.prev_len = name.len;
-        return true;
-    }
-
-    /// True when a preview was dropped, so the caller reloads.
-    pub fn revert(self: *Session) bool {
-        const had = self.prev_len != null;
-        self.prev_len = null;
-        return had;
-    }
-
-    /// The name to write to the config, or null when nothing is previewed. The preview becomes the saved theme.
-    pub fn save(self: *Session) ?[]const u8 {
-        const n = self.prev_len orelse return null;
-        self.saved_len = n;
-        @memcpy(self.saved_buf[0..n], self.prev_buf[0..n]);
-        self.prev_len = null;
-        return self.saved_buf[0..n];
-    }
-
-    /// Closing the window without Save is a revert.
-    pub fn close(self: *Session) bool {
-        return self.revert();
-    }
-};
 
 test "parse a theme file" {
     const t = parseTheme("palette = 1=#ff5555\npalette = 4=#bd93f9\nbackground = #282a36\nforeground = #f8f8f2\n# c\nbad line\n");
@@ -294,40 +240,15 @@ test "search filter" {
     try std.testing.expectEqual(@as(usize, 0), out.items.len);
 }
 
-test "preview, revert, save and close" {
-    var s = Session{};
-    s.setSaved(null);
-    try std.testing.expectEqualStrings("MeowTerm", s.shown().?);
-    try std.testing.expect(s.preview("Nord"));
-    try std.testing.expectEqualStrings("Nord", s.shown().?);
-    try std.testing.expectEqualStrings("MeowTerm", s.saved().?);
-    // Revert drops the preview; a second revert has nothing to do.
-    try std.testing.expect(s.revert());
-    try std.testing.expect(!s.revert());
-    try std.testing.expectEqualStrings("MeowTerm", s.shown().?);
-    // Save keeps it.
-    try std.testing.expect(s.preview("Nord"));
-    try std.testing.expectEqualStrings("Nord", s.save().?);
-    try std.testing.expectEqualStrings("Nord", s.saved().?);
-    try std.testing.expectEqual(@as(?[]const u8, null), s.previewing());
-    try std.testing.expectEqual(@as(?[]const u8, null), s.save());
-    // Closing the window with a preview goes back to the saved theme.
-    try std.testing.expect(s.preview("Dracula+"));
-    try std.testing.expectEqualStrings("Dracula+", s.shown().?);
-    try std.testing.expect(s.close());
-    try std.testing.expectEqualStrings("Nord", s.shown().?);
-    // A name that does not fit is refused and changes nothing.
-    var long: [200]u8 = @splat('x');
-    try std.testing.expect(!s.preview(&long));
-    try std.testing.expectEqual(@as(?[]const u8, null), s.previewing());
-}
-
 test "theme pairs: parse, and choose one half" {
     const p = parsePair("light:Solarized Light, dark:Dracula").?;
     try std.testing.expectEqualStrings("Solarized Light", p.light);
     try std.testing.expectEqualStrings("Dracula", p.dark);
     try std.testing.expectEqualStrings("A", parsePair("dark:B,light:A").?.light);
     try std.testing.expect(parsePair("Nord") == null);
+    try std.testing.expectEqualStrings("Dracula", halfOf("light:Solarized Light, dark:Dracula", true));
+    try std.testing.expectEqualStrings("Solarized Light", halfOf("light:Solarized Light, dark:Dracula", false));
+    try std.testing.expectEqualStrings("Nord", halfOf("Nord", true));
     try std.testing.expect(parsePair("light:A") == null);
     try std.testing.expect(parsePair("light:A,dark:") == null);
     var b: [128]u8 = undefined;

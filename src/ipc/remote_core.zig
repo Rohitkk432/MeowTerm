@@ -40,8 +40,10 @@ pub const Host = struct {
     pressKey: *const fn (uid: u64, tab: u64, key: types.Key) bool,
     /// Wheel ticks (up is positive) for a program that takes the mouse; false when the tab has none.
     wheel: *const fn (uid: u64, tab: u64, ticks: i32) bool,
-    answerApproval: *const fn (uid: u64, tab: u64, allow: bool) types.Answer,
+    answerApproval: *const fn (uid: u64, tab: u64, allow: bool, pick: u8, asked: []const u8) types.Answer,
     accountsJson: *const fn (a: std.mem.Allocator, o: *proto.Out) void,
+    /// The Mac's window colours by role, `{"dark":{...},"light":{...}}`, one half only for a theme that has one (main thread).
+    themeJson: *const fn (o: *proto.Out) void,
     askBang: *const fn (id: u32) void,
     uiChanged: *const fn () void,
     /// Opens a new tab running `agent` (a shell for `.shell`) in `cwd`, which the caller has checked is a directory (main thread).
@@ -95,7 +97,6 @@ var pair_limit = rm.Limiter{};
 var auth_limit = rm.Limiter{};
 var send_limit = rm.Limiter{};
 var last_save: i64 = 0;
-var pairing_shown = false;
 /// Serialises frames written to one phone (the pump and the phone's own thread both write). Never taken with `mu` held.
 var wr_mu = Mutex{};
 
@@ -1166,6 +1167,8 @@ fn apiHandler(fd: c_int, h: *const rh.Head, have: []u8, dev: rm.Device) void {
         o.int(cfg().remote_idle_hours) catch return;
         o.raw(",\"max_days\":") catch return;
         o.int(cfg().remote_max_days) catch return;
+        o.raw(",\"theme\":") catch return;
+        hop(proto.Out, &o, themeRun);
         o.raw("}") catch return;
         return respondJson(fd, 200, &o, "");
     }
@@ -1269,6 +1272,10 @@ fn apiHandler(fd: c_int, h: *const rh.Head, have: []u8, dev: rm.Device) void {
     const body = readBody(fd, h, have, 16 * 1024) orelse return jerr(fd, 400, "bad body");
     defer gpa.free(body);
     postHandler(fd, path, body, dev);
+}
+
+fn themeRun(o: *proto.Out) void {
+    host.themeJson(o);
 }
 
 const SessionsJob = struct { a: std.mem.Allocator, rows: []types.Row = &.{} };
@@ -1500,9 +1507,13 @@ const Req = struct {
     lines: i32 = 0,
     enter: bool = true,
     allow: bool = false,
+    /// A numbered answer, 1 to 9; 0 is Allow or Deny.
+    pick: u8 = 0,
+    /// The question as the phone showed it (`Row.approvalText`).
+    asked: []const u8 = "",
 };
 
-const TypeJob = struct { uid: u64, tab: u64, text: []const u8 = "", enter: bool = false, key: ?types.Key = null, allow: bool = false, lines: i32 = 0, mode: enum { text, key, approve, wheel } = .text, no_shell: bool = false, shell: bool = false, ok: bool = false, answer: types.Answer = .ok };
+const TypeJob = struct { uid: u64, tab: u64, text: []const u8 = "", enter: bool = false, key: ?types.Key = null, allow: bool = false, pick: u8 = 0, asked: []const u8 = "", lines: i32 = 0, mode: enum { text, key, approve, wheel } = .text, no_shell: bool = false, shell: bool = false, ok: bool = false, answer: types.Answer = .ok };
 
 fn typeRun(j: *TypeJob) void {
     // The shell check and the typing happen in this one main-thread call, so a tab cannot change between them.
@@ -1515,7 +1526,7 @@ fn typeRun(j: *TypeJob) void {
         .key => j.ok = host.pressKey(j.uid, j.tab, j.key.?),
         .wheel => j.ok = host.wheel(j.uid, j.tab, j.lines),
         .approve => {
-            j.answer = host.answerApproval(j.uid, j.tab, j.allow);
+            j.answer = host.answerApproval(j.uid, j.tab, j.allow, j.pick, j.asked);
             j.ok = j.answer == .ok;
         },
     }
@@ -1663,13 +1674,16 @@ fn postHandler(fd: c_int, path: []const u8, body: []const u8, dev: rm.Device) vo
         return if (j.ok) jok(fd) else jerr(fd, 404, "no such pane");
     }
     if (is(u8, path, "/api/approve")) {
-        var j = TypeJob{ .uid = pk.uid, .tab = pk.tab, .mode = .approve, .allow = r.allow };
+        if (r.pick > 9) return jerr(fd, 400, "no such answer");
+        // A page from before an update does not say which question it answers.
+        if (r.asked.len == 0) return jerr(fd, 409, "reload this page, then answer again");
+        var j = TypeJob{ .uid = pk.uid, .tab = pk.tab, .mode = .approve, .allow = r.allow, .pick = r.pick, .asked = r.asked };
         hop(TypeJob, &j, typeRun);
-        audit(dev_id, if (r.allow) "approve" else "deny", if (j.ok) "sent" else @tagName(j.answer));
+        audit(dev_id, if (r.pick > 0) "answer" else if (r.allow) "approve" else "deny", if (j.ok) "sent" else @tagName(j.answer));
         kick();
         if (j.ok) return jok(fd);
         return jerr(fd, 409, switch (j.answer) {
-            .not_waiting => "that prompt is gone",
+            .not_waiting => "that question is gone or has changed",
             .unsupported => "this agent's prompt cannot be answered from the phone",
             else => "no such session",
         });
@@ -2429,6 +2443,7 @@ fn tsBin() ?[:0]const u8 {
 
 /// The setup card was opened or Recheck was pressed (main thread): one probe, unless one is running.
 pub fn refreshTailscale() void {
+    if (host.test_mode) return;
     ts_mu.lock();
     if (ts_busy) {
         ts_mu.unlock();
@@ -2492,6 +2507,7 @@ pub const TsAction = enum { up, signin, link };
 
 /// A button press (main thread): starts the action on a worker unless one is running. Returns false when busy or off.
 pub fn tsAction(a: TsAction) bool {
+    if (host.test_mode) return false; // a test copy never changes this Mac's Tailscale
     if (!cfg().remote_tailscale_run) return false;
     const bin = tsBin() orelse return false;
     ts_mu.lock();
@@ -2691,6 +2707,17 @@ pub const Snapshot = struct {
     phone_marked: bool,
 };
 
+/// A test copy never runs the server or Tailscale. The state it shows is the word in the environment's MEOWTERM_HOME/phone-state.
+fn testSetup() ?rs.Setup {
+    if (!host.test_mode) return null;
+    var pb: [700]u8 = undefined;
+    const home = std.mem.span(std.c.getenv("MEOWTERM_HOME") orelse return null);
+    const p = std.fmt.bufPrintSentinel(&pb, "{s}/phone-state", .{home}, 0) catch return null;
+    const text = paths.readAll(gpa, p) orelse return null;
+    defer gpa.free(text);
+    return std.meta.stringToEnum(rs.Setup, std.mem.trim(u8, text, " \n"));
+}
+
 var snap_url: [120]u8 = undefined;
 var snap_dl: [120]u8 = undefined;
 var snap_line: [120]u8 = undefined;
@@ -2723,7 +2750,7 @@ pub fn snapshot() Snapshot {
     const devs: u32 = @intCast(store.count());
     const now = nowS();
     const run = cfg().remote_tailscale_run;
-    const setup = rs.next(.{
+    const setup = testSetup() orelse rs.next(.{
         .enabled = cfg().remote_enabled,
         .run = run,
         .bind_failed = bind_failed,
@@ -2733,7 +2760,6 @@ pub fn snapshot() Snapshot {
         .up_running = upr,
         .devices = devs,
     });
-    const shown = pairing.remaining(now) > 0 or devs > 0 or pairing_shown;
     return .{
         .enabled = cfg().remote_enabled,
         .listening = running,
@@ -2742,7 +2768,7 @@ pub fn snapshot() Snapshot {
         .port = if (running) cur_port else configuredPort(),
         .devices = devs,
         .connected = connectedDevices(),
-        .steps = rs.marks(setup, run, cfg().remote_phone_tailscale, shown, devs),
+        .steps = rs.marks(setup, run, cfg().remote_phone_tailscale or probe.phone_peer, devs),
         .pairing_left = pairing.remaining(now),
         .ts_busy = busy,
         .ts_checked = probe.checked,
@@ -2761,10 +2787,6 @@ pub fn snapshot() Snapshot {
         .up_running = upr,
         .phone_marked = cfg().remote_phone_tailscale,
     };
-}
-
-pub fn welcomeSeen() bool {
-    return cfg().remote_welcome_seen;
 }
 
 pub const DeviceView = struct { id: [8]u8, name: [40]u8, name_len: u8, input: bool, last_seen: i64, connected: bool };
@@ -2860,7 +2882,6 @@ pub fn issuePairing() ?Pair {
     // The person at the Mac asked for a code: counts from earlier failures (a locked pairing) are cleared.
     pair_limit.reset();
     auth_limit.reset();
-    pairing_shown = true;
     mu.unlock();
     ts_mu.lock();
     const base: []const u8 = ts_url[0..ts_url_len];
@@ -2891,6 +2912,8 @@ pub fn qrOf(text: []const u8) ?qr.Qr {
 // The chip
 
 var chip_state = std.atomic.Value(u8).init(0);
+/// How many of the five setup steps are done, for the chip's words.
+var chip_done = std.atomic.Value(u32).init(0);
 var chip_count = std.atomic.Value(u32).init(0);
 
 pub fn chipNow() struct { state: rm.ChipState, count: u32, on: bool } {
@@ -2901,17 +2924,17 @@ pub fn chipNow() struct { state: rm.ChipState, count: u32, on: bool } {
 pub fn chipLabelNow(buf: []u8) []const u8 {
     const c = chipNow();
     if (c.state == .failed and bind_err_len > 0) return std.fmt.bufPrint(buf, "Phone remote: {s}", .{bind_err[0..bind_err_len]}) catch "Phone remote: error";
+    if (c.state == .setup) return std.fmt.bufPrint(buf, "Phone remote: {d} of 5 done", .{chip_done.load(.acquire)}) catch "Phone remote";
     return rm.chipLabel(buf, c.state, c.count);
 }
 
 /// Main thread: recomputes the chip and redraws the title rows when it changed.
 pub fn updateChip() void {
     const s = snapshot();
-    const state = rm.chipState(.{ .enabled = s.enabled, .bind_failed = s.bind_failed, .ready = s.setup.isReady(), .connected = s.connected });
-    const old_state = chip_state.swap(@backingInt(state), .acq_rel);
-    const old_count = chip_count.swap(s.connected, .acq_rel);
-    _ = old_state;
-    _ = old_count;
+    const state = rm.chipState(.{ .enabled = s.enabled, .bind_failed = s.bind_failed, .ready = rs.doneCount(s.steps) == rs.step_count, .connected = s.connected });
+    chip_state.store(@backingInt(state), .release);
+    chip_count.store(s.connected, .release);
+    chip_done.store(@intCast(rs.doneCount(s.steps)), .release);
     host.uiChanged();
 }
 

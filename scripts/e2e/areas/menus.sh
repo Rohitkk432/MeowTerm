@@ -11,8 +11,8 @@ area_menus() {
   menu "View/Toggle Sidebar"; expect '.sidebar_visible==false' "hidden"
   menu "View/Toggle Sidebar"; expect '.sidebar_visible==true' "shown"; E
 
-  T MNU-04 "Context menu of a tab (kit menu, 280 wide)"
+  T MNU-04 "Context menu of a tab (248 wide)"
   rclick_re "tab 1 of"; sleep_ms 400
-  expect_el '[.elements[]|select(.role=="AXMenu" or .role=="AXMenuItem")]|length>3' "menu items listed"
+  expect_el '[.elements[]|select(.role=="AXMenuItem")]|length>=8 and all(.[];.frame.w==248)' "menu items listed"
   shot MNU-04-tab-menu; key escape; E
 }

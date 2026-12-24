@@ -148,7 +148,7 @@ pub const Window = struct {
         return global_next_id;
     }
 
-    fn locate(self: *const Window, id: Id) ?Loc {
+    pub fn locate(self: *const Window, id: Id) ?Loc {
         for (self.items.items, 0..) |it, i| switch (it) {
             .tab => |t| if (t.id == id) return .{ .item = i, .sub = null },
             .group => |g| for (g.tabs.items, 0..) |t, j| if (t.id == id) return .{ .item = i, .sub = j },

@@ -37,6 +37,9 @@ pub fn alert(kind: Kind, background_tab: bool) void {
     const chosen = policy.pair(kind, .{
         .finished_sound = cfg.notify_finished_sound,
         .finished_bounce = cfg.notify_finished_bounce,
+        .command_sound_set = cfg.notify_command_sound_set,
+        .command_sound = cfg.notify_command_sound,
+        .command_bounce = cfg.notify_command_bounce,
         .alert_sound = cfg.notify_alert_sound,
         .alert_bounce = cfg.notify_alert_bounce,
         .approval_sound_set = cfg.notify_approval_sound_set,

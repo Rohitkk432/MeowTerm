@@ -1,227 +1,186 @@
-//! Layout of the agent bar under a terminal. The bar is a strip of fixed height with
-//! chips on the left, the session id in the middle and meters and buttons on the right. When the
-//! window narrows, parts leave in the reference design's order (ChatStatusBar.swift:18-24): the effort chip, then the
-//! chip labels, then the usage meters, then the usage gauge. Pure: the UI measures text and passes sizes.
+//! Layout of the strip under a terminal: the agent bar while an agent runs in it, else the buttons that start one. One line of
+//! controls on the left, one on the right. When the window narrows, what the "Agent actions" menu also holds leaves first: the mode,
+//! the login and the queue mark, then the word "Context", then the meter. Pure: the UI measures text and passes widths.
 const std = @import("std");
-
 const look = @import("../ui/look.zig");
 
-pub const height: f64 = look.agent_bar.height;
-pub const chip_h: f64 = look.agent_bar.control_h;
-pub const gap: f64 = look.agent_bar.gap;
-pub const pad: f64 = look.agent_bar.pad;
-/// The session id keeps at least this much room, else it is hidden.
-pub const session_min: f64 = 90;
-
-pub const Part = enum { account, mode, model, usage, effort, session, context, remote, stop, reload, awake, gauge, meters, queue, more };
+pub const Part = enum { account, model, mode, notice, claude, kiro, codex, start, queue, context, stop, more, branch };
 const n_parts = @typeInfo(Part).@"enum".field_names.len;
 
-pub const Size = struct {
-    /// Width with its label.
-    full: f64 = 0,
-    /// Width of the icon alone (labels dropped).
-    short: f64 = 0,
-};
+/// The first of these stand at the left end, the rest at the right end.
+const first_right = Part.queue;
 
 pub const Input = struct {
-    present: [n_parts]bool = @splat(false),
-    sizes: [n_parts]Size = @splat(.{}),
+    /// Width of each part, 0 when it is not there.
+    w: [n_parts]f64 = @splat(0),
+    /// The meter without the word "Context".
+    context_short: f64 = 0,
 
-    pub fn set(self: *Input, p: Part, full: f64, short: f64) void {
-        self.present[@intFromEnum(p)] = true;
-        self.sizes[@intFromEnum(p)] = .{ .full = full, .short = short };
+    pub fn set(self: *Input, p: Part, width: f64) void {
+        self.w[@backingInt(p)] = width;
     }
 };
 
 pub const Placed = struct { part: Part, x: f64, w: f64 };
 
 pub const Plan = struct {
-    /// 0 all parts; 1 no effort; 2 also labels dropped; 3 also no meters; 4 also no gauge.
-    level: u8 = 0,
     items: [n_parts]Placed = undefined,
     n: usize = 0,
+    /// The meter shows without its word.
+    short: bool = false,
 
     pub fn find(self: *const Plan, p: Part) ?Placed {
         for (self.items[0..self.n]) |it| if (it.part == p) return it;
         return null;
     }
 
-    pub fn partAt(self: *const Plan, x: f64) ?Part {
-        for (self.items[0..self.n]) |it| if (x >= it.x and x < it.x + it.w) return it.part;
+    pub fn at(self: *const Plan, x: f64) ?usize {
+        for (self.items[0..self.n], 0..) |it, i| if (x >= it.x and x < it.x + it.w) return i;
         return null;
     }
 };
 
-const left_parts = [_]Part{ .account, .mode, .model, .usage, .effort };
-const right_parts = [_]Part{ .queue, .context, .remote, .stop, .reload, .awake, .gauge, .meters, .more };
+/// The order in which parts leave. The model, Stop, the actions and the start buttons stay.
+const leave = [_]Part{ .branch, .queue, .account, .mode };
 
-fn visible(p: Part, level: u8) bool {
-    return switch (p) {
-        .effort => level < 1,
-        .meters, .usage => level < 3,
-        .gauge => level < 4,
-        .account => level < 3,
-        else => true,
-    };
-}
-
-fn widthOf(i: Input, p: Part, level: u8) f64 {
-    const s = i.sizes[@intFromEnum(p)];
-    // Only the chips carry labels; the other parts keep one size.
-    const chip = p == .mode or p == .model or p == .effort;
-    return if (chip and level >= 2) s.short else s.full;
-}
-
-fn groupWidth(i: Input, parts: []const Part, level: u8) f64 {
-    var w: f64 = 0;
-    var n: usize = 0;
-    for (parts) |p| {
-        if (!i.present[@intFromEnum(p)] or !visible(p, level)) continue;
-        w += widthOf(i, p, level);
-        n += 1;
-    }
-    return w + gap * @as(f64, @floatFromInt(n -| 1));
-}
-
-pub fn plan(avail: f64, i: Input) Plan {
+/// Places the parts of `in` in a strip `avail` wide. A notice takes what is left between the two ends, and is cut to it.
+pub fn plan(avail: f64, in_: Input, gap: f64, pad: f64, pad_right: f64) Plan {
+    var in = in_;
+    const notice = in.w[@backingInt(Part.notice)];
+    in.set(.notice, 0);
     var out = Plan{};
-    var level: u8 = 0;
-    while (level < 4) : (level += 1) {
-        const need = groupWidth(i, &left_parts, level) + groupWidth(i, &right_parts, level) + 2 * pad + gap;
-        if (need <= avail) break;
+    const fits = struct {
+        fn f(i: *const Input, room: f64, g: f64) bool {
+            var sum: f64 = 0;
+            for (i.w) |w| if (w > 0) {
+                sum += w + g;
+            };
+            return sum <= room;
+        }
+    }.f;
+    const room = avail - pad - pad_right;
+    for (leave) |p| if (!fits(&in, room, gap)) in.set(p, 0);
+    if (!fits(&in, room, gap) and in.w[@backingInt(Part.context)] > 0) {
+        in.set(.context, in.context_short);
+        out.short = true;
     }
-    out.level = level;
-    var x: f64 = pad;
-    for (left_parts) |p| {
-        if (!i.present[@intFromEnum(p)] or !visible(p, level)) continue;
-        const w = widthOf(i, p, level);
-        out.items[out.n] = .{ .part = p, .x = x, .w = w };
+    if (!fits(&in, room, gap)) in.set(.context, 0);
+
+    var right_w: f64 = 0;
+    for (in.w[@backingInt(first_right)..]) |w| if (w > 0) {
+        right_w += w + gap;
+    };
+    var x = pad;
+    for (in.w, 0..) |w, i| {
+        if (i == @backingInt(first_right)) {
+            const start = @max(x, avail - pad_right - right_w + gap);
+            const left = start - x - gap;
+            if (notice > 0 and left > 40) {
+                out.items[out.n] = .{ .part = .notice, .x = x, .w = @min(notice, left) };
+                out.n += 1;
+            }
+            x = start;
+        }
+        if (w <= 0) continue;
+        out.items[out.n] = .{ .part = @fromBackingInt(@intCast(i)), .x = x, .w = w };
         out.n += 1;
         x += w + gap;
     }
-    const left_end = x;
-    const rw = groupWidth(i, &right_parts, level);
-    var rx = @max(left_end, avail - pad - rw);
-    const right_start = rx;
-    for (right_parts) |p| {
-        if (!i.present[@intFromEnum(p)] or !visible(p, level)) continue;
-        const w = widthOf(i, p, level);
-        out.items[out.n] = .{ .part = p, .x = rx, .w = w };
-        out.n += 1;
-        rx += w + gap;
-    }
-    if (i.present[@intFromEnum(Part.session)]) {
-        const room = right_start - left_end - gap;
-        if (room >= session_min) {
-            out.items[out.n] = .{ .part = .session, .x = left_end, .w = @min(room, i.sizes[@intFromEnum(Part.session)].full) };
-            out.n += 1;
-        }
-    }
     return out;
+}
+
+/// "Opus 5.6" for "claude-opus-5-6", "us.anthropic.claude-sonnet-4-5-20250929-v1:0" or "claude-3-5-sonnet-20241022"; "Opus" for
+/// "opus". A name that is already written for people, and any other maker's id, stays as it is.
+pub fn friendlyModel(buf: []u8, id: []const u8) []const u8 {
+    const at = std.mem.indexOf(u8, id, "claude-");
+    const body = if (at) |i| id[i + "claude-".len ..] else id;
+    if (at == null) for (body) |c| if (!std.ascii.isLower(c)) return id;
+    var family: []const u8 = "";
+    var ver: [2][]const u8 = undefined;
+    var nv: usize = 0;
+    var it = std.mem.tokenizeAny(u8, body, "-[:");
+    while (it.next()) |tok| {
+        if (std.ascii.isDigit(tok[0])) {
+            // Eight digits are the date of the release.
+            if (tok.len <= 3 and nv < ver.len) {
+                ver[nv] = tok;
+                nv += 1;
+            }
+        } else if (family.len == 0 and std.ascii.isAlphabetic(tok[0])) family = tok;
+    }
+    if (family.len == 0) return id;
+    var w = std.Io.Writer.fixed(buf);
+    w.print("{c}{s}", .{ std.ascii.toUpper(family[0]), family[1..] }) catch return id;
+    for (ver[0..nv], 0..) |v, i| w.print("{s}{s}", .{ if (i == 0) " " else ".", v }) catch return id;
+    return w.buffered();
 }
 
 const t = std.testing;
 
 fn sample() Input {
-    var i = Input{};
-    i.set(.mode, 110, 26);
-    i.set(.model, 120, 26);
-    i.set(.effort, 90, 26);
-    i.set(.session, 260, 260);
-    i.set(.context, 90, 90);
-    i.set(.remote, 24, 24);
-    i.set(.stop, 24, 24);
-    i.set(.reload, 24, 24);
-    i.set(.awake, 24, 24);
-    i.set(.gauge, 24, 24);
-    i.set(.meters, 120, 120);
+    var i = Input{ .context_short = 92 };
+    i.set(.model, 90);
+    i.set(.mode, 100);
+    i.set(.context, 146);
+    i.set(.stop, 26);
+    i.set(.more, 26);
     return i;
 }
 
-test "a wide bar shows every part, left group left and right group right" {
-    const p = plan(1400, sample());
-    try t.expectEqual(@as(u8, 0), p.level);
-    try t.expect(p.find(.effort) != null);
-    try t.expect(p.find(.session) != null);
-    try t.expectEqual(pad, p.find(.mode).?.x);
-    const last = p.find(.meters).?;
-    try t.expectEqual(1400 - pad, last.x + last.w);
-    // Nothing overlaps.
-    for (p.items[0..p.n], 0..) |a, ai| for (p.items[0..p.n], 0..) |b, bi| {
-        if (ai >= bi) continue;
-        try t.expect(a.x + a.w <= b.x + 0.001 or b.x + b.w <= a.x + 0.001);
-    };
+test "the model and the mode are at the left end, the meter and the buttons at the right end" {
+    const p = plan(900, sample(), 6, 10, 6);
+    try t.expectEqual(@as(usize, 5), p.n);
+    try t.expectEqual(@as(f64, 10), p.find(.model).?.x);
+    try t.expectEqual(@as(f64, 106), p.find(.mode).?.x);
+    const last = p.find(.more).?;
+    try t.expectEqual(@as(f64, 900 - 6), last.x + last.w);
+    try t.expectEqual(@as(?usize, 0), p.at(20));
+    try t.expectEqual(@as(?usize, null), p.at(400));
 }
 
-test "parts leave in the reference design's order as the window narrows" {
-    const i = sample();
-    // Everything: 3 chips 320 + gaps, right group, padding.
-    const full = plan(1000, i);
-    try t.expectEqual(@as(u8, 0), full.level);
-    const no_effort = plan(700, i);
-    try t.expectEqual(@as(u8, 1), no_effort.level);
-    try t.expect(no_effort.find(.effort) == null);
-    try t.expect(no_effort.find(.meters) != null);
-    const short = plan(500, i);
-    try t.expectEqual(@as(u8, 2), short.level);
-    try t.expectEqual(@as(f64, 26), short.find(.mode).?.w);
-    const no_meters = plan(400, i);
-    try t.expectEqual(@as(u8, 3), no_meters.level);
-    try t.expect(no_meters.find(.meters) == null and no_meters.find(.gauge) != null);
-    const tiny = plan(300, i);
-    try t.expectEqual(@as(u8, 4), tiny.level);
-    try t.expect(tiny.find(.gauge) == null);
+test "a narrow bar loses the mode, then the word Context, then the meter" {
+    const all = plan(440, sample(), 6, 10, 6);
+    try t.expect(all.find(.mode) != null and !all.short);
+    const no_mode = plan(330, sample(), 6, 10, 6);
+    try t.expect(no_mode.find(.mode) == null and !no_mode.short);
+    const short = plan(280, sample(), 6, 10, 6);
+    try t.expect(short.short);
+    try t.expectEqual(@as(f64, 92), short.find(.context).?.w);
+    const least = plan(180, sample(), 6, 10, 6);
+    try t.expectEqual(@as(usize, 3), least.n);
+    // Nothing overlaps at any width.
+    var w: f64 = 180;
+    while (w < 900) : (w += 7) {
+        const p = plan(w, sample(), 6, 10, 6);
+        for (p.items[1..p.n], p.items[0 .. p.n - 1]) |b, a| try t.expect(a.x + a.w <= b.x);
+        try t.expect(p.items[p.n - 1].x + p.items[p.n - 1].w <= w);
+    }
 }
 
-test "the inline usage part sits after the model chip and goes before the labels do not matter" {
+test "a notice takes the middle and is cut to it; the branch of a shell leaves first" {
     var i = sample();
-    i.set(.usage, 80, 80);
-    const wide = plan(1400, i);
-    const m = wide.find(.model).?;
-    const us = wide.find(.usage).?;
-    try t.expectEqual(m.x + m.w + gap, us.x);
-    try t.expect(wide.find(.effort).?.x >= us.x + us.w);
-    // It is dropped with the meters, at level 3.
-    try t.expect(plan(400, i).find(.usage) == null);
+    i.set(.notice, 900);
+    const p = plan(700, i, 6, 10, 6);
+    const n = p.find(.notice).?;
+    try t.expect(n.x + n.w <= p.find(.context).?.x);
+    var s = Input{};
+    s.set(.claude, 100);
+    s.set(.kiro, 90);
+    s.set(.branch, 80);
+    try t.expect(plan(600, s, 6, 10, 6).find(.branch) != null);
+    try t.expect(plan(220, s, 6, 10, 6).find(.branch) == null);
 }
 
-test "the session id hides when it has no room, and hit testing finds parts" {
-    const i = sample();
-    const p = plan(400, i);
-    try t.expect(p.find(.session) == null);
-    const wide = plan(1400, i);
-    const m = wide.find(.model).?;
-    try t.expectEqual(@as(?Part, .model), wide.partAt(m.x + 5));
-    try t.expectEqual(@as(?Part, null), wide.partAt(0));
-    try t.expectEqual(@as(?Part, null), wide.partAt(m.x + m.w + 1));
-}
-
-test "G1: the more button is the last part on the right" {
-    var i = Input{};
-    i.set(.model, 100, 26);
-    i.set(.context, 90, 90);
-    i.set(.more, 24, 24);
-    const p = plan(600, i);
-    const m = p.find(.more).?;
-    try t.expectEqual(600 - pad, m.x + m.w);
-    try t.expect(p.find(.context).?.x + p.find(.context).?.w <= m.x);
-}
-
-test "absent parts take no room" {
-    var i = Input{};
-    i.set(.mode, 100, 24);
-    i.set(.gauge, 24, 24);
-    const p = plan(400, i);
-    try t.expectEqual(@as(usize, 2), p.n);
-    try t.expectEqual(@as(u8, 0), p.level);
-}
-
-test "one control height in both bar states, centred on a whole point" {
-    try std.testing.expectEqual(look.agent_bar.control_h, chip_h);
-    try std.testing.expect(height - chip_h >= 8);
-    try std.testing.expectEqual(@floor(height / 2), @as(f64, 16));
-}
-
-test "the agent bar has no snippets part" {
-    inline for (@typeInfo(Part).@"enum".field_names) |n| try t.expect(!std.mem.eql(u8, n, "snippets"));
+test "a model's id reads as its name" {
+    var b: [64]u8 = undefined;
+    const e = t.expectEqualStrings;
+    try e("Opus 5.6", friendlyModel(&b, "claude-opus-5-6"));
+    try e("Opus 5.6", friendlyModel(&b, "claude-opus-5-6[1m]"));
+    try e("Sonnet 4.5", friendlyModel(&b, "us.anthropic.claude-sonnet-4-5-20250929-v1:0"));
+    try e("Sonnet 3.5", friendlyModel(&b, "claude-3-5-sonnet-20241022"));
+    try e("Sonnet 4.5", friendlyModel(&b, "claude-sonnet-4.5"));
+    try e("Fable 5.2", friendlyModel(&b, "claude-fable-5-2"));
+    try e("Opus", friendlyModel(&b, "opus"));
+    try e("Opus 4.1", friendlyModel(&b, "Opus 4.1"));
+    try e("gpt-5-codex", friendlyModel(&b, "gpt-5-codex"));
 }

@@ -2,6 +2,51 @@
 
 All notable changes to MeowTerm are recorded here. The version is set in `build.zig.zon`.
 
+## 0.9.0
+
+Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install this update from Settings > Updates (from 0.9.0 on: Settings > About).
+
+### Added
+
+- Settings > Customizability: five looks you can switch, each with a preview. Sidebar rows (two lines, one line, icons), the state on the tile (shape, dot, at the end), a tab that needs you (tint, edge, mark only), the open top tab (pill, underline, joined) and the agent bar (slim, text only, roomy).
+- Four built-in themes, each with a dark and a light half: Midnight Ink (the default), Tuxedo, Apricot and Merle. The new `theme-mode` setting follows macOS or keeps one half.
+- A five-step first run. The first step is a small demo you can play: Claude asks, you open its tab and answer.
+- Settings > Plugins shows every claude-multi login with its state and usage, and walks through installing it, adding a login, signing in, moving a chat and removing it. Removing a login asks you to type its name; its chats stay.
+- Settings > Shortcuts finds a shortcut by its name or by pressing its keys.
+- ⌘B switches the sidebar between icons and rows.
+- Phone page: a waiting session shows its question with Allow, Deny and Open on the Sessions list, and the numbered answers above the keyboard. The page uses the colours of the Mac's theme.
+- Sounds and one Dock bounce when an agent asks for approval. Settings > Notifications turns them off.
+- Keyboard focus, VoiceOver names and the Increase Contrast setting work in the sidebar, menus, dialogs, Settings, the first run and the phone card.
+
+### Changed
+
+- Settings has eleven pages, a search over all of them, an Advanced part per page and Reset on every row you changed. It can be used with the keyboard alone.
+- The title row has usage, History, notifications, Keep Mac awake and Settings as icons at its right end. More holds the tab layout, the phone remote and the shortcuts, and takes the icons a narrow window has no room for.
+- CPU and memory stay at the bottom left of the sidebar. In the icon sidebar they are one icon; hovering either opens the System usage card.
+- History is one panel with the chats by project and the chosen chat beside them.
+- The command palette lists the agents that need you first.
+- Usage is a popover under its pill with the limits of each login, in place of a window with a breakdown by project.
+- Sidebar tabs and top tabs are two separate layouts. With top tabs there is no sidebar.
+- Renaming a tab makes it wider, so the whole name can be read while you type.
+- Agent state is written in words and drawn as a shape, so it does not depend on colour alone.
+- Menus, dialogs and popovers share one shape, one set of widths and shorter wording.
+- Phone remote setup is one list of five steps with one step open at a time. It says "2 of 5 done" until a phone is paired; before, it could say "ready" with no phone.
+- Older keys still choose the matching look until you pick one: `sidebar-collapsed`, `calm-rows`, `calm-agent-bar` and `theme-follow-system`.
+- Project headings belong to the one-line sidebar look. `sidebar-projects`, `popup-style` and the other switches of the old looks are accepted and change nothing.
+
+### Fixed
+
+- An agent that stops for a question in a hidden tab is marked within two seconds.
+- History no longer waits for one slow agent. Each agent's list has a time limit and its own retry.
+- Turning vertical tabs off removes the sidebar, and renaming works with top tabs.
+- A tab keeps its Claude login when another login is added or removed, and shows the new login at once when a chat moves.
+- MeowTerm follows macOS between light and dark, and Increase Contrast, while it runs.
+- An answer from the phone goes only to the question the phone showed.
+- With a theme that follows macOS, the sidebar, menus and bars use the same half as the terminal.
+- `meow send --enter` runs the line. Before, the shell showed it and waited for Return.
+- An answer from the phone is typed as a key, not pasted, so a menu that ignores pasted text takes it.
+- A Tailscale command that hangs is stopped together with the processes it started.
+
 ## 0.8.1
 
 Apple silicon, macOS 15 or later. The app is ad-hoc signed and not notarised. Version 0.3.0 and later install this update from Settings > Updates.

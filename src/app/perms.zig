@@ -218,17 +218,6 @@ fn openUrl(s: [:0]const u8) void {
     _ = u.cls("NSWorkspace").msgSend(objc.Object, "sharedWorkspace", .{}).msgSend(bool, "openURL:", .{url.value});
 }
 
-/// The row's button: what it says, and what it does. Not asked: the system's own question. Otherwise the matching
-/// Privacy & Security pane.
-pub fn buttonLabel(k: Kind, s: Status) []const u8 {
-    return switch (s) {
-        .not_asked => if (k == .notifications) "Ask" else "Check access",
-        .granted => "Open Settings",
-        .not_granted => "Open Settings",
-        .unknown => if (k == .notifications or k == .full_disk) "Open Settings" else "Check access",
-    };
-}
-
 /// The first probe of a folder may show macOS's question; it blocks until it is answered, so a caller on the main thread
 /// should run it on a worker (the Welcome card does). Only called after a click.
 pub fn askFolder(k: Kind) void {
@@ -267,6 +256,4 @@ test "folders and statuses have text" {
         try std.testing.expect(std.mem.startsWith(u8, pane(k), "x-apple.systempreferences:"));
     }
     try std.testing.expectEqualStrings("Not asked yet", Status.not_asked.text());
-    try std.testing.expectEqualStrings("Ask", buttonLabel(.notifications, .not_asked));
-    try std.testing.expectEqualStrings("Open Settings", buttonLabel(.desktop, .not_granted));
 }

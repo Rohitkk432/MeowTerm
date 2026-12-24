@@ -48,6 +48,9 @@ pub fn gbText(buf: []u8, v: ?u64) []const u8 {
     return std.fmt.bufPrint(buf, "{d:.1}G", .{gb}) catch "-";
 }
 
+/// The longest reading the badge can show; the sidebar sizes its pill from it so the pill keeps one width.
+pub const badge_widest = "CPU 100% \u{b7} 99.9G";
+
 /// The status bar badge: "CPU 11% \u{b7} 12.2G" (memory in use), or "CPU 11%" while there is no memory reading.
 pub fn badgeText(buf: []u8, cpu: ?u8, mem_used: ?u64) []const u8 {
     var cb: [8]u8 = undefined;
@@ -55,14 +58,6 @@ pub fn badgeText(buf: []u8, cpu: ?u8, mem_used: ?u64) []const u8 {
     const g = gbText(&gb, mem_used);
     if (mem_used == null) return std.fmt.bufPrint(buf, "CPU {s}", .{percentText(&cb, cpu)}) catch "";
     return std.fmt.bufPrint(buf, "CPU {s} \u{b7} {s}", .{ percentText(&cb, cpu), g }) catch "";
-}
-
-/// The longest reading the badge can show; the sidebar sizes its pill from it so the pill keeps one width.
-pub const badge_widest = "CPU 100% \u{b7} 99.9G";
-
-/// A text of width `need` fits in `room` (half a point of slack, so two float routes to the same width agree).
-pub fn fitsRoom(need: f64, room: f64) bool {
-    return need <= room + 0.5;
 }
 
 /// The size factor of the usage cards (System, agent card, Usage window) with "compact-usage": 12 percent smaller, font too.
@@ -146,7 +141,3 @@ test "badge and memory row texts are short" {
     try std.testing.expect(badgeText(&b, 100, 128 * gib).len <= 20);
 }
 
-test "fitsRoom tolerates float rounding" {
-    try std.testing.expect(fitsRoom(100.0000001, 100));
-    try std.testing.expect(!fitsRoom(101, 100));
-}

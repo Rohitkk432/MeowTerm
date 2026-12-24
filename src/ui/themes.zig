@@ -1,10 +1,7 @@
-//! The Appearance page of the settings window (ui/settings.zig), laid out like the reference design's theme page
-//! (SettingsView.swift, ThemeSettings): the page title, a "Current" card with the six role swatches,
-//! a search field, and a grid of cards, each a small terminal in the theme's own colours. A click
-//! previews the theme in every terminal and in the sidebar and says "Previewing X: not saved". The
-//! settings window's Save bar (Cmd+S) calls `save`, which writes `theme = X` to the MeowTerm config;
-//! Revert, and closing the window without Save, go back to the saved theme. Ghostty's own files are
-//! never written. The decisions live in model/themelist.zig; this file draws and applies.
+//! The Appearance page (ui/settings.zig): light or dark, the four built-in pairs as pictures, the list of every theme behind
+//! one button, the app icon and the text. A choice is written to the MeowTerm config at once. The list is a grid of
+//! cards, each a small terminal in the theme's own colours, with a search field and filters; a star keeps a theme at hand.
+//! Ghostty's own files are never written. The decisions about names live in model/themelist.zig.
 const std = @import("std");
 const u = @import("../app/objc_util.zig");
 const objc = u.objc;
@@ -12,43 +9,59 @@ const paths = @import("../app/paths.zig");
 const config = @import("../app/config.zig");
 const runtime = @import("../ghostty/runtime.zig");
 const setctl = @import("setctl.zig");
+const model = @import("../model/settings.zig");
 const tl = @import("../model/themelist.zig");
+const zoom_model = @import("../model/zoom.zig");
 const builtin = @import("../model/builtin_theme.zig");
 const customthemes = @import("customthemes.zig");
 const customicon = @import("customicon.zig");
 const look = @import("look.zig");
 const draw = @import("draw.zig");
+const zoom = @import("zoom.zig");
 const overlay = @import("overlay.zig");
 const theme = @import("theme.zig");
 const wnd = @import("window.zig");
-const settings_model = @import("../model/settings.zig");
+const a11y = @import("a11y.zig");
+const S = @import("settings.zig");
 const gpa = std.heap.c_allocator;
 const P = look.picker;
-
-/// The settings window, set when the page is attached.
-var host: ?objc.Object = null;
-var attached = false;
-var scroll: objc.Object = undefined;
-var grid: objc.Object = undefined;
-var search: objc.Object = undefined;
-var delegate: objc.Object = undefined;
-var status_buf: [300]u8 = undefined;
-var status_len: usize = 0;
-/// Called when the status line changes, so the settings window's Save bar can redraw.
-pub var on_status: ?*const fn () void = null;
-var delegate_class: ?objc.Class = null;
-var custom_btn: ?objc.Object = null;
-const custom_w: f64 = 88;
-var grid_class: ?objc.Class = null;
+const L = look.settings;
 
 var names: [][]u8 = &.{};
+/// Rows of the list that pass the search and the filter, as indexes of `names`.
 var shown: std.ArrayList(usize) = .empty;
 var query_buf: [128]u8 = undefined;
-var query: []const u8 = "";
-var session = tl.Session{};
+var query_len: usize = 0;
 var cache: std.StringHashMapUnmanaged(tl.Theme) = .empty;
-/// The card under the pointer (a row of `shown`), for its hover look.
+
+const Filter = enum { all, light, dark, starred };
+const filter_labels = [_][]const u8{ "All", "Light", "Dark", "Starred" };
+var filter: Filter = .all;
+/// The list of all themes is open in place of the page.
+var list_open = false;
+var icons_open = false;
+/// A font was picked: terminals show it after a relaunch.
+var font_waits = false;
+
+// Views of the page in front; gone with it (`pageGone`).
+var grid: ?objc.Object = null;
+var search: ?objc.Object = null;
+var zoom_label: ?objc.Object = null;
 var hover: ?usize = null;
+var cursor: usize = 0;
+
+pub fn pageGone() void {
+    grid = null;
+    search = null;
+    zoom_label = null;
+    hover = null;
+}
+
+/// The window closed: the page opens at its front again.
+pub fn windowClosed() void {
+    list_open = false;
+    icons_open = false;
+}
 
 // The list
 
@@ -61,13 +74,13 @@ fn readNames(path: []const u8, out: *std.ArrayList([]const u8), arena: std.mem.A
     var i: u64 = 0;
     while (i < n) : (i += 1) {
         const name = u.utf8(list.msgSend(objc.Object, "objectAtIndex:", .{i}));
-        // the reference design `Appearance.names`: hidden files (.DS_Store) are not themes.
+        // Hidden files (.DS_Store) are not themes.
         if (name.len == 0 or name[0] == '.') continue;
         out.append(arena, arena.dupe(u8, name) catch continue) catch {};
     }
 }
 
-/// A2: `<user config>/themes` first, then `<resources-dir>/themes`; the first name wins.
+/// `<user config>/themes` first, then `<resources-dir>/themes`; the first name wins.
 pub fn loadList() void {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -95,17 +108,77 @@ pub fn allNames() []const []u8 {
 }
 
 fn refilter() void {
-    tl.filter(gpa, names, query, &shown) catch {};
+    tl.filter(gpa, names, query_buf[0..query_len], &shown) catch return;
+    if (filter == .all) return;
+    var n: usize = 0;
+    for (shown.items) |i| if (passes(names[i])) {
+        shown.items[n] = i;
+        n += 1;
+    };
+    shown.shrinkRetainingCapacity(n);
+}
+
+fn passes(name: []const u8) bool {
+    if (filter == .starred) return isStarred(name);
+    // A built-in pair has both looks.
+    if (builtin.pairNamed(name) != null) return true;
+    return isLight(themeFor(name).bg) == (filter == .light);
+}
+
+fn isLight(c: tl.Rgb) bool {
+    return 299 * @as(u32, c.r) + 587 * @as(u32, c.g) + 114 * @as(u32, c.b) > 128_000;
 }
 
 fn nameAt(i: usize) ?[]const u8 {
-    if (i >= shown.items.len) return null;
-    return names[shown.items[i]];
+    return if (i < shown.items.len) names[shown.items[i]] else null;
+}
+
+// Stars: one theme name on each line of a file in MeowTerm's support folder
+
+var stars: std.ArrayList([]u8) = .empty;
+var stars_read = false;
+
+fn starFile(buf: []u8) ?[:0]const u8 {
+    var sb: [600]u8 = undefined;
+    const d = paths.supportDir(&sb) orelse return null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/starred-themes.txt", .{d}, 0) catch null;
+}
+
+fn isStarred(name: []const u8) bool {
+    if (!stars_read) {
+        stars_read = true;
+        var pb: [700]u8 = undefined;
+        if (starFile(&pb)) |p| if (paths.readAll(gpa, p)) |text| {
+            defer gpa.free(text);
+            var it = std.mem.tokenizeScalar(u8, text, '\n');
+            while (it.next()) |line| stars.append(gpa, gpa.dupe(u8, line) catch continue) catch {};
+        };
+    }
+    for (stars.items) |s| if (std.mem.eql(u8, s, name)) return true;
+    return false;
+}
+
+fn toggleStar(name: []const u8) void {
+    if (isStarred(name)) {
+        for (stars.items, 0..) |s, i| if (std.mem.eql(u8, s, name)) {
+            gpa.free(stars.orderedRemove(i));
+            break;
+        };
+    } else stars.append(gpa, gpa.dupe(u8, name) catch return) catch return;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    for (stars.items) |s| out.print(gpa, "{s}\n", .{s}) catch return;
+    var pb: [700]u8 = undefined;
+    const p = starFile(&pb) orelse return;
+    paths.makeParents(p);
+    _ = paths.writeAll(p, out.items);
+    if (filter == .starred) refill() else redraw();
 }
 
 /// The colours of a theme file for its card, read once. A missing file gives the defaults.
 fn themeFor(name: []const u8) tl.Theme {
-    if (std.mem.eql(u8, name, tl.default_theme)) return if (runtime.inkOn()) builtin.ink_theme else builtin.theme;
+    if (std.mem.eql(u8, name, tl.default_theme)) return builtin.theme;
+    if (builtin.pairNamed(name)) |p| return p.half(runtime.darkHalf()).t;
     if (cache.get(name)) |t| return t;
     var t = tl.Theme{};
     var buf: [900]u8 = undefined;
@@ -130,16 +203,20 @@ pub fn themeOf(name: []const u8) tl.Theme {
     return themeFor(name);
 }
 
-/// The theme the picker shows now (previewed, else saved); the dark half of a light/dark pair. Valid until the next change.
+fn saved() []const u8 {
+    return builtin.effective(runtime.settings.theme, runtime.settings.ink_default);
+}
+
+/// The theme in use; the dark half of a light/dark pair. Valid until the next change.
 pub fn currentName() ?[]const u8 {
-    const n = session.shown() orelse return null;
+    const n = saved();
     if (tl.parsePair(n)) |p| return p.dark;
     return n;
 }
 
-/// Back to what the picker shows (the preview of a custom theme being edited ended).
+/// The preview of a custom theme being edited ended.
 pub fn restorePreview() void {
-    runtime.previewTheme(session.previewing());
+    runtime.previewTheme(null);
     redraw();
 }
 
@@ -149,83 +226,173 @@ fn forget(name: []const u8) void {
 
 /// A custom theme was added, copied or removed: the list is read again.
 pub fn customListChanged() void {
-    if (!attached) return;
     loadList();
-    relayout();
-    redraw();
+    S.queueRebuild();
 }
 
-/// "Use" in the Custom panel: previews the theme like a click on its card.
+/// "Use" in the Custom panel.
 pub fn previewCustom(name: []const u8) void {
-    if (!session.preview(name)) return;
-    setStatus("Previewing {s}: not saved", .{name});
-    redraw();
-    u.onMain(null, runPreview);
+    use(name);
 }
 
-/// A custom theme was saved: its card is read again and it is previewed, ready for Save.
+/// A custom theme was saved: its card is read again and it is used.
 pub fn customSaved(name: []const u8) void {
     forget(name);
     customListChanged();
-    if (session.preview(name)) setStatus("Previewing {s}: not saved", .{name});
-    runtime.previewTheme(session.previewing());
-    redraw();
+    runtime.previewTheme(null);
+    use(name);
 }
 
-/// The saved theme was renamed in the builder: the config follows it.
-pub fn customRenamed(old: []const u8, new: []const u8) void {
-    forget(old);
-    const saved = session.saved() orelse return;
-    if (!std.mem.eql(u8, saved, old)) return;
-    writeThemeKey(new);
-    session.setSaved(new);
+/// The theme in use was renamed in the builder: the config follows it.
+pub fn customRenamed(old_name: []const u8, new: []const u8) void {
+    forget(old_name);
+    if (std.mem.eql(u8, saved(), old_name)) S.commit("theme", new);
 }
 
-/// A custom theme is about to go: when it is the saved theme the key is cleared, when it is the preview the preview ends.
+/// A custom theme is about to go: when it is in use the default comes back.
 pub fn customDeleted(name: []const u8) void {
     forget(name);
-    if (session.saved()) |s| if (std.mem.eql(u8, s, name)) {
-        writeThemeKey(null);
-        _ = session.revert();
-        session.setSaved(null);
-    };
-    if (session.previewing()) |p| if (std.mem.eql(u8, p, name)) {
-        _ = session.revert();
-    };
-    runtime.previewTheme(session.previewing());
+    if (std.mem.eql(u8, saved(), name)) S.commit("theme", null);
     customListChanged();
 }
 
-fn writeThemeKey(value: ?[]const u8) void {
-    var pb: [600]u8 = undefined;
-    const p = paths.meowtermConfig(&pb) orelse return;
-    const old: []u8 = paths.readAll(gpa, p) orelse (gpa.alloc(u8, 0) catch return);
-    defer gpa.free(old);
-    const fresh = config.setKey(gpa, old, "theme", value) catch return;
-    defer gpa.free(fresh);
-    _ = paths.writeAll(p, fresh);
+/// Writes the theme. The caller's text may live in the config that is read again, so it is copied first.
+fn use(name: []const u8) void {
+    var keep: [300]u8 = undefined;
+    if (name.len > keep.len) return;
+    @memcpy(keep[0..name.len], name);
+    S.commit("theme", keep[0..name.len]);
+    redraw();
 }
 
-fn onCustom(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
-    if (host) |h| customthemes.open(h);
+/// `name` for one half of `theme = light:A,dark:B`, which follows the system's appearance; the other half stays.
+fn useAs(slot: tl.Slot, name: []const u8) void {
+    var b: [300]u8 = undefined;
+    const value = tl.withSlot(&b, runtime.settings.theme, slot, name) orelse {
+        if (S.windowObj()) |ns| overlay.alert(ns, "This theme cannot be used for one half", "Its name holds a comma or a colon.");
+        return;
+    };
+    use(value);
 }
 
 fn color(c: tl.Rgb) theme.Color {
     return theme.Color.rgb(c.r, c.g, c.b);
 }
 
-// Geometry, in the grid's flipped coordinates
+// The page
 
-const Layout = struct { cols: usize, cw: f64, ch: f64, pitch: f64, caption_y: f64, search_y: f64, top: f64, card_y: f64, icon_cap_y: f64, icon_y: f64, icon_per_row: usize };
+fn ctxOf(i: usize) ?*anyopaque {
+    return @ptrFromInt(i + 1);
+}
 
-/// The icon tiles: the four cats, the user's own icons, then the Add tile.
+fn idx(ctx: ?*anyopaque) usize {
+    return @intFromPtr(ctx.?) - 1;
+}
+
+pub fn build(f: *S.Flow) void {
+    if (names.len == 0) loadList();
+    if (list_open) return buildList(f);
+    const it = model.items[model.indexOf("theme-mode").?];
+    const p = it.kind.popup;
+    S.noteKey("theme-mode", f.y);
+    S.noteKey("theme", f.y);
+    const sw = setctl.segmentedWidth(p.labels);
+    S.add(f.doc, setctl.segmented(.{ .x = f.x + f.w - sw, .y = f.y - 5, .w = sw, .h = setctl.seg_h }, it.title, p.labels, model.popupIndex(p.values, if (tl.parsePair(saved()) != null) "system" else config.dashName(runtime.settings.theme_mode)), null, cbMode));
+    f.title("Theme");
+    f.y += 4;
+    const cols: usize = if (S.isNarrow()) 2 else builtin.pairs.len;
+    const cn: f64 = @floatFromInt(cols);
+    const w = @floor((f.w - L.pair_gap * (cn - 1)) / cn);
+    const h = L.theme_h + 22;
+    const now = saved();
+    for (&builtin.pairs, 0..) |*pair, i| {
+        const on = std.mem.eql(u8, pair.name, now);
+        const x = f.x + @as(f64, @floatFromInt(i % cols)) * (w + L.pair_gap);
+        const y = f.y + @as(f64, @floatFromInt(i / cols)) * (h + L.pair_gap);
+        S.add(f.doc, setctl.custom(.{ .x = x, .y = y, .w = w, .h = h }, pair.name, if (on) "in use" else "", .radio, on, L.card_radius, pairPaint, ctxOf(i), cbPair));
+    }
+    const rows: f64 = @floatFromInt((builtin.pairs.len + cols - 1) / cols);
+    f.y += rows * h + (rows - 1) * L.pair_gap + 8;
+    if (builtin.pairNamed(now) == null) {
+        var nb: [420]u8 = undefined;
+        f.note(std.fmt.bufPrint(&nb, "In use: {s}. System, Light and Dark work with the four themes above.", .{now}) catch "");
+        f.y -= L.group_gap - 6;
+    }
+    var lb: [96]u8 = undefined;
+    const all = std.fmt.bufPrint(&lb, "All {d} themes, with light, dark and starred filters", .{names.len}) catch "All themes";
+    S.add(f.doc, setctl.link(.{ .x = f.x, .y = f.y, .w = setctl.linkWidth(all), .h = 22 }, "", all, null, cbOpenList));
+    f.y += 22 + L.group_gap;
+    iconGroup(f);
+    textGroup(f);
+}
+
+fn cbMode(_: ?*anyopaque, v: f64, _: bool) void {
+    const i: usize = @intFromFloat(v);
+    // Two themes that follow macOS: Light or Dark keeps the one of that side.
+    if (tl.parsePair(saved())) |p| switch (@as(config.ThemeMode, @fromBackingInt(@intCast(i)))) {
+        .system => return,
+        .light => use(p.light),
+        .dark => use(p.dark),
+    };
+    S.commit("theme-mode", model.items[model.indexOf("theme-mode").?].kind.popup.values[i]);
+}
+
+/// A pair as a picture: its dark half at the left, its light half at the right, each with a line of text and its accent.
+fn pairPaint(ctx: ?*anyopaque, r: u.Rect, s: setctl.State) void {
+    const pal = wnd.palette;
+    const pair = &builtin.pairs[idx(ctx)];
+    const box = u.Rect{ .x = r.x, .y = r.y, .w = r.w, .h = L.theme_h };
+    draw.saveState();
+    draw.clipRound(box, L.card_radius);
+    for ([_]*const builtin.Variant{ &pair.dark, &pair.light }, 0..) |v, i| {
+        const x = box.x + @as(f64, @floatFromInt(i)) * box.w / 2;
+        draw.fillRect(.{ .x = x, .y = box.y, .w = box.w / 2 + 1, .h = box.h }, color(v.t.bg), 1);
+        const bw = box.w / 2 - 24;
+        draw.fillRound(.{ .x = x + 12, .y = box.y + 26, .w = bw, .h = 5 }, 2.5, color(v.t.fg), 1);
+        draw.fillRound(.{ .x = x + 12, .y = box.y + 40, .w = bw * 0.55, .h = 5 }, 2.5, color(v.chrome.accent), 1);
+    }
+    draw.restoreState();
+    if (s.on) draw.strokeRound(box, L.card_radius, pal.accent, 1, look.stroke.emphasis) else draw.strokeRound(box, L.card_radius, pal.text, if (s.hot) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
+    const cy = r.y + r.h - 9;
+    var x = r.x + 2;
+    if (s.on) {
+        draw.symbolAt("checkmark", x + 5, cy, 10, look.weight.semibold, pal.accent, 1);
+        x += 15;
+    }
+    draw.textMid(pair.name, x, cy, r.w - 20, look.font.label, pal.text, if (s.on) .semibold else .regular);
+}
+
+fn cbPair(ctx: ?*anyopaque, v: f64, final: bool) void {
+    const n: i64 = @intCast(builtin.pairs.len);
+    // An arrow key moves the choice, and the keyboard with it.
+    const i = if (final) idx(ctx) else @as(usize, @intCast(@mod(@as(i64, @intCast(idx(ctx))) + @as(i64, @intFromFloat(v)), n)));
+    use(builtin.pairs[i].name);
+    if (!final) S.focusNext(builtin.pairs[i].name);
+}
+
+fn cbOpenList(_: ?*anyopaque, _: f64, _: bool) void {
+    list_open = true;
+    u.onMain(null, openPage);
+}
+
+fn openPage(_: ?*anyopaque) callconv(.c) void {
+    if (list_open) S.focusNext("Search themes");
+    S.select(.appearance);
+}
+
+fn cbCloseList(_: ?*anyopaque, _: f64, _: bool) void {
+    list_open = false;
+    query_len = 0;
+    filter = .all;
+    u.onMain(null, openPage);
+}
+
+// App icon
+
+const cats = config.AppIcon.all.len;
 var icon_ids: std.ArrayList([]const u8) = .empty;
 var icon_arena: std.heap.ArenaAllocator = std.heap.ArenaAllocator.init(std.heap.c_allocator);
-const cats = config.AppIcon.all.len;
-
-fn tileCount() usize {
-    return cats + icon_ids.items.len + 1;
-}
+var drop_class: ?objc.Class = null;
 
 fn reloadIcons() void {
     _ = icon_arena.reset(.retain_capacity);
@@ -233,286 +400,147 @@ fn reloadIcons() void {
     for (customicon.list(icon_arena.allocator())) |id| icon_ids.append(icon_arena.allocator(), id) catch {};
 }
 
-const icon_row_h: f64 = P.icon_tile + P.icon_label_h + 6;
-
-fn layoutFor(w: f64) Layout {
-    const inner = @max(w - 2 * P.pad, P.card_min);
-    const cols: usize = @max(1, @as(usize, @intFromFloat(@floor((inner + P.grid_gap) / (P.card_min + P.grid_gap)))));
-    const cn: f64 = @floatFromInt(cols);
-    const cw = (inner - P.grid_gap * (cn - 1)) / cn;
-    const ch = P.card_preview + P.card_footer;
-    const caption_y = P.pad + look.settings.header_h;
-    const card_y = caption_y + 18;
-    const icon_cap_y = card_y + P.current_h + P.section_gap;
-    const icon_y = icon_cap_y + 18;
-    const per_row: usize = @max(1, @as(usize, @intFromFloat(@floor((inner + P.grid_gap) / (P.icon_tile + P.grid_gap)))));
-    const rows: f64 = @floatFromInt((tileCount() + per_row - 1) / per_row);
-    const search_y = icon_y + rows * icon_row_h + P.section_gap - 6;
-    return .{ .icon_per_row = per_row, .icon_cap_y = icon_cap_y, .icon_y = icon_y, .cols = cols, .cw = cw, .ch = ch, .pitch = ch + P.grid_gap, .caption_y = caption_y, .search_y = search_y, .top = search_y + P.search_h + P.section_gap, .card_y = card_y };
-}
-
-/// App icon tile `i`: the cats first, then the user's icons, then the Add tile.
-fn iconRect(l: Layout, i: usize) u.Rect {
-    const col: f64 = @floatFromInt(i % l.icon_per_row);
-    const row: f64 = @floatFromInt(i / l.icon_per_row);
-    return .{ .x = P.pad + col * (P.icon_tile + P.grid_gap), .y = l.icon_y + row * icon_row_h, .w = P.icon_tile, .h = P.icon_tile };
-}
-
-var icon_hover: ?usize = null;
-
-fn iconAtPoint(l: Layout, p: u.Point) ?usize {
-    for (0..tileCount()) |i| {
-        const r = iconRect(l, i);
-        if (p.x >= r.x and p.x <= r.x + r.w and p.y >= r.y and p.y <= r.y + r.h + P.icon_label_h) return i;
-    }
-    return null;
-}
-
-/// The small x at the corner of one of the user's own icons.
-fn removeRect(r: u.Rect) u.Rect {
-    return .{ .x = r.x + r.w - 20, .y = r.y + 4, .w = 16, .h = 16 };
-}
-
-fn inRect(r: u.Rect, p: u.Point) bool {
-    return p.x >= r.x and p.x <= r.x + r.w and p.y >= r.y and p.y <= r.y + r.h;
-}
-
-fn drawIcons(l: Layout) void {
-    const pal = wnd.palette;
-    draw.textFace("APP ICON", P.pad, l.icon_cap_y, 200, look.font.caption, pal.secondary, .medium);
-    const res = u.cls("NSBundle").msgSend(objc.Object, "mainBundle", .{}).getProperty(objc.Object, "resourcePath");
-    const current = runtime.settings.app_icon_custom;
-    for (0..tileCount()) |i| {
-        const r = iconRect(l, i);
-        const hot = icon_hover != null and icon_hover.? == i;
-        const is_add = i == tileCount() - 1;
-        draw.fillRound(r, look.radius.panel, if (hot) pal.surface_raised else pal.surface, 1);
-        var picked = false;
-        var label: []const u8 = "";
-        if (is_add) {
-            draw.symbolAt("plus", r.x + r.w / 2, r.y + r.h / 2, 22, look.weight.regular, if (hot) pal.text else pal.secondary, 1);
-            label = "Add your own";
-        } else if (i < cats) {
-            const ic = config.AppIcon.all[i];
-            picked = current.len == 0 and runtime.settings.app_icon == ic;
-            label = ic.label();
-            if (res.value != null) {
-                var pb: [900]u8 = undefined;
-                if (std.fmt.bufPrint(&pb, "{s}/icons/{s}.png", .{ u.utf8(res), ic.id() })) |path| {
-                    _ = draw.imageFile(path, .{ .x = r.x + 6, .y = r.y + 6, .w = r.w - 12, .h = r.h - 12 });
-                } else |_| {}
-            }
-        } else {
-            const id = icon_ids.items[i - cats];
-            picked = std.mem.eql(u8, current, id);
-            label = "Your icon";
-            var pb: [900]u8 = undefined;
-            if (customicon.pathOf(&pb, id)) |path| _ = draw.imageFile(path, .{ .x = r.x + 6, .y = r.y + 6, .w = r.w - 12, .h = r.h - 12 });
-            if (hot) {
-                const x = removeRect(r);
-                draw.fillDot(x.x + x.w / 2, x.y + x.h / 2, x.w, pal.background);
-                draw.symbolAt("xmark", x.x + x.w / 2, x.y + x.h / 2, 9, look.weight.semibold, pal.text, 1);
-            }
-        }
-        if (picked) draw.strokeRound(r, look.radius.panel, pal.accent, 1, look.stroke.emphasis) else draw.strokeRound(r, look.radius.panel, pal.text, if (hot) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
-        draw.textFace(label, r.x, r.y + r.h + 4, P.icon_tile + P.grid_gap - 2, look.font.caption, if (picked) pal.text else pal.secondary, .regular);
-    }
-}
-
-fn cardRect(l: Layout, i: usize) u.Rect {
-    const row: f64 = @floatFromInt(i / l.cols);
-    const col: f64 = @floatFromInt(i % l.cols);
-    return .{ .x = P.pad + col * (l.cw + P.grid_gap), .y = l.top + row * l.pitch, .w = l.cw, .h = l.ch };
-}
-
-fn docHeight(l: Layout) f64 {
-    const rows = (shown.items.len + l.cols - 1) / l.cols;
-    const hint: f64 = if (names.len == 0) 40 else 0;
-    return l.top + @as(f64, @floatFromInt(rows)) * l.pitch + hint + P.pad;
-}
-
-// Drawing
-
-fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
-    const pal = wnd.palette;
-    const b = u.obj(self).getProperty(u.Rect, "bounds");
-    draw.fillRect(b, pal.background, 1);
-    const l = layoutFor(b.w);
-
-    // The page header: title and one-line summary.
-    draw.textFace(settings_model.Page.appearance.title(), P.pad, P.pad, b.w - 2 * P.pad, look.font.title2, pal.text, .bold);
-    draw.textFace(settings_model.Page.appearance.summary(), P.pad, P.pad + 24, b.w - 2 * P.pad, look.font.body, pal.secondary, .regular);
-    // Current: the saved or previewed theme and the roles MeowTerm draws with.
-    draw.textFace("CURRENT", P.pad, l.caption_y, 200, look.font.caption, pal.secondary, .medium);
-    const cr = u.Rect{ .x = P.pad, .y = l.card_y, .w = b.w - 2 * P.pad, .h = P.current_h };
-    draw.fillRound(cr, look.radius.panel, pal.surface, 1);
-    draw.strokeRound(cr, look.radius.panel, pal.text, look.alpha.border, look.stroke.hairline);
-    draw.textFace(session.shown() orelse "From the Ghostty config", cr.x + look.space.xl + 2, cr.y + 11, cr.w - 200, look.font.body, pal.text, .regular);
-    draw.textFace("Roles MeowTerm draws with, from this theme.", cr.x + look.space.xl + 2, cr.y + 31, cr.w - 200, look.font.caption, pal.secondary, .regular);
-    const roles = [_]theme.Color{ pal.background, pal.text, pal.secondary, pal.tertiary, pal.accent, pal.danger };
-    for (roles, 0..) |rc, i| {
-        const sx = roleX(cr, i);
-        draw.fillDot(sx + P.swatch / 2, cr.y + cr.h / 2, P.swatch, rc);
-        draw.strokeDot(sx + P.swatch / 2, cr.y + cr.h / 2, P.swatch, pal.text, look.alpha.border, look.stroke.hairline);
-    }
-
-    drawIcons(l);
-
-    if (names.len == 0) {
-        draw.textFace("No Ghostty themes found. Install Ghostty, or put theme files in ~/.config/ghostty/themes.", P.pad, l.top, b.w - 2 * P.pad, look.font.label, pal.secondary, .regular);
+/// Draws icon `i` (a cat, then the user's own) in `r`.
+fn drawIcon(i: usize, r: u.Rect) void {
+    var pb: [900]u8 = undefined;
+    if (i >= cats) {
+        if (i - cats < icon_ids.items.len) if (customicon.pathOf(&pb, icon_ids.items[i - cats])) |path| {
+            _ = draw.imageFile(path, r);
+        };
         return;
     }
-    const vis = u.obj(self).getProperty(u.Rect, "visibleRect");
-    const shown_name = session.shown();
-    for (shown.items, 0..) |idx, i| {
-        const r = cardRect(l, i);
-        if (r.y + r.h < vis.y or r.y > vis.y + vis.h) continue;
-        drawCard(r, names[idx], shown_name != null and std.mem.eql(u8, shown_name.?, names[idx]), hover != null and hover.? == i);
-    }
+    const res = u.cls("NSBundle").msgSend(objc.Object, "mainBundle", .{}).getProperty(objc.Object, "resourcePath");
+    if (res.value == null) return;
+    const path = std.fmt.bufPrint(&pb, "{s}/icons/{s}.png", .{ u.utf8(res), config.AppIcon.all[i].id() }) catch return;
+    _ = draw.imageFile(path, r);
 }
 
-const role_names = [6][]const u8{ "Ground", "Text", "Secondary", "Hint", "Accent", "Danger" };
-
-/// Left edge of role swatch `i` inside the Current card, right aligned.
-fn roleX(cr: u.Rect, i: usize) f64 {
-    const step = P.swatch + look.space.xs;
-    return cr.x + cr.w - look.space.xl - 2 - step * 6 + look.space.xs + step * @as(f64, @floatFromInt(i));
+fn iconInUse(i: usize) bool {
+    const own = runtime.settings.app_icon_custom;
+    if (i < cats) return own.len == 0 and runtime.settings.app_icon == config.AppIcon.all[i];
+    return std.mem.eql(u8, own, icon_ids.items[i - cats]);
 }
 
-/// M18: the tooltip over a card is the theme name, over a role swatch the role name.
-fn tooltipFor(self: u.Id, p: u.Point) ?[]const u8 {
-    const b = u.obj(self).getProperty(u.Rect, "bounds");
-    const l = layoutFor(b.w);
-    const cr = u.Rect{ .x = P.pad, .y = l.card_y, .w = b.w - 2 * P.pad, .h = P.current_h };
-    for (role_names, 0..) |n, i| {
-        const sx = roleX(cr, i);
-        if (p.x >= sx and p.x <= sx + P.swatch and p.y >= cr.y and p.y <= cr.y + cr.h) return n;
-    }
-    if (iconAtPoint(l, p)) |i| {
-        if (i < cats) return config.AppIcon.all[i].label();
-        if (i == tileCount() - 1) return "Add your own: a PNG, JPEG or ICNS file. Choose one, or drop it on this page.";
-        return "Your icon. Click to use it; the x removes it.";
-    }
-    for (shown.items, 0..) |_, i| {
-        const r = cardRect(l, i);
-        if (p.x >= r.x and p.x <= r.x + r.w and p.y >= r.y and p.y <= r.y + r.h) return nameAt(i);
-    }
-    return null;
+fn iconName(buf: []u8, i: usize) []const u8 {
+    if (i < cats) return config.AppIcon.all[i].label();
+    return std.fmt.bufPrint(buf, "Your icon {d}", .{i - cats + 1}) catch "Your icon";
 }
 
-fn drawCard(r: u.Rect, name: []const u8, picked: bool, hovered: bool) void {
+fn nowIconPaint(_: ?*anyopaque, r: u.Rect, _: setctl.State) void {
+    for (0..cats + icon_ids.items.len) |i| if (iconInUse(i)) return drawIcon(i, r);
+}
+
+fn iconGroup(f: *S.Flow) void {
+    if (drop_class == null) drop_class = u.defineClass("NSView", "MTIconDrop", null, .{
+        .{ "isFlipped", yes },
+        .{ "draggingEntered:", draggingEntered },
+        .{ "prepareForDragOperation:", yesArg },
+        .{ "performDragOperation:", performDrag },
+    }, null);
+    reloadIcons();
+    // The whole group takes a dropped image.
+    const box = drop_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = f.y, .w = f.x * 2 + f.w, .h = 100 }}).msgSend(objc.Object, "autorelease", .{});
+    box.msgSend(void, "registerForDraggedTypes:", .{u.cls("NSArray").msgSend(objc.Object, "arrayWithObject:", .{u.str("public.file-url").value}).value});
+    S.add(f.doc, box);
+    S.noteKey("app-icon", f.y);
+    var g = S.Flow{ .doc = box, .x = f.x, .w = f.w, .y = 0 };
+    g.title("App icon");
+    var c = g.card();
+    const total = cats + icon_ids.items.len;
+    var r = c.row(L.note_row_h);
+    r.button("Change the app icon", if (icons_open) "Done" else "Change\u{2026}", .normal, null, cbIcons);
+    var nb: [40]u8 = undefined;
+    var name: []const u8 = "";
+    for (0..total) |i| if (iconInUse(i)) {
+        name = iconName(&nb, i);
+        const cls = iconView();
+        cls.msgSend(void, "setFrame:", .{u.Rect{ .x = 10, .y = 7, .w = 34, .h = 34 }});
+        r.put(cls);
+        if (i >= cats) r.button("", "Remove", .normal, null, cbRemoveIcon);
+    };
+    var tb: [60]u8 = undefined;
+    r.textAt(54, name, std.fmt.bufPrint(&tb, "{d} icons, or add your own", .{total}) catch "");
+    if (icons_open) {
+        const step = P.icon_tile + P.grid_gap;
+        const cols: usize = @intFromFloat(@max(1, @floor((c.w - 2 * L.row_pad_x + P.grid_gap) / step)));
+        const rows: f64 = @floatFromInt((total + 1 + cols - 1) / cols);
+        const tile_h = P.icon_tile + 20;
+        r = c.row(rows * (tile_h + 8) + 16);
+        for (0..total + 1) |i| {
+            const at = u.Rect{ .x = L.row_pad_x + @as(f64, @floatFromInt(i % cols)) * step, .y = r.y + 12 + @as(f64, @floatFromInt(i / cols)) * (tile_h + 8), .w = P.icon_tile, .h = tile_h };
+            const on = i < total and iconInUse(i);
+            const label = if (i < total) iconName(&nb, i) else "Add your own icon";
+            r.put(setctl.custom(at, label, if (on) "in use" else "", if (i < total) .radio else .button, on, look.radius.panel, iconPaint, ctxOf(i), cbIcon));
+        }
+    }
+    c.end();
+    box.msgSend(void, "setFrame:", .{u.Rect{ .x = 0, .y = f.y, .w = f.x * 2 + f.w, .h = g.y }});
+    f.y += g.y;
+}
+
+var icon_class: ?objc.Class = null;
+
+fn iconDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
+    nowIconPaint(null, u.obj(self).getProperty(u.Rect, "bounds"), .{ .hot = false, .on = true, .enabled = true });
+}
+
+/// The icon in use, as a picture in its row.
+fn iconView() objc.Object {
+    if (icon_class == null) icon_class = u.defineClass("NSView", "MTIconInUse", null, .{ .{ "isFlipped", yes }, .{ "drawRect:", iconDraw } }, null);
+    return icon_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = 34, .h = 34 }}).msgSend(objc.Object, "autorelease", .{});
+}
+
+fn iconPaint(ctx: ?*anyopaque, r: u.Rect, s: setctl.State) void {
     const pal = wnd.palette;
-    const t = themeFor(name);
-    var ansi: [16]theme.Color = undefined;
-    for (&ansi, t.ansi) |*d, s| d.* = color(s);
-    const tp = theme.Palette.derive(color(t.bg), color(t.fg), &ansi);
-    draw.saveState();
-    draw.clipRound(r, look.radius.panel);
-    // A little terminal in the theme's own colours.
-    draw.fillRect(.{ .x = r.x, .y = r.y, .w = r.w, .h = P.card_preview }, tp.background, 1);
-    var x = r.x + look.space.xl;
-    const y = r.y + look.space.lg;
-    draw.textFace("❯", x, y, 14, look.font.caption, tp.accent, .mono);
-    x += draw.textWidth("❯ ", look.font.caption, .mono);
-    draw.textFace("meow", x, y, 60, look.font.caption, tp.text, .mono);
-    x += draw.textWidth("meow ", look.font.caption, .mono);
-    draw.textFace("--theme", x, y, r.w - (x - r.x) - look.space.md, look.font.caption, tp.secondary, .mono);
-    var dx = r.x + look.space.xl + P.dot / 2;
-    for (ansi[0..8]) |c| {
-        draw.fillDot(dx, r.y + P.card_preview - look.space.xl - P.dot / 2, P.dot, c);
-        dx += P.dot + look.space.xxs;
+    const i = idx(ctx);
+    const box = u.Rect{ .x = r.x, .y = r.y, .w = r.w, .h = P.icon_tile };
+    draw.fillRound(box, look.radius.panel, if (s.hot) pal.surface_hover else pal.surface_raised, 1);
+    const add_tile = i >= cats + icon_ids.items.len;
+    if (add_tile) draw.symbolAt("plus", box.x + box.w / 2, box.y + box.h / 2, 20, look.weight.regular, pal.secondary, 1) else drawIcon(i, .{ .x = box.x + 6, .y = box.y + 6, .w = box.w - 12, .h = box.h - 12 });
+    if (s.on) draw.strokeRound(box, look.radius.panel, pal.accent, 1, look.stroke.emphasis) else draw.strokeRound(box, look.radius.panel, pal.text, look.alpha.border, look.stroke.hairline);
+    var nb: [40]u8 = undefined;
+    const label = if (add_tile) "Add your own" else iconName(&nb, i);
+    // The names are "Tuxedo, teal": under its own picture the colour is enough.
+    const short = if (std.mem.indexOf(u8, label, ", ")) |at| label[at + 2 ..] else label;
+    const w = @min(r.w, draw.textWidth(short, look.font.caption, .regular) + 1);
+    draw.textMid(short, r.x + (r.w - w) / 2, r.y + P.icon_tile + 11, w, look.font.caption, if (s.on) pal.text else pal.secondary, .regular);
+}
+
+fn cbIcons(_: ?*anyopaque, _: f64, _: bool) void {
+    icons_open = !icons_open;
+    S.queueRebuild();
+}
+
+fn cbIcon(ctx: ?*anyopaque, v: f64, final: bool) void {
+    const total = cats + icon_ids.items.len;
+    if (idx(ctx) >= total) {
+        if (final) addIcon();
+        return;
     }
-    draw.fillRect(.{ .x = r.x, .y = r.y + P.card_preview, .w = r.w, .h = P.card_footer }, if (hovered) pal.surface_raised else pal.surface, 1);
-    draw.restoreState();
-    draw.textFace(name, r.x + look.space.xl, r.y + P.card_preview + 9, r.w - 2 * look.space.xl - 16, look.font.label, pal.text, .regular);
-    if (picked) draw.symbol("checkmark", .{ .x = r.x + r.w - look.space.xl - P.symbol, .y = r.y + P.card_preview + 9, .w = P.symbol, .h = P.symbol }, pal.accent);
-    if (picked) draw.strokeRound(r, look.radius.panel, pal.accent, 1, look.stroke.emphasis) else if (hovered) draw.strokeRound(r, look.radius.panel, pal.text, look.alpha.border_focused, look.stroke.hairline) else draw.strokeRound(r, look.radius.panel, pal.text, look.alpha.border, look.stroke.hairline);
+    const i: usize = if (final) idx(ctx) else @intCast(@mod(@as(i64, @intCast(idx(ctx))) + @as(i64, @intFromFloat(v)), @as(i64, @intCast(total))));
+    if (i < cats) S.commit("app-icon", config.AppIcon.all[i].id()) else pickCustomIcon(icon_ids.items[i - cats]);
+    var nb: [40]u8 = undefined;
+    if (!final) S.focusNext(iconName(&nb, i));
 }
 
-fn isFlipped(_: u.Id, _: u.Sel) callconv(.c) bool {
-    return true;
-}
-
-fn setFrameSize(self: u.Id, _: u.Sel, size: u.Size) callconv(.c) void {
-    const l = layoutFor(size.w);
-    const v = u.obj(self);
-    v.msgSendSuper(u.cls("NSView"), void, "setFrameSize:", .{u.Size{ .w = size.w, .h = docHeight(l) }});
-    search.msgSend(void, "setFrame:", .{u.Rect{ .x = P.pad, .y = l.search_y, .w = size.w - 2 * P.pad - custom_w - P.grid_gap, .h = P.search_h }});
-    if (custom_btn) |b| b.msgSend(void, "setFrame:", .{u.Rect{ .x = size.w - P.pad - custom_w, .y = l.search_y, .w = custom_w, .h = P.search_h }});
-    v.msgSend(void, "setNeedsDisplay:", .{true});
-}
-
-fn cardAt(v: objc.Object, ev: u.Id) ?usize {
-    const p = v.msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
-    const l = layoutFor(v.getProperty(u.Rect, "bounds").w);
-    for (shown.items, 0..) |_, i| {
-        const r = cardRect(l, i);
-        if (p.x >= r.x and p.x <= r.x + r.w and p.y >= r.y and p.y <= r.y + r.h) return i;
-    }
-    return null;
-}
-
-fn pointIn(v: objc.Object, ev: u.Id) u.Point {
-    return v.msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
-}
-
-fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
-    const now = cardAt(u.obj(self), ev);
-    const ic = iconAtPoint(layoutFor(u.obj(self).getProperty(u.Rect, "bounds").w), pointIn(u.obj(self), ev));
-    if (now == hover and ic == icon_hover) return;
-    hover = now;
-    icon_hover = ic;
-    u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
-}
-
-fn mouseExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
-    if (hover == null and icon_hover == null) return;
-    hover = null;
-    icon_hover = null;
-    u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
-}
-
-fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
-    const v = u.obj(self);
-    const p = v.msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
-    const l = layoutFor(v.getProperty(u.Rect, "bounds").w);
-    if (iconAtPoint(l, p)) |i| {
-        if (i < cats) return pickIcon(i);
-        if (i == tileCount() - 1) return addIcon();
-        const id = icon_ids.items[i - cats];
-        if (inRect(removeRect(iconRect(l, i)), p)) return removeIcon(id);
-        return pickCustomIcon(id);
-    }
-    for (shown.items, 0..) |_, i| {
-        const r = cardRect(l, i);
-        if (p.x >= r.x and p.x <= r.x + r.w and p.y >= r.y and p.y <= r.y + r.h) return pick(i);
-    }
-}
-
-// Actions
-
-/// A tile was clicked: the choice is written to the config at once (no Save bar), and the reload applies it.
 fn pickCustomIcon(id: []const u8) void {
     var vb: [64]u8 = undefined;
-    const v = std.fmt.bufPrint(&vb, "{s}{s}", .{ customicon.prefix, id }) catch return;
-    @import("settings.zig").commit("app-icon", v);
-    refresh();
+    S.commit("app-icon", std.fmt.bufPrint(&vb, "{s}{s}", .{ customicon.prefix, id }) catch return);
 }
 
-fn removeIcon(id: []const u8) void {
+/// Removes the user's own icon that is in use; the first cat takes its place.
+fn cbRemoveIcon(_: ?*anyopaque, _: f64, _: bool) void {
     var keep: [48]u8 = undefined;
-    if (id.len > keep.len) return;
-    @memcpy(keep[0..id.len], id);
-    const was_current = std.mem.eql(u8, runtime.settings.app_icon_custom, id);
-    customicon.remove(keep[0..id.len]);
-    reloadIcons();
-    if (was_current) @import("settings.zig").commit("app-icon", config.AppIcon.tuxedo_teal.id());
-    relayout();
-    refresh();
+    const id = runtime.settings.app_icon_custom;
+    if (id.len == 0 or id.len > keep.len) return;
+    const n = id.len;
+    @memcpy(keep[0..n], id);
+    S.commit("app-icon", null);
+    customicon.remove(keep[0..n]);
 }
 
 fn iconFailed(e: customicon.Error) void {
-    const h = host orelse return;
+    const h = S.windowObj() orelse return;
     overlay.alert(h, "App icon", switch (e) {
         error.TooMany => "You can keep up to 8 icons of your own. Remove one first.",
         error.NotImage => "That file is not a PNG, JPEG or ICNS image MeowTerm can read.",
@@ -524,8 +552,6 @@ fn iconFailed(e: customicon.Error) void {
 fn addIconFrom(path: []const u8) void {
     var ib: [16]u8 = undefined;
     const id = customicon.importFile(path, &ib) catch |e| return iconFailed(e);
-    reloadIcons();
-    relayout();
     pickCustomIcon(id);
 }
 
@@ -567,321 +593,448 @@ fn yesArg(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) bool {
     return true;
 }
 
-fn pickIcon(i: usize) void {
-    @import("settings.zig").commit("app-icon", config.AppIcon.all[i].id());
-    refresh();
+fn yes(_: u.Id, _: u.Sel) callconv(.c) bool {
+    return true;
 }
 
-fn setStatus(comptime fmt: []const u8, args: anytype) void {
-    const text = std.fmt.bufPrint(&status_buf, fmt, args) catch return;
-    status_len = text.len;
-    u.log("themes: {s}", .{text});
-    if (on_status) |f| f();
+// Text
+
+var font_names: std.ArrayList([]u8) = .empty;
+
+/// The fixed-pitch families that are installed, read once.
+fn loadFonts() void {
+    if (font_names.items.len > 0) return;
+    const fm = u.cls("NSFontManager").msgSend(objc.Object, "sharedFontManager", .{});
+    const fams = fm.getProperty(objc.Object, "availableFontFamilies");
+    const n = fams.msgSend(u64, "count", .{});
+    var i: u64 = 0;
+    while (i < n) : (i += 1) {
+        const fam = fams.msgSend(objc.Object, "objectAtIndex:", .{i});
+        const f = fm.msgSend(u.Id, "fontWithFamily:traits:weight:size:", .{ fam.value, @as(u64, 0), @as(i64, 5), @as(f64, 12) });
+        if (f == null or !u.obj(f).getProperty(bool, "isFixedPitch")) continue;
+        const name = gpa.dupe(u8, u.utf8(fam)) catch continue;
+        font_names.append(gpa, name) catch gpa.free(name);
+    }
 }
 
-/// The status line under the page: "Previewing X: not saved", "All changes saved".
-pub fn statusText() []const u8 {
-    return status_buf[0..status_len];
+fn textGroup(f: *S.Flow) void {
+    f.title("Text");
+    var c = f.card();
+    S.noteKey("interface-size", f.y);
+    var r = c.row(L.note_row_h);
+    const pct = zoom_model.percent(look.scale);
+    var tb: [16]u8 = undefined;
+    zoom_label = r.value(std.fmt.bufPrint(&tb, "{d} %", .{pct}) catch "", 52);
+    r.put(setctl.slider(r.place(L.control_w - 60, 20), "Interface size", " percent", 60, 250, 10, @floatFromInt(pct), null, cbZoom));
+    if (pct != 100) r.put(setctl.link(r.place(setctl.linkWidth("Reset"), 22), "Reset Interface size", "Reset", null, cbZoomReset));
+    r.text("Interface size", "Same as \u{2318}= and \u{2318}\u{2212}");
+    S.noteKey("font-family", f.y + c.h);
+    r = c.row(L.note_row_h);
+    loadFonts();
+    const cur = runtime.settings.font_family orelse "";
+    var labels: std.ArrayList([]const u8) = .empty;
+    defer labels.deinit(gpa);
+    labels.append(gpa, "Ghostty\u{2019}s font") catch {};
+    var sel: usize = 0;
+    for (font_names.items, 0..) |n, i| {
+        labels.append(gpa, n) catch {};
+        if (std.mem.eql(u8, n, cur)) sel = i + 1;
+    }
+    r.put(setctl.popup(r.place(L.control_w, L.button_h), "Terminal font", labels.items, sel, null, cbFont));
+    if (font_waits) r.button("Relaunch MeowTerm", "Relaunch", .normal, null, cbRelaunch) else if (cur.len > 0) r.put(setctl.link(r.place(setctl.linkWidth("Reset"), 22), "Reset Terminal font", "Reset", null, cbFontReset));
+    r.text("Terminal font", "Shows after a relaunch");
+    c.end();
 }
 
-/// A theme is being previewed and not saved: the Save bar shows its dot and enables Save and Revert.
-pub fn unsaved() bool {
-    return session.previewing() != null;
+fn cbZoom(_: ?*anyopaque, v: f64, final: bool) void {
+    const pct = @round(v / 10) * 10;
+    if (zoom_label) |l| {
+        var tb: [16]u8 = undefined;
+        l.msgSend(void, "setStringValue:", .{u.strn(std.fmt.bufPrint(&tb, "{d} %", .{@as(u32, @intFromFloat(pct))}) catch "").value});
+    }
+    if (final) zoom.set(zoom_model.fromPercent(pct));
 }
 
-fn idleStatus() void {
-    setStatus("All changes saved", .{});
+fn cbZoomReset(_: ?*anyopaque, _: f64, _: bool) void {
+    zoom.reset();
+}
+
+fn cbFont(_: ?*anyopaque, v: f64, _: bool) void {
+    const i: usize = @intFromFloat(v);
+    if (i > font_names.items.len) return;
+    font_waits = true;
+    S.commit("font-family", if (i == 0) null else font_names.items[i - 1]);
+}
+
+fn cbFontReset(_: ?*anyopaque, _: f64, _: bool) void {
+    font_waits = true;
+    S.commit("font-family", null);
+}
+
+fn cbRelaunch(_: ?*anyopaque, _: f64, _: bool) void {
+    @import("commands.zig").relaunch();
+}
+
+// The list of all themes
+
+var grid_class: ?objc.Class = null;
+var typed_target: ?objc.Object = null;
+/// Where the grid starts on the page; the page's length follows its height.
+var grid_top: f64 = 0;
+/// The room around the cards for the focus ring.
+const ring: f64 = 4;
+
+fn buildList(f: *S.Flow) void {
+    defineGrid();
+    S.add(f.doc, setctl.link(.{ .x = f.x, .y = f.y, .w = setctl.linkWidth("\u{2039} Back"), .h = 22 }, "Back to Appearance", "\u{2039} Back", null, cbCloseList));
+    const cw = setctl.buttonWidth("Custom\u{2026}");
+    S.add(f.doc, setctl.button(.{ .x = f.x + f.w - cw, .y = f.y - 3, .w = cw, .h = L.button_h }, "Custom themes", "Custom\u{2026}", .normal, null, cbCustom));
+    f.y += 34;
+    const fw = setctl.segmentedWidth(&filter_labels);
+    var hb: [40]u8 = undefined;
+    var inner: objc.Object = undefined;
+    S.add(f.doc, setctl.field(.{ .x = f.x, .y = f.y, .w = f.w - fw - 12, .h = L.field_h }, "Search themes", query_buf[0..query_len], std.fmt.bufPrint(&hb, "Search {d} themes", .{names.len}) catch "", &inner));
+    inner.msgSend(void, "setDelegate:", .{typed_target.?.value});
+    search = inner;
+    S.add(f.doc, setctl.segmented(.{ .x = f.x + f.w - fw, .y = f.y + 1, .w = fw, .h = setctl.seg_h }, "Show", &filter_labels, @backingInt(filter), null, cbFilter));
+    f.y += L.field_h + 8;
+    _ = S.label(f.doc, "Right-click a theme to use it for light or dark only. The star keeps it in Starred.", f.x, f.y, f.w, look.font.caption, look.weight.regular, wnd.palette.secondary);
+    f.y += 24;
+    refilter();
+    const g = grid_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = f.x - ring, .y = f.y - ring, .w = f.w + 2 * ring, .h = gridHeight(f.w) }}).msgSend(objc.Object, "autorelease", .{});
+    // mouseEnteredAndExited, mouseMoved, activeAlways, inVisibleRect
+    const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
+        .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), g.value, @as(?*anyopaque, null) });
+    g.msgSend(void, "addTrackingArea:", .{area.value});
+    area.msgSend(void, "release", .{});
+    S.add(f.doc, g);
+    grid = g;
+    grid_top = f.y;
+    cursor = if (selectedRow() >= 0) @intCast(selectedRow()) else 0;
+    f.y += gridHeight(f.w);
+}
+
+fn cbCustom(_: ?*anyopaque, _: f64, _: bool) void {
+    if (S.windowObj()) |ns| customthemes.open(ns);
+}
+
+fn cbFilter(_: ?*anyopaque, v: f64, _: bool) void {
+    filter = @fromBackingInt(@intCast(@as(u2, @intFromFloat(v))));
+    refill();
+}
+
+fn typed(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    const s = u.utf8((search orelse return).msgSend(objc.Object, "stringValue", .{}));
+    query_len = @min(s.len, query_buf.len);
+    @memcpy(query_buf[0..query_len], s[0..query_len]);
+    refill();
+}
+
+/// The search or the filter changed: the grid is as long as its rows.
+fn refill() void {
+    refilter();
+    cursor = 0;
+    hover = null;
+    const g = grid orelse return;
+    const fr = g.getProperty(u.Rect, "frame");
+    const h = gridHeight(fr.w - 2 * ring);
+    g.msgSend(void, "setFrame:", .{u.Rect{ .x = fr.x, .y = fr.y, .w = fr.w, .h = h }});
+    S.pageHeight(grid_top + h);
+    redraw();
 }
 
 fn redraw() void {
-    if (attached) grid.msgSend(void, "setNeedsDisplay:", .{true});
+    if (grid) |g| g.msgSend(void, "setNeedsDisplay:", .{true});
 }
 
-/// The preview is applied after the click handler returns (B13), never from inside it.
-fn runPreview(_: ?*anyopaque) callconv(.c) void {
-    runtime.previewTheme(session.previewing());
+/// The cards are drawn in the live palette.
+pub fn refresh() void {
     redraw();
+}
+
+const Layout = struct { cols: usize, cw: f64, ch: f64 };
+
+fn layoutFor(w: f64) Layout {
+    const cols: usize = @intFromFloat(@max(1, @floor((w + P.grid_gap) / (P.card_min + P.grid_gap))));
+    const cn: f64 = @floatFromInt(cols);
+    return .{ .cols = cols, .cw = (w - P.grid_gap * (cn - 1)) / cn, .ch = P.card_preview + P.card_footer };
+}
+
+fn gridLayout(g: objc.Object) Layout {
+    return layoutFor(g.getProperty(u.Rect, "bounds").w - 2 * ring);
+}
+
+fn gridHeight(w: f64) f64 {
+    const l = layoutFor(w);
+    const rows: f64 = @floatFromInt((shown.items.len + l.cols - 1) / l.cols);
+    return @max(60, rows * (l.ch + P.grid_gap) + 2 * ring);
+}
+
+fn cardRect(l: Layout, i: usize) u.Rect {
+    return .{ .x = ring + @as(f64, @floatFromInt(i % l.cols)) * (l.cw + P.grid_gap), .y = ring + @as(f64, @floatFromInt(i / l.cols)) * (l.ch + P.grid_gap), .w = l.cw, .h = l.ch };
+}
+
+fn starRect(r: u.Rect) u.Rect {
+    return .{ .x = r.x + r.w - 30, .y = r.y + P.card_preview, .w = 30, .h = P.card_footer };
+}
+
+fn inRect(r: u.Rect, p: u.Point) bool {
+    return p.x >= r.x and p.x <= r.x + r.w and p.y >= r.y and p.y <= r.y + r.h;
+}
+
+fn gridDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
+    const g = u.obj(self);
+    const pal = wnd.palette;
+    const l = gridLayout(g);
+    if (shown.items.len == 0) {
+        const none: []const u8 = if (names.len == 0) "No Ghostty themes found. Install Ghostty, or put theme files in ~/.config/ghostty/themes." else if (filter == .starred and query_len == 0) "No starred themes yet. Press the star on a theme." else "No theme has this name.";
+        return draw.textMid(none, ring, 24, g.getProperty(u.Rect, "bounds").w - 8, look.font.label, pal.secondary, .regular);
+    }
+    const vis = g.getProperty(u.Rect, "visibleRect");
+    const now = currentName() orelse "";
+    const focused = if (S.windowObj()) |w| w.getProperty(u.Id, "firstResponder") == self else false;
+    for (shown.items, 0..) |n, i| {
+        const r = cardRect(l, i);
+        if (r.y + r.h < vis.y or r.y > vis.y + vis.h) continue;
+        drawCard(r, names[n], std.mem.eql(u8, now, names[n]), hover == i);
+        if (focused and cursor == i) draw.focusRing(r, look.radius.panel, pal);
+    }
+}
+
+fn drawCard(r: u.Rect, name: []const u8, picked: bool, hovered: bool) void {
+    const pal = wnd.palette;
+    const t = themeFor(name);
+    var ansi: [16]theme.Color = undefined;
+    for (&ansi, t.ansi) |*d, s| d.* = color(s);
+    const tp = theme.Palette.derive(color(t.bg), color(t.fg), &ansi);
+    draw.saveState();
+    draw.clipRound(r, look.radius.panel);
+    // A little terminal in the theme's own colours.
+    draw.fillRect(.{ .x = r.x, .y = r.y, .w = r.w, .h = P.card_preview }, tp.background, 1);
+    var x = r.x + look.space.xl;
+    const y = r.y + look.space.lg;
+    draw.textFace("❯", x, y, 14, look.font.caption, tp.accent, .mono);
+    x += draw.textWidth("❯ ", look.font.caption, .mono);
+    draw.textFace("meow", x, y, 60, look.font.caption, tp.text, .mono);
+    x += draw.textWidth("meow ", look.font.caption, .mono);
+    draw.textFace("--theme", x, y, r.w - (x - r.x) - look.space.md, look.font.caption, tp.secondary, .mono);
+    var dx = r.x + look.space.xl + P.dot / 2;
+    for (ansi[0..8]) |c| {
+        draw.fillDot(dx, r.y + P.card_preview - look.space.xl - P.dot / 2, P.dot, c);
+        dx += P.dot + look.space.xxs;
+    }
+    draw.fillRect(.{ .x = r.x, .y = r.y + P.card_preview, .w = r.w, .h = P.card_footer }, if (hovered) pal.surface_raised else pal.surface, 1);
+    draw.restoreState();
+    const cy = r.y + P.card_preview + P.card_footer / 2;
+    var nx = r.x + look.space.lg;
+    if (picked) {
+        draw.symbolAt("checkmark", nx + 5, cy, P.symbol, look.weight.semibold, pal.accent, 1);
+        nx += 16;
+    }
+    draw.textMid(name, nx, cy, r.x + r.w - 30 - nx, look.font.label, pal.text, if (picked) .semibold else .regular);
+    const st = starRect(r);
+    const starred = isStarred(name);
+    if (starred or hovered) draw.symbolAt(if (starred) "star.fill" else "star", st.x + 15, cy, P.symbol, look.weight.regular, if (starred) pal.accent else pal.secondary, 1);
+    if (picked) draw.strokeRound(r, look.radius.panel, pal.accent, 1, look.stroke.emphasis) else if (hovered) draw.strokeRound(r, look.radius.panel, pal.text, look.alpha.border_focused, look.stroke.hairline) else draw.strokeRound(r, look.radius.panel, pal.text, look.alpha.border, look.stroke.hairline);
+}
+
+fn defineGrid() void {
+    if (grid_class != null) return;
+    typed_target = u.defineClass("NSObject", "MTThemePicker", null, .{.{ "controlTextDidChange:", typed }}, null).msgSend(objc.Object, "new", .{});
+    grid_class = u.defineClass("NSView", "MTThemeGrid", null, .{
+        .{ "isFlipped", yes },
+        .{ "drawRect:", gridDraw },
+        .{ "mouseDown:", gridDown },
+        .{ "rightMouseDown:", gridMenu },
+        .{ "mouseMoved:", gridMoved },
+        .{ "mouseExited:", gridExited },
+        .{ "acceptsFirstMouse:", yesArg },
+        .{ "acceptsFirstResponder", yes },
+        .{ "canBecomeKeyView", yes },
+        .{ "becomeFirstResponder", gridFocus },
+        .{ "resignFirstResponder", gridFocus },
+        .{ "keyDown:", gridKey },
+        .{ "isAccessibilityElement", yes },
+        .{ "accessibilityRole", a11y.roleList },
+        .{ "accessibilityLabel", gridLabel },
+        .{ "accessibilityChildren", gridChildren },
+    }, null);
+    setctl.alsoKeyView(grid_class.?);
+    a11y.registerPress("theme:", cardPressed);
+    a11y.registerPress("star:", starPressed);
+}
+
+fn pointIn(v: objc.Object, ev: u.Id) u.Point {
+    return v.msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
+}
+
+fn cardAt(g: objc.Object, p: u.Point) ?usize {
+    const l = gridLayout(g);
+    for (shown.items, 0..) |_, i| if (inRect(cardRect(l, i), p)) return i;
+    return null;
+}
+
+fn gridDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const g = u.obj(self);
+    const p = pointIn(g, ev);
+    const i = cardAt(g, p) orelse return;
+    cursor = i;
+    if (inRect(starRect(cardRect(gridLayout(g), i)), p)) return toggleStar(nameAt(i).?);
+    pick(i);
+}
+
+fn gridMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const now = cardAt(u.obj(self), pointIn(u.obj(self), ev));
+    if (now == hover) return;
+    hover = now;
+    redraw();
+}
+
+fn gridExited(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    hover = null;
+    redraw();
+}
+
+fn gridFocus(self: u.Id, _: u.Sel) callconv(.c) bool {
+    u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+    return true;
+}
+
+/// Arrows move over the cards, Space or Return uses a theme, S sets or takes its star.
+fn gridKey(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    if (setctl.tabKey(self, ev)) return;
+    const g = u.obj(self);
+    const l = gridLayout(g);
+    const n = shown.items.len;
+    if (n == 0) return;
+    switch (u.obj(ev).getProperty(u16, "keyCode")) {
+        123 => cursor -|= 1,
+        124 => cursor = @min(cursor + 1, n - 1),
+        126 => if (cursor >= l.cols) {
+            cursor -= l.cols;
+        },
+        125 => cursor = @min(cursor + l.cols, n - 1),
+        36, 49, 76 => return pick(cursor),
+        1 => return toggleStar(nameAt(cursor).?),
+        else => return g.msgSendSuper(u.cls("NSView"), void, "keyDown:", .{ev}),
+    }
+    _ = g.msgSend(bool, "scrollRectToVisible:", .{cardRect(l, cursor)});
+    redraw();
+}
+
+var menu_name: [128]u8 = undefined;
+var menu_len: usize = 0;
+
+fn gridMenu(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const g = u.obj(self);
+    const p = pointIn(g, ev);
+    const name = nameAt(cardAt(g, p) orelse return).?;
+    const ns = S.windowObj() orelse return;
+    if (name.len > menu_name.len) return;
+    @memcpy(menu_name[0..name.len], name);
+    menu_len = name.len;
+    // A built-in pair has a light and a dark look of its own.
+    const pair = builtin.pairNamed(name) != null;
+    overlay.showMenu(ns, g, p, &.{
+        .{ .title = "Use this theme", .tag = 1 },
+        .{ .title = "Use when macOS is light", .tag = 2, .enabled = !pair },
+        .{ .title = "Use when macOS is dark", .tag = 3, .enabled = !pair },
+        .{ .rule = true },
+        .{ .title = if (isStarred(name)) "Remove the star" else "Star", .tag = 4 },
+    }, null, menuPicked);
+}
+
+fn menuPicked(_: ?*anyopaque, tag: i64) void {
+    const name = menu_name[0..menu_len];
+    switch (tag) {
+        1 => use(name),
+        2 => useAs(.light, name),
+        3 => useAs(.dark, name),
+        4 => toggleStar(name),
+        else => {},
+    }
+}
+
+fn gridLabel(_: u.Id, _: u.Sel) callconv(.c) u.Id {
+    return u.str("Themes").value;
+}
+
+/// Every card, and the star of each card on screen.
+fn gridChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    const g = u.obj(self);
+    const l = gridLayout(g);
+    const vis = g.getProperty(u.Rect, "visibleRect");
+    const now = currentName() orelse "";
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var specs: std.ArrayList(a11y.Spec) = .empty;
+    for (shown.items, 0..) |n, i| {
+        const r = cardRect(l, i);
+        const on = std.mem.eql(u8, now, names[n]);
+        specs.append(a, .{ .role = "AXRadioButton", .label = names[n], .rect = r, .selected = on, .value = if (on) "in use" else "", .ident = std.fmt.allocPrint(a, "theme:{d}", .{i}) catch "" }) catch break;
+        if (r.y + r.h < vis.y or r.y > vis.y + vis.h) continue;
+        specs.append(a, .{ .role = a11y.roles.button, .label = std.fmt.allocPrint(a, "{s} {s}", .{ if (isStarred(names[n])) "Remove the star of" else "Star", names[n] }) catch "Star", .rect = starRect(r), .ident = std.fmt.allocPrint(a, "star:{d}", .{i}) catch "" }) catch break;
+    }
+    return a11y.elements(g, specs.items);
+}
+
+fn cardPressed(rest: []const u8) void {
+    pick(std.fmt.parseInt(usize, rest, 10) catch return);
+}
+
+fn starPressed(rest: []const u8) void {
+    toggleStar(nameAt(std.fmt.parseInt(usize, rest, 10) catch return) orelse return);
 }
 
 pub fn pick(i: usize) void {
-    const name = nameAt(i) orelse return;
-    if (!session.preview(name)) return;
-    setStatus("Previewing {s}: not saved", .{name});
-    redraw();
-    u.onMain(null, runPreview);
+    use(nameAt(i) orelse return);
 }
 
-pub fn save() void {
-    const name = session.save() orelse return setStatus("Nothing to save: pick a theme first", .{});
-    var keep: [128]u8 = undefined;
-    @memcpy(keep[0..name.len], name);
-    var pb: [600]u8 = undefined;
-    const p = paths.meowtermConfig(&pb) orelse return;
-    const old: []u8 = paths.readAll(gpa, p) orelse (gpa.alloc(u8, 0) catch return);
-    defer gpa.free(old);
-    const fresh = config.setKey(gpa, old, "theme", builtin.saveValue(keep[0..name.len], runtime.settings.ink_default)) catch return;
-    defer gpa.free(fresh);
-    if (!paths.writeAll(p, fresh)) return setStatus("Could not write the MeowTerm config", .{});
-    // Leaving the preview reloads, and the reload reads `theme` back from the file just written.
-    runtime.previewTheme(null);
-    setStatus("All changes saved", .{});
-    redraw();
-}
-
-/// "Use as light" and "Use as dark": the previewed theme (else a plain saved one) becomes that half of
-/// `theme = light:A,dark:B`, which Ghostty applies by the system appearance. The other half stays.
-pub fn useAs(slot: tl.Slot) void {
-    var name_buf: [128]u8 = undefined;
-    const chosen: []const u8 = blk: {
-        if (session.previewing()) |n| {
-            @memcpy(name_buf[0..n.len], n);
-            break :blk name_buf[0..n.len];
-        }
-        if (session.saved()) |n| if (tl.parsePair(n) == null) {
-            @memcpy(name_buf[0..n.len], n);
-            break :blk name_buf[0..n.len];
-        };
-        return setStatus("Pick a theme first, then choose light or dark", .{});
-    };
-    var pair_buf: [300]u8 = undefined;
-    const value = tl.withSlot(&pair_buf, runtime.settings.theme, slot, chosen) orelse return setStatus("That theme name cannot be used in a pair", .{});
-    var pb: [600]u8 = undefined;
-    const p = paths.meowtermConfig(&pb) orelse return;
-    const old: []u8 = paths.readAll(gpa, p) orelse (gpa.alloc(u8, 0) catch return);
-    defer gpa.free(old);
-    const fresh = config.setKey(gpa, old, "theme", value) catch return;
-    defer gpa.free(fresh);
-    if (!paths.writeAll(p, fresh)) return setStatus("Could not write the MeowTerm config", .{});
-    _ = session.revert();
-    session.setSaved(value);
-    runtime.previewTheme(null);
-    setStatus("Saved: {s} for {s} appearance", .{ chosen, @tagName(slot) });
-    redraw();
-}
-
-fn onUseLight(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
-    useAs(.light);
-}
-
-fn onUseDark(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
-    useAs(.dark);
-}
-
-pub fn revert() void {
-    if (!session.revert()) return;
-    runtime.previewTheme(null);
-    setStatus("Reverted", .{});
-    redraw();
-}
-
-// Cocoa callbacks
-
-fn typed(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
-    const s = u.utf8(search.msgSend(objc.Object, "stringValue", .{}));
-    const n = @min(s.len, query_buf.len);
-    @memcpy(query_buf[0..n], s[0..n]);
-    query = query_buf[0..n];
-    refilter();
-    relayout();
-}
-
-fn relayout() void {
-    const w = grid.getProperty(u.Rect, "frame").w;
-    grid.msgSend(void, "setFrameSize:", .{u.Size{ .w = w, .h = 0 }});
-}
-
-/// Closing the settings window without Save leaves the saved theme in place.
-pub fn windowClosed() void {
-    if (session.close()) {
-        u.log("themes: closed without Save, reverting", .{});
-        runtime.previewTheme(null);
-    }
-    idleStatus();
-}
-
-/// "Use Ghostty's theme": the saved `theme` key goes away, so the Ghostty config's own theme applies.
-pub fn useGhosttyTheme() void {
-    var pb: [600]u8 = undefined;
-    const p = paths.meowtermConfig(&pb) orelse return;
-    const old: []u8 = paths.readAll(gpa, p) orelse (gpa.alloc(u8, 0) catch return);
-    defer gpa.free(old);
-    const fresh = config.setKey(gpa, old, "theme", null) catch return;
-    defer gpa.free(fresh);
-    if (!paths.writeAll(p, fresh)) return setStatus("Could not write the MeowTerm config", .{});
-    _ = session.revert();
-    session.setSaved(null);
-    runtime.previewTheme(null);
-    setStatus("All changes saved", .{});
-    redraw();
-}
-
-fn onUseGhostty(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
-    useGhosttyTheme();
-}
-
-/// Builds the page inside `parent` (once) and returns its scroll view; the settings window shows
-/// and hides it. `frame` is in the parent's own coordinates.
-pub fn attach(parent: objc.Object, frame: u.Rect, window_obj: objc.Object) objc.Object {
-    host = window_obj;
-    if (attached) return scroll;
-    loadList();
-    session.setSaved(runtime.settings.theme);
-    delegate_class = u.defineClass("NSObject", "MTThemePicker", null, .{
-        .{ "controlTextDidChange:", typed },
-        .{ "mtUseGhostty:", onUseGhostty },
-        .{ "mtUseLight:", onUseLight },
-        .{ "mtUseDark:", onUseDark },
-        .{ "mtCustom:", onCustom },
-    }, null);
-    grid_class = u.defineClass("NSView", "MTThemeGrid", null, .{
-        .{ "isFlipped", isFlipped },
-        .{ "drawRect:", drawRect },
-        .{ "setFrameSize:", setFrameSize },
-        .{ "mouseDown:", mouseDown },
-        .{ "mouseMoved:", mouseMoved },
-        .{ "mouseExited:", mouseExited },
-        .{ "draggingEntered:", draggingEntered },
-        .{ "prepareForDragOperation:", yesArg },
-        .{ "performDragOperation:", performDrag },
-    }, null);
-    delegate = delegate_class.?.msgSend(objc.Object, "new", .{});
-
-    var title_buf: [48:0]u8 = undefined;
-    const ph = std.fmt.bufPrintSentinel(&title_buf, "Search {d} themes", .{names.len}, 0) catch "Search themes";
-    search = u.cls("NSSearchField").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = P.pad, .y = 0, .w = frame.w - 2 * P.pad, .h = P.search_h }});
-    search.msgSend(void, "setPlaceholderString:", .{u.str(ph).value});
-    search.msgSend(void, "setDelegate:", .{delegate.value});
-    search.msgSend(void, "setAutoresizingMask:", .{@as(u64, 2)});
-
-    grid = grid_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = frame.w, .h = 100 }});
-    grid.msgSend(void, "setAutoresizingMask:", .{@as(u64, 2)});
-    grid.msgSend(void, "addSubview:", .{search.value});
-    const drop_types = u.cls("NSArray").msgSend(objc.Object, "arrayWithObject:", .{u.str("public.file-url").value});
-    grid.msgSend(void, "registerForDraggedTypes:", .{drop_types.value});
-    reloadIcons();
-    // mouseEnteredAndExited | mouseMoved | activeInKeyWindow | inVisibleRect
-    const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
-        .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x20 | 0x200), grid.value, @as(?*anyopaque, null) });
-    grid.msgSend(void, "addTrackingArea:", .{area.value});
-    addUseButton(frame.w);
-    const cb = if (runtime.settings.themed_controls)
-        setctl.button(.{ .x = 0, .y = 0, .w = 90, .h = 24 }, "Custom\u{2026}", .normal, null, pillCustom)
-    else blk: {
-        const nb = u.cls("NSButton").msgSend(objc.Object, "buttonWithTitle:target:action:", .{ u.str("Custom\u{2026}").value, delegate.value, objc.sel("mtCustom:").value });
-        nb.msgSend(void, "setBezelStyle:", .{@as(u64, 1)});
-        break :blk nb;
-    };
-    cb.msgSend(void, "setAutoresizingMask:", .{@as(u64, 1)});
-    grid.msgSend(void, "addSubview:", .{cb.value});
-    custom_btn = cb;
-    addToolTips();
-    scroll = u.cls("NSScrollView").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{frame});
-    u.overlayScroller(scroll);
-    scroll.msgSend(void, "setDocumentView:", .{grid.value});
-    scroll.msgSend(void, "setHasVerticalScroller:", .{true});
-    scroll.msgSend(void, "setDrawsBackground:", .{false});
-    scroll.msgSend(void, "setAutoresizingMask:", .{@as(u64, 2 | 16)});
-    parent.msgSend(void, "addSubview:", .{scroll.value});
-    attached = true;
-    relayout();
-    if (names.len == 0) setStatus("No themes found. Install Ghostty or add files to the themes folder.", .{}) else idleStatus();
-    return scroll;
-}
-
-// N4: the Themes page's buttons as the Settings window's own pills (setctl), with the native bezel kept behind the setting.
-fn pillCustom(_: ?*anyopaque, _: f64, final: bool) void {
-    if (final) onCustom(null, null, null);
-}
-fn pillLight(_: ?*anyopaque, _: f64, final: bool) void {
-    if (final) onUseLight(null, null, null);
-}
-fn pillDark(_: ?*anyopaque, _: f64, final: bool) void {
-    if (final) onUseDark(null, null, null);
-}
-fn pillGhostty(_: ?*anyopaque, _: f64, final: bool) void {
-    if (final) onUseGhostty(null, null, null);
-}
-
-fn pairButton(title: [:0]const u8, action: [:0]const u8, cb: setctl.Callback) objc.Object {
-    if (runtime.settings.themed_controls) return setctl.button(.{ .x = 0, .y = 0, .w = 96, .h = 22 }, title, .normal, null, cb);
-    const b = u.cls("NSButton").msgSend(objc.Object, "buttonWithTitle:target:action:", .{ u.str(title).value, delegate.value, objc.sel(action).value });
-    b.msgSend(void, "setBezelStyle:", .{@as(u64, 15)});
-    b.msgSend(void, "setControlSize:", .{@as(i64, 1)});
-    return b;
-}
-
-fn addPairButton(width: f64, title: [:0]const u8, action: [:0]const u8, from_right: f64, cb: setctl.Callback) void {
-    const b = pairButton(title, action, cb);
-    b.msgSend(void, "setFrame:", .{u.Rect{ .x = width - P.pad - from_right, .y = layoutFor(width).caption_y - 6, .w = 96, .h = 22 }});
-    b.msgSend(void, "setAutoresizingMask:", .{@as(u64, 1)});
-    grid.msgSend(void, "addSubview:", .{b.value});
-}
-
-fn addUseButton(width: f64) void {
-    addPairButton(width, "Use as light", "mtUseLight:", 150 + 8 + 96 + 8 + 96, pillLight);
-    addPairButton(width, "Use as dark", "mtUseDark:", 150 + 8 + 96, pillDark);
-    const b = pairButton("Use Ghostty's theme", "mtUseGhostty:", pillGhostty);
-    b.msgSend(void, "setFrame:", .{u.Rect{ .x = width - P.pad - 150, .y = layoutFor(width).caption_y - 6, .w = 150, .h = 22 }});
-    b.msgSend(void, "setAutoresizingMask:", .{@as(u64, 1)}); // stays at the right
-    grid.msgSend(void, "addSubview:", .{b.value});
-}
-
-fn addToolTips() void {
-    overlay.registerTooltip(grid, tooltipFor);
-}
-
-/// Called when the page is shown again: the list and the saved name may have changed.
-pub fn shown_again() void {
-    if (!attached) return;
-    reloadIcons();
-    if (session.previewing() == null) session.setSaved(runtime.settings.theme);
-    relayout();
-    refresh();
-}
-
-/// The page is drawn in the live palette, so it follows a preview like the rest of the app.
-pub fn refresh() void {
-    if (!attached) return;
-    grid.msgSend(void, "setNeedsDisplay:", .{true});
-}
-
-// For hand-written checks and the old selftest driver
+// For the self test driver (src/testing/selftest.zig)
 
 pub fn window() ?objc.Object {
-    return host;
+    return S.windowObj();
 }
 
 pub fn count() usize {
     return names.len;
 }
 
+/// Opens the list with this search.
 pub fn setQuery(text: []const u8) void {
-    search.msgSend(void, "setStringValue:", .{u.strn(text).value});
-    typed(null, null, null);
+    query_len = @min(text.len, query_buf.len);
+    @memcpy(query_buf[0..query_len], text[0..query_len]);
+    list_open = true;
+    S.select(.appearance);
 }
 
 pub fn rowOf(name: []const u8) ?usize {
-    for (shown.items, 0..) |idx, row| if (std.mem.eql(u8, names[idx], name)) return row;
+    for (shown.items, 0..) |n, row| if (std.mem.eql(u8, names[n], name)) return row;
     return null;
 }
 
 pub fn scrollTo(row: usize) void {
-    const l = layoutFor(grid.getProperty(u.Rect, "bounds").w);
-    _ = grid.msgSend(bool, "scrollRectToVisible:", .{cardRect(l, row)});
+    const g = grid orelse return;
+    _ = g.msgSend(bool, "scrollRectToVisible:", .{cardRect(gridLayout(g), row)});
 }
 
 /// Window coordinates of the middle of a card.
 pub fn rowPoint(row: usize) ?u.Point {
-    const l = layoutFor(grid.getProperty(u.Rect, "bounds").w);
-    const r = cardRect(l, row);
-    return grid.msgSend(u.Point, "convertPoint:toView:", .{ u.Point{ .x = r.x + r.w / 2, .y = r.y + r.h / 2 }, @as(?*anyopaque, null) });
+    const g = grid orelse return null;
+    const r = cardRect(gridLayout(g), row);
+    return g.msgSend(u.Point, "convertPoint:toView:", .{ u.Point{ .x = r.x + r.w / 2, .y = r.y + r.h / 2 }, @as(?*anyopaque, null) });
 }
 
 pub fn selectedRow() i64 {
-    const s = session.shown() orelse return -1;
-    return if (rowOf(s)) |r| @intCast(r) else -1;
+    return if (rowOf(currentName() orelse return -1)) |r| @intCast(r) else -1;
 }
 
 pub fn selectRow(row: usize) void {
     pick(row);
+}
+
+test "a theme is light by its background" {
+    try std.testing.expect(isLight(.{ .r = 0xff, .g = 0xfa, .b = 0xf3 }));
+    try std.testing.expect(!isLight(.{ .r = 0x1e, .g = 0x24, .b = 0x28 }));
 }

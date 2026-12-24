@@ -173,10 +173,11 @@ const AppHost = struct {
         window.changed(w);
     }
 
-    pub fn sendText(_: *AppHost, uid: u64, pane: u64, text: []const u8) !void {
+    pub fn sendText(_: *AppHost, uid: u64, pane: u64, text: []const u8, enter: bool) !void {
         const w = try win(uid);
-        const s = w.surfaces.get(pane) orelse return error.NoSuchPane;
-        s.sendText(text);
+        if (w.surfaces.get(pane) == null) return error.NoSuchPane;
+        // A Return inside pasted text does not run the line: it has to be the key.
+        agents.typeText(uid, pane, text, enter);
     }
 
     pub fn themes(_: *AppHost, a: std.mem.Allocator) ![]const []const u8 {

@@ -1,4 +1,4 @@
-//! The command palette (⌘K): one field over tabs, actions and recent chats, built on the picker that Go to File uses.
+//! The command palette (⌘K): one field over tabs, every action, the settings, recent chats and folders, built on the picker that Go to File uses.
 //! The list is a snapshot made when it opens; the chats are read again at each keystroke, since the scan of the agents'
 //! session files finishes after the palette is up. Ranking is in model/palette.zig.
 const std = @import("std");
@@ -16,6 +16,8 @@ const window = @import("window.zig");
 const keys = @import("keys.zig");
 const commands = @import("commands.zig");
 const picker = @import("picker.zig");
+const sidebar = @import("sidebar.zig");
+const settings_model = @import("../model/settings.zig");
 const runtime = @import("../ghostty/runtime.zig");
 const presets = @import("presets.zig");
 const Win = window.Win;
@@ -31,54 +33,6 @@ const preset_base = special_base + 16;
 
 const max_history = 60;
 
-/// The actions the palette lists, in the order an empty query shows them. Everything has its menu title from `keys`.
-const listed = [_]keys.Action{
-    .new_tab,
-    .new_window,
-    .history_toggle,
-    .jump_waiting,
-    .open_agents_inbox,
-    .open_usage,
-    .open_agent_welcome,
-    .open_notifications,
-    .toggle_pin,
-    .rename_tab,
-    .new_group,
-    .close_tab,
-    .reopen_tab,
-    .close_idle_agents,
-    .save_preset,
-    .check_updates,
-    .stay_awake,
-    .resize_mode,
-    .prompt_prev,
-    .prompt_next,
-    .mute_tab,
-    .install_agent_skill,
-    .stop_agent,
-    .reload_agent,
-    .open_themes,
-    .open_settings,
-    .reload_config,
-    .quick_open,
-    .go_to_line,
-    .open_folder,
-    .open_welcome,
-    .toggle_sidebar,
-    .collapse_sidebar,
-    .focus_sidebar,
-    .toggle_panel,
-    .new_panel_shell,
-    .new_board,
-    .save,
-    .save_all,
-    .zoom_in,
-    .zoom_out,
-    .zoom_reset,
-    .next_tab,
-    .prev_tab,
-};
-
 const Palette = struct {
     uid: u64,
     /// Strings of the tab and action items.
@@ -92,6 +46,7 @@ const Palette = struct {
     base: usize = 0,
     sums: std.ArrayList(history.Summary) = .empty,
     hits: std.ArrayList(pm.Hit) = .empty,
+    face: sidebar.FaceBuf = .{},
     needle: [fileindex.max_query]u8 = undefined,
     needle_len: usize = 0,
     marks: [fileindex.max_query]u32 = undefined,
@@ -113,12 +68,14 @@ pub fn show(w: *Win) void {
     manager.refreshListing();
     picker.show(w, .{
         .ctx = p,
-        .placeholder = "Search tabs, actions and chats",
+        .label = "Command palette",
+        .tall = true,
+        .placeholder = "Search tabs, actions, chats and settings",
         .placeholder_fn = if (runtime.settings.palette_scopes) placeholderFor else null,
         .chips_fn = if (runtime.settings.palette_scopes) chips else null,
         .chip_pick = if (runtime.settings.palette_scopes) chipPick else null,
         .tab_fn = if (runtime.settings.palette_scopes) tabCycle else null,
-        .empty = "No tab, action or chat matches",
+        .empty = "Nothing matches. Try \u{201C}split\u{201D} or a project name.",
         .query = query,
         .count = count,
         .row = row,
@@ -141,40 +98,15 @@ fn of(ctx: ?*anyopaque) *Palette {
     return @ptrCast(@alignCast(ctx.?));
 }
 
-fn tabSymbol(w: *Win, id: ws.Id) [:0]const u8 {
-    const t = w.model.tab(id) orelse return "terminal";
-    if (manager.entryOfTab(w, id) != null) return "sparkles";
-    return switch (t.kind()) {
-        .board => "square.grid.2x2",
-        .file => textfile.symbolFor(std.fs.path.basename(w.model.filePathOf(id) orelse ""), false),
-        .terminal => "terminal",
-    };
-}
-
-/// The agent, the folder and the state of a tab, "Kiro · docs · Idle".
-fn tabDetail(a: std.mem.Allocator, w: *Win, id: ws.Id) []const u8 {
-    var parts: [4][]const u8 = undefined;
-    var n: usize = 0;
+/// The words that find a tab without being drawn: its agent, the login and the state, "Kiro work Idle".
+fn tabWords(a: std.mem.Allocator, w: *Win, id: ws.Id) []const u8 {
+    var parts: [3][]const u8 = @splat("");
     if (manager.entryOfTab(w, id)) |e| if (e.reading()) |r| {
-        parts[n] = @import("../agent/state.zig").nameOf(r.provider);
-        n += 1;
-        if (manager.accountLabelOf(e)) |nm| {
-            parts[n] = nm;
-            n += 1;
-        }
+        parts[0] = state_mod.nameOf(r.provider);
+        parts[1] = manager.accountLabelOf(e) orelse "";
     };
-    if (w.model.activeCwd(id)) |c| if (c.len > 0) {
-        parts[n] = std.fs.path.basename(c);
-        n += 1;
-    };
-    if (manager.agentState(w, id)) |s| {
-        const name = state_mod.rowStateName(s);
-        if (name.len > 0) {
-            parts[n] = name;
-            n += 1;
-        }
-    }
-    return std.mem.join(a, " \u{b7} ", parts[0..n]) catch "";
+    if (manager.agentState(w, id)) |s| parts[2] = state_mod.rowStateName(s);
+    return std.mem.join(a, " ", &parts) catch "";
 }
 
 fn addFolder(a: std.mem.Allocator, list: *std.ArrayList([]const u8), path: []const u8) !void {
@@ -184,7 +116,9 @@ fn addFolder(a: std.mem.Allocator, list: *std.ArrayList([]const u8), path: []con
 
 fn build(p: *Palette, w: *Win) !void {
     const a = p.arena.allocator();
+    const now = fsutil.now();
     var i: usize = 0;
+    var here: ?pm.Item = null;
     while (w.model.tabAtFlat(i)) |id| : (i += 1) {
         const st: pm.State = if (!runtime.settings.palette_state) .none else if (manager.tabGroup(w, id)) |g| switch (g) {
             .needs_you => .needs_you,
@@ -192,26 +126,47 @@ fn build(p: *Palette, w: *Win) !void {
             .done => .done,
             .idle => .idle,
         } else .none;
-        try p.items.append(gpa, .{ .kind = .tab, .title = try a.dupe(u8, w.model.displayTitle(id)), .detail = tabDetail(a, w, id), .id = id, .state = st });
+        var fb: sidebar.FaceBuf = undefined;
+        const face = sidebar.faceOf(w, id, &fb) orelse continue;
+        var kb: [24]u8 = undefined;
+        // A tab that waits says for how long; the others say the key that opens them.
+        const key: []const u8 = if (st == .needs_you) blk: {
+            const since = if (manager.entryOfTab(w, id)) |e| e.state.needs_since else 0;
+            break :blk if (since > 0) state_mod.elapsedText(&kb, now - since) else "";
+        } else if (i < 9) (if (keys.triggerFor(.{ .goto_tab = @intCast(i + 1) })) |t| keys.formatTrigger(t, &kb) else "") else "";
+        const it = pm.Item{ .kind = .tab, .title = try a.dupe(u8, face.title), .detail = try a.dupe(u8, face.rest), .also = tabWords(a, w, id), .key = try a.dupe(u8, key), .id = id, .state = st };
+        // The tab in front comes last: going to it changes nothing.
+        if (id == w.model.active) here = it else try p.items.append(gpa, it);
     }
-    for (listed) |act| {
+    if (here) |it| try p.items.append(gpa, it);
+    var acts: [keys.max_listed]keys.Action = undefined;
+    for (keys.listed(&acts)) |act| {
         var tb: [32]u8 = undefined;
         var kb: [24]u8 = undefined;
-        const key: []const u8 = if (keys.triggerFor(act)) |t| try a.dupe(u8, keys.formatTrigger(t, &kb)) else "";
-        try p.items.append(gpa, .{ .kind = .action, .title = keys.actionTitle(act, &tb), .key = key, .id = commands.code(act) });
+        // The other word people type for an action whose title does not hold it.
+        const also: []const u8 = switch (act) {
+            .history_toggle => "History",
+            .collapse_sidebar => "Collapse sidebar icon rail",
+            .open_settings => "Preferences",
+            .open_themes => "Appearance colours",
+            .jump_waiting => "Next waiting agent",
+            else => "",
+        };
+        try p.items.append(gpa, .{ .kind = .action, .title = keys.actionTitle(act, &tb), .also = also, .key = try a.dupe(u8, commands.shortcutOf(act, &kb)), .id = commands.code(act) });
     }
-    try p.items.append(gpa, .{ .kind = .action, .title = "Start Claude in This Tab", .id = start_claude });
-    try p.items.append(gpa, .{ .kind = .action, .title = "Start Kiro in This Tab", .id = start_kiro });
-    if (manager.enabled(.codex)) try p.items.append(gpa, .{ .kind = .action, .title = "Start Codex in This Tab", .id = start_codex });
+    try p.items.append(gpa, .{ .kind = .action, .title = "Start Claude in this tab", .id = start_claude });
+    try p.items.append(gpa, .{ .kind = .action, .title = "Start Kiro in this tab", .id = start_kiro });
+    if (manager.enabled(.codex)) try p.items.append(gpa, .{ .kind = .action, .title = "Start Codex in this tab", .id = start_codex });
     const infos = presets.list(a);
     const names = try a.alloc([]const u8, infos.len);
     for (infos, names, 0..) |info, *n, k| {
         n.* = info.name;
         var db: [96]u8 = undefined;
-        try p.items.append(gpa, .{ .kind = .action, .title = try std.fmt.allocPrint(a, "Open Preset: {s}", .{info.name}), .detail = try a.dupe(u8, presets.detail(&db, info)), .id = preset_base + k });
+        try p.items.append(gpa, .{ .kind = .action, .title = try std.fmt.allocPrint(a, "Open preset: {s}", .{info.name}), .detail = try a.dupe(u8, presets.detail(&db, info)), .id = preset_base + k });
     }
     p.preset_names = names;
-    // The folder scope: the folders of the open tabs, then the recent ones, each once.
+    for (settings_model.items, 0..) |it, k| try p.items.append(gpa, .{ .kind = .setting, .title = it.title, .detail = try std.fmt.allocPrint(a, "Settings \u{203A} {s}", .{it.page.title()}), .also = it.card, .id = k });
+    // The folders of the open tabs, then the recent ones, each once.
     var paths: std.ArrayList([]const u8) = .empty;
     var k: usize = 0;
     while (w.model.tabAtFlat(k)) |id| : (k += 1) if (w.model.activeCwd(id)) |c| if (c.len > 0) try addFolder(a, &paths, c);
@@ -246,11 +201,12 @@ fn snapshotHistory(p: *Palette, _: []const u8) void {
             .folder = a.dupe(u8, s.folder) catch return,
         };
         var ab: [16]u8 = undefined;
-        const who = if (s.provider == .claude) manager.accountLabelOfSlot(s.account) else null;
-        const detail = std.fmt.allocPrint(a, "{s}{s}{s}{s} \u{b7} {s} \u{b7} {s}", .{ @import("../agent/state.zig").nameOf(s.provider), if (who != null) " (" else "", who orelse "", if (who != null) ")" else "", std.fs.path.basename(s.folder), history.ageText(&ab, fsutil.now(), s.updated) }) catch return;
+        const who = (if (s.provider == .claude) manager.accountLabelOfSlot(s.account) else null) orelse "";
+        const also = std.fmt.allocPrint(a, "{s} {s}", .{ state_mod.nameOf(s.provider), who }) catch return;
+        const age = a.dupe(u8, history.ageText(&ab, fsutil.now(), s.updated)) catch return;
         const title = a.dupe(u8, history.displayTitle(store, copy)) catch return;
         p.sums.append(gpa, copy) catch return;
-        p.items.append(gpa, .{ .kind = .history, .title = title, .detail = detail, .id = p.sums.items.len - 1 }) catch return;
+        p.items.append(gpa, .{ .kind = .history, .title = title, .detail = std.fs.path.basename(copy.folder), .also = also, .key = age, .id = p.sums.items.len - 1 }) catch return;
     }
 }
 
@@ -271,7 +227,7 @@ fn query(ctx: ?*anyopaque, typed: []const u8) void {
 
 fn placeholderFor(ctx: ?*anyopaque, _: []u8) []const u8 {
     return switch (of(ctx).scope) {
-        .all => "Search tabs, actions and chats  (@ tabs, > actions, / folders)",
+        .all => "Search tabs, actions, chats and settings",
         .tabs => "Search tabs",
         .actions => "Search actions",
         .folders => "Search folders",
@@ -310,28 +266,29 @@ fn count(ctx: ?*anyopaque) usize {
 fn section(ctx: ?*anyopaque, i: usize) []const u8 {
     const p = of(ctx);
     if (i >= p.hits.items.len) return "";
-    return pm.sectionName(p.items.items[p.hits.items[i].item].kind);
+    return pm.sectionName(pm.groupOf(p.items.items[p.hits.items[i].item]), p.needle_len > 0);
 }
 
 fn row(ctx: ?*anyopaque, i: usize) picker.Row {
     const p = of(ctx);
-    const w = window.byUid(p.uid);
     const it = p.items.items[p.hits.items[i].item];
     var r = picker.Row{ .title = it.title, .detail = it.detail, .key = it.key, .symbol = switch (it.kind) {
-        .tab => if (w) |win| tabSymbol(win, it.id) else "terminal",
-        .action => "command",
-        .history => "clock.arrow.circlepath",
+        .tab => "terminal",
+        .action => if (it.id >= preset_base) "square.stack" else if (commands.fromCode(it.id)) |act| keys.symbolOf(act) else "sparkles",
+        .setting => "gearshape",
+        .history => "clock",
         .folder => "folder",
     } };
-    if (it.kind == .tab and it.state != .none) if (w) |win| {
-        r.logo = if (manager.entryOfTab(win, it.id)) |e| (if (e.reading()) |rd| rd.provider else null) else null;
-        r.dot = switch (it.state) {
-            .needs_you => window.palette.warning,
-            .working => window.palette.accent,
-            .done => window.palette.success,
-            else => window.palette.tertiary,
-        };
-    };
+    switch (it.kind) {
+        .tab => if (window.byUid(p.uid)) |w| {
+            r.tab = sidebar.faceOf(w, it.id, &p.face);
+            if (r.tab) |*t| if (!runtime.settings.palette_state) {
+                t.word = .none;
+            };
+        },
+        .history => r.logo = p.sums.items[it.id].provider,
+        else => {},
+    }
     p.marks_n = 0;
     if (p.needle_len > 0) if (fileindex.match(p.needle[0..p.needle_len], it.title, &p.marks)) |m| {
         p.marks_n = m.n;
@@ -357,6 +314,7 @@ fn pick(ctx: ?*anyopaque, i: usize) void {
             else => if (commands.fromCode(it.id)) |act| commands.run(act),
         },
         .history => if (it.id < p.sums.items.len) manager.openSession(w, p.sums.items[it.id]),
+        .setting => if (it.id < settings_model.items.len) @import("settings.zig").show(settings_model.items[it.id].page),
         .folder => if (it.id < p.folder_paths.len) {
             _ = window.openFolder(p.folder_paths[it.id]) catch {};
         },

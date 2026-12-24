@@ -1,54 +1,46 @@
-//! The Usage window: one dark popover with a tab per usage slot (Claude, each extra Claude login, Codex, Kiro). A tab shows
-//! the account's limit windows (percent used and left, reset time, taken from the agent's own answer), then a breakdown
-//! of what this Mac's sessions used in the current 5-hour window and week, read from the agents' transcript files
-//! (agent/tally.zig, on a worker), then what that says about other systems.
-//!
-//! Honesty rules, from the brief: the account's numbers are percent, this Mac's are tokens (credits for Kiro), and no
-//! per-session percent is shown, because no provider publishes tokens per percent. The share of other systems is shown
-//! only where it is derivable (agent/tally.zig `other`); otherwise the line says why not. A missing reading says "Not read
-//! yet" or "Last read N min ago". Opened from the notch card, the command palette or the File menu. A click on a ring never
-//! opens it or Settings; the refresh icon here asks for a fresh reading (Kiro keeps its 15 minute gap).
-//!
-//! No timer: the window redraws when a reading or a tally pass ends (`refresh`). The view is created +1 and released in
-//! `closed`, like the account window.
+//! The usage popover: it opens under the usage pill and shows how much of each limit is used and when it starts again, for
+//! every login of the agent, and in its last line what this Mac is doing. Another agent that has a reading follows under a
+//! line of its own. The numbers are the agents' own answers; what is not read yet says so. The arrow at the top asks again
+//! (Kiro keeps its 15 minute gap, because its reading can spend credits).
 const std = @import("std");
 const u = @import("../app/objc_util.zig");
 const objc = u.objc;
 const look = @import("look.zig");
 const draw = @import("draw.zig");
 const overlay = @import("overlay.zig");
+const poprow = @import("poprow.zig");
 const wnd = @import("window.zig");
-const lay = @import("overlay_layout.zig");
-const theme = @import("theme.zig");
+const geometry = @import("geometry.zig");
 const notch = @import("notch.zig");
-const agentbar = @import("agentbar.zig");
+const a11y = @import("a11y.zig");
 const manager = @import("../agent/manager.zig");
+const control = @import("../agent/control.zig");
 const meter = @import("../agent/meter.zig");
-const tally = @import("../agent/tally.zig");
 const fsutil = @import("../agent/fsutil.zig");
-const runtime = @import("../ghostty/runtime.zig");
-const sysrate = @import("../app/sysrate.zig");
+const sysmon = @import("../app/sysmon.zig");
+const uv = @import("../model/usageview.zig");
+const U = look.usage_pop;
 
 const Win = wnd.Win;
 const Slot = manager.Slot;
 
-const W: f64 = 500;
-const H: f64 = 640;
-const pad: f64 = 20;
+const max_slots = @import("../agent/accounts.zig").max_extra + 3;
+/// The Mac's line is read again this often while the popover is open.
+const mac_ms = 2000;
 
 var view_class: ?objc.Class = null;
 var view: ?objc.Object = null;
 var win: ?*Win = null;
-var sel: usize = 0;
-/// What the pointer is over: a tab (0 to 5), the refresh icon (10) or the close icon (11); -1 nothing.
-var hot: i32 = -1;
+var agent: manager.Provider = .claude;
+/// Counts openings, so that the timer of a closed popover ends.
+var gen: usize = 0;
+var hot = false;
+/// The keyboard moved to the button with Tab; until then it only holds the popover.
+var ring = false;
 
-const id_refresh: i32 = 10;
-const id_close: i32 = 11;
-
-const ink = theme.Color.rgb(0xf2, 0xf4, 0xf6);
-const grey = theme.Color.rgb(0x9a, 0xa0, 0xa8);
-const bg = theme.Color.rgb(0x14, 0x17, 0x1a);
+fn z(v: f64) f64 {
+    return look.z(v);
+}
 
 fn yes(_: u.Id, _: u.Sel) callconv(.c) bool {
     return true;
@@ -58,8 +50,11 @@ fn yesArg(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) bool {
     return true;
 }
 
-/// Opens the window on the tab of `s`, asks for the readings that are due and starts a pass over the transcript files.
+/// Opens the popover on the agent of `s` and asks for the readings that are due. A second call closes it.
 pub fn show(w: *Win, s: Slot) void {
+    const was = if (win) |o| o == w else false;
+    if (win) |o| overlay.closePopover(o.ns);
+    if (was) return;
     const cls = view_class orelse blk: {
         view_class = u.defineClass("NSView", "MTUsagePanel", null, .{
             .{ "isFlipped", yes },
@@ -70,310 +65,392 @@ pub fn show(w: *Win, s: Slot) void {
             .{ "keyDown:", keyDown },
             .{ "acceptsFirstResponder", yes },
             .{ "acceptsFirstMouse:", yesArg },
+            .{ "isAccessibilityElement", a11y.yes },
+            .{ "accessibilityRole", a11y.roleGroup },
+            .{ "accessibilityLabel", axLabel },
+            .{ "accessibilityChildren", axChildren },
         }, null);
+        a11y.registerPress("usage:", axPress);
         break :blk view_class.?;
     };
-    win = w;
-    hot = -1;
-    sel = 0;
-    var i: usize = 0;
-    while (manager.slotAt(i)) |x| : (i += 1) if (x.p == s.p and x.a == s.a) {
-        sel = i;
-    };
-    const v = cls.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = W, .h = H }});
+    const host = overlay.hostFor(w.ns) orelse return;
+    const hb = overlay.hostBounds(host);
+    agent = s.p;
+    hot = false;
+    ring = false;
+    ask(false);
+    _ = sysmon.sample(u.nowMs());
+    const width = @min(popW(), hb.w - 2 * z(look.space.md));
+    const h = lay(null, width);
+    const v = cls.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = width, .h = h }});
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), v.value, @as(?*anyopaque, null) });
     v.msgSend(void, "addTrackingArea:", .{area.value});
     area.msgSend(void, "release", .{}); // the view keeps its own reference
     view = v;
-    asking(sel);
-    const hb = overlay.hostFor(w.ns) orelse return closed(v.value);
-    // "compact-usage": the window is 12 percent smaller and so is its font. The frame shrinks, the bounds stay W by H, so
-    // drawing and hit tests keep their coordinates. `showPopover` sets the frame, so the bounds are set after it.
-    const sc = sysrate.cardScale(runtime.settings.compact_usage);
-    const r = lay.centered(W * sc, H * sc, overlay.hostBounds(hb));
-    if (!overlay.showPopover(w.ns, v, r, true, v.value, closed)) return closed(v.value);
-    v.msgSend(void, "setBoundsSize:", .{u.Size{ .w = W, .h = H }});
+    win = w;
+    const at = poprow.titleAnchor(hb.w, .usage);
+    if (!overlay.showPopover(w.ns, v, poprow.under(at, width, h, hb), false, v.value, closed)) return closed(v.value);
+    overlay.setOpener(w.ns, at);
+    _ = w.ns.msgSend(bool, "makeFirstResponder:", .{v.value});
+    gen += 1;
+    u.onMainAfter(mac_ms, @ptrFromInt(gen), macTick);
+    var tb: [40]u8 = undefined;
+    var wb: [240]u8 = undefined;
+    var b: [300]u8 = undefined;
+    var slots: [max_slots]Slot = undefined;
+    a11y.announce(w.ns, std.fmt.bufPrint(&b, "{s}. {s}", .{ title(&tb), if (list(&slots) > 0) slotWords(slots[0], &wb) else none_text }) catch "Usage", false);
 }
 
-/// Asks for what tab `i` needs: its reading (rate-limited by the manager), the sign-in state of an extra login, the tally.
-fn asking(i: usize) void {
-    const s = manager.slotAt(i) orelse return;
-    if (s.a > 0) manager.authRefreshFor(s, false);
-    manager.requestUsageFor(s);
-    manager.requestTally(false);
+/// Asks for the readings of the agent's logins (rate-limited by the manager) and for the sign-in of the extra ones.
+fn ask(force: bool) void {
+    var slots: [max_slots]Slot = undefined;
+    for (slots[0..list(&slots)]) |s| if (s.p == agent) {
+        if (s.a > 0) manager.authRefreshFor(s, force);
+        manager.requestUsageFor(s);
+    };
+}
+
+fn macTick(ctx: ?*anyopaque) callconv(.c) void {
+    if (view == null or @intFromPtr(ctx) != gen) return;
+    _ = sysmon.sample(u.nowMs());
+    refresh();
+    u.onMainAfter(mac_ms, ctx, macTick);
 }
 
 fn closed(ctx: ?*anyopaque) void {
-    // Ends the +1 of `alloc` (see accountui.closed): only the popover that still owns the globals clears them.
-    if (ctx != null) objc.Object.fromId(ctx).msgSend(void, "release", .{});
-    if (view) |v| if (v.value == objc.Object.fromId(ctx).value) {
+    // Ends the +1 of `alloc`: only the popover that still owns the globals clears them.
+    const v = objc.Object.fromId(ctx);
+    if (view) |x| if (x.value == v.value) {
         view = null;
         win = null;
     };
+    v.msgSend(void, "release", .{});
 }
 
-/// A reading, a sign-in answer, a tally pass or the list of logins changed: the open window shows it.
+/// A reading, a sign-in answer or the list of logins changed: the open popover shows it, in its new height.
 pub fn refresh() void {
-    if (view) |v| v.msgSend(void, "setNeedsDisplay:", .{true});
+    const v = view orelse return;
+    const sup = v.getProperty(u.Id, "superview");
+    if (sup != null) {
+        const f = u.obj(sup).getProperty(u.Rect, "frame");
+        const h = lay(null, f.w);
+        if (h != f.h) {
+            u.obj(sup).msgSend(void, "setFrame:", .{u.Rect{ .x = f.x, .y = f.y, .w = f.w, .h = h }});
+            v.msgSend(void, "setFrame:", .{u.Rect{ .x = 0, .y = 0, .w = f.w, .h = h }});
+        }
+    }
+    v.msgSend(void, "setNeedsDisplay:", .{true});
 }
 
-fn within(r: u.Rect, p: u.Point) bool {
+// What it lists
+
+/// The logins of the agent the popover was opened for, then other agents that have a reading.
+fn list(out: *[max_slots]Slot) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (manager.slotAt(i)) |s| : (i += 1) if (s.p == agent and n < out.len) {
+        out[n] = s;
+        n += 1;
+    };
+    i = 0;
+    while (manager.slotAt(i)) |s| : (i += 1) if (s.p != agent and n < out.len and manager.meterOfSlot(s).reading != null) {
+        out[n] = s;
+        n += 1;
+    };
+    return n;
+}
+
+const none_text = "Usage is switched off. Turn it on in Settings, Agents.";
+
+fn mixed(slots: []const Slot) bool {
+    for (slots) |s| if (s.p != agent) return true;
+    return false;
+}
+
+fn title(buf: []u8) []const u8 {
+    var slots: [max_slots]Slot = undefined;
+    const n = list(&slots);
+    if (n == 0 or mixed(slots[0..n])) return "Usage";
+    return std.fmt.bufPrint(buf, "{s} usage", .{control.providerName(agent)}) catch "Usage";
+}
+
+fn popW() f64 {
+    var slots: [max_slots]Slot = undefined;
+    return z(if (list(&slots) > 1) U.w_many else U.w);
+}
+
+fn name(s: Slot) []const u8 {
+    if (s.a > 0) return if (manager.loginInfo(s.a)) |l| l.nameText() else "Login";
+    if (s.p == .claude and manager.loginCount() > 0) return "My login";
+    return control.providerName(s.p);
+}
+
+/// What a login without numbers says instead.
+fn missing(s: Slot) ?[]const u8 {
+    const ms = manager.meterOfSlot(s);
+    if (ms.reading) |rd| {
+        if (rd.signed_out) return if (s.a > 0) notch.signInText(s) else "Signed out. Sign in from Settings, Agents.";
+        return if (rd.n == 0) "This plan has no limits to show." else null;
+    }
+    if (ms.busy) return "Reading usage\u{2026}";
+    if (ms.failed) return "The agent did not answer. Try again with the arrow.";
+    if (s.a > 0 and manager.authOfSlot(s).status == .signed_out) return notch.signInText(s);
+    if (s.p == .kiro) return "Not read yet. Kiro is read at most every 15 minutes.";
+    return "Not read yet.";
+}
+
+fn tz(t: i64) i64 {
+    const d = u.cls("NSDate").msgSend(objc.Object, "dateWithTimeIntervalSince1970:", .{@as(f64, @floatFromInt(t))});
+    return u.cls("NSTimeZone").msgSend(objc.Object, "localTimeZone", .{}).msgSend(i64, "secondsFromGMTForDate:", .{d.value});
+}
+
+fn resets(buf: []u8, w: meter.Win) []const u8 {
+    return uv.resetText(buf, fsutil.now(), w.resets_at, tz(w.resets_at));
+}
+
+/// When the oldest reading on show was taken.
+fn readAt(slots: []const Slot) i64 {
+    var at: i64 = 0;
+    for (slots) |s| {
+        const ms = manager.meterOfSlot(s);
+        if (ms.reading != null and (at == 0 or ms.at < at)) at = ms.at;
+    }
+    return at;
+}
+
+// Drawing: one pass measures (`p` null) or draws, so the two cannot differ
+
+const Pal = @import("theme.zig").Palette;
+
+fn lay(p: ?Pal, w: f64) f64 {
+    var slots: [max_slots]Slot = undefined;
+    const n = list(&slots);
+    const x = z(U.pad_x);
+    const room = w - 2 * x;
+    const small = z(look.font.caption);
+    const label = z(look.font.label);
+    var y = z(U.pad_y);
+    const mid = y + z(U.head_h) / 2;
+    if (p) |c| {
+        var tb: [40]u8 = undefined;
+        var rb: [40]u8 = undefined;
+        const lead: f64 = if (n == 1) z(15 + 8) else 0;
+        if (n == 1) draw.providerMark(slots[0].p, x + z(7.5), mid, z(15), c.secondary, c.secondary);
+        draw.textMid(title(&tb), x + lead, mid, room, z(look.font.body), c.text, .semibold);
+        const r = buttonRect(w);
+        const read = uv.readText(&rb, fsutil.now(), readAt(slots[0..n]));
+        const rw = draw.textWidth(read, small, .regular);
+        draw.textMid(read, r.x - z(2) - rw, mid, rw + 2, small, c.tertiary, .regular);
+        if (hot) draw.fillRound(r, z(6), c.surface_hover, 1);
+        draw.symbolAt("arrow.clockwise", r.x + r.w / 2, mid, small, look.weight.regular, if (hot) c.text else c.tertiary, 1);
+        if (ring) draw.focusRing(r, z(6), c);
+    }
+    y += z(U.head_h);
+    if (n == 0) y = say(p, none_text, x, y, room);
+    for (slots[0..n], 0..) |s, i| y = if (n == 1) one(p, s, x, y, room) else section(p, s, i, x, y, room);
+    y += z(if (n > 1) 3 else 12);
+    if (p) |c| draw.fillRect(.{ .x = x, .y = y, .w = room, .h = 1 }, c.text, look.alpha.border);
+    y += 1 + z(12);
+    if (p) |c| {
+        const now = sysmon.latest();
+        var mb: [64]u8 = undefined;
+        const t = uv.macText(&mb, now.cpu, now.mem_used, now.mem_total);
+        const tw = draw.textWidth(t, label, .regular);
+        draw.textMid("This Mac", x, y + z(U.line_h) / 2, room, label, c.secondary, .regular);
+        draw.textMid(t, x + room - tw, y + z(U.line_h) / 2, tw + 2, label, c.secondary, .regular);
+    }
+    return y + z(U.line_h) + z(U.pad_y);
+}
+
+fn say(p: ?Pal, text: []const u8, x: f64, y: f64, room: f64) f64 {
+    const h = draw.textHeight(text, room, z(look.font.label), .regular);
+    if (p) |c| draw.textWrapped(text, .{ .x = x, .y = y + z(8), .w = room, .h = h + 2 }, z(look.font.label), c.secondary, .regular);
+    return y + z(8) + h;
+}
+
+/// The only login: each limit has its own line with the reset time, and a bar over the whole width.
+fn one(p: ?Pal, s: Slot, x: f64, y0: f64, room: f64) f64 {
+    if (missing(s)) |t| return say(p, t, x, y0, room);
+    var y = y0;
+    const label = z(look.font.label);
+    for (manager.meterOfSlot(s).reading.?.list()) |w| {
+        y += z(10);
+        if (p) |c| {
+            var rb: [32]u8 = undefined;
+            var pb: [8]u8 = undefined;
+            const cy = y + z(U.line_h) / 2;
+            const nm = uv.limitName(w.text(), false);
+            const nw = draw.textWidth(nm, label, .regular);
+            draw.textMid(nm, x, cy, nw + 2, label, c.text, .regular);
+            draw.textMid(resets(&rb, w), x + nw + z(4), cy, room, label, c.tertiary, .regular);
+            const pt = percent(&pb, w.used);
+            const pw = draw.textWidth(pt, label, .semibold);
+            draw.textMid(pt, x + room - pw, cy, pw + 2, label, c.text, .semibold);
+            bar(.{ .x = x, .y = y + z(U.line_h + 5), .w = room, .h = z(U.bar_h) }, w.used, c);
+        }
+        y += z(U.line_h + 5 + U.bar_h);
+    }
+    return y;
+}
+
+/// One of several logins: its name and next reset, then a thin bar for each limit.
+fn section(p: ?Pal, s: Slot, i: usize, x: f64, y0: f64, room: f64) f64 {
+    var y = y0;
+    const small = z(look.font.caption);
+    if (i > 0) {
+        if (p) |c| draw.fillRect(.{ .x = x, .y = y, .w = room, .h = 1 }, c.text, look.alpha.border);
+        y += 1;
+    }
+    y += z(9);
+    const words = missing(s);
+    if (p) |c| {
+        const cy = y + z(U.tile) / 2;
+        @import("tiles.zig").agent(switch (s.p) {
+            .claude => .claude,
+            .kiro => .kiro,
+            .codex => .codex,
+        }, x + z(U.tile) / 2, cy, z(U.tile), true);
+        const nx = x + z(U.tile + 8);
+        const nm = name(s);
+        const nw = @min(draw.textWidth(nm, z(look.font.body), .medium), room - z(150));
+        draw.textMid(nm, nx, cy, nw + 2, z(look.font.body), c.text, .medium);
+        if (s.a > 0 and manager.loginBorrowed(s.a)) {
+            const bw = draw.textWidth("borrowed", small, .medium) + z(10);
+            const br = u.Rect{ .x = nx + nw + z(6), .y = cy - z(8), .w = bw, .h = z(16) };
+            draw.strokeRound(br, z(5), c.text, look.alpha.border, look.stroke.hairline);
+            draw.textMid("borrowed", br.x + z(5), cy, bw, small, c.secondary, .medium);
+        }
+        if (words == null) {
+            var rb: [32]u8 = undefined;
+            const rt = resets(&rb, manager.meterOfSlot(s).reading.?.wins[0]);
+            const rw = draw.textWidth(rt, small, .regular);
+            draw.textMid(rt, x + room - rw, cy, rw + 2, small, c.tertiary, .regular);
+        }
+    }
+    y += z(U.tile);
+    if (words) |t| return say(p, t, x, y - z(3), room) + z(9);
+    y += z(7);
+    for (manager.meterOfSlot(s).reading.?.list(), 0..) |w, k| {
+        if (k > 0) y += z(5);
+        if (p) |c| {
+            var pb: [8]u8 = undefined;
+            const cy = y + z(U.row_h) / 2;
+            // Limits with a longer name than "Week" ("Opus") keep to the column and are cut.
+            draw.textMid(uv.limitName(w.text(), true), x, cy, z(U.label_w), small, c.secondary, .regular);
+            const bx = x + z(U.label_w + 6);
+            bar(.{ .x = bx, .y = cy - z(2), .w = x + room - z(U.pct_w + 6) - bx, .h = z(4) }, w.used, c);
+            draw.textMid(percent(&pb, w.used), x + room - z(U.pct_w), cy, z(U.pct_w) + 4, small, c.secondary, .regular);
+        }
+        y += z(U.row_h);
+    }
+    return y + z(9);
+}
+
+fn percent(buf: []u8, used: f64) []const u8 {
+    return std.fmt.bufPrint(buf, "{d:.0}%", .{std.math.clamp(used, 0, 100)}) catch "";
+}
+
+fn bar(r: u.Rect, used: f64, p: Pal) void {
+    draw.fillCapsule(r, p.surface_hover, 1);
+    const f = std.math.clamp(used / 100, 0, 1);
+    if (f > 0) draw.fillCapsule(.{ .x = r.x, .y = r.y, .w = @max(r.h, r.w * f), .h = r.h }, switch (meter.level(f)) {
+        .ok => p.accent,
+        .warn => p.warning,
+        .danger => p.danger,
+    }, 1);
+}
+
+fn buttonRect(w: f64) u.Rect {
+    return .{ .x = w - z(U.pad_x) - z(18), .y = z(U.pad_y) + z(U.head_h - 22) / 2, .w = z(22), .h = z(22) };
+}
+
+fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
+    _ = lay(wnd.palette, u.obj(self).getProperty(u.Rect, "bounds").w);
+}
+
+// Mouse, keys, VoiceOver
+
+fn over(self: u.Id, ev: u.Id) bool {
+    const p = u.obj(self).msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
+    const r = buttonRect(u.obj(self).getProperty(u.Rect, "bounds").w);
     return p.x >= r.x and p.x < r.x + r.w and p.y >= r.y and p.y < r.y + r.h;
 }
 
-fn pointOf(self: u.Id, ev: u.Id) u.Point {
-    return u.obj(self).msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
-}
-
-// Layout
-
-const tab_y: f64 = 52;
-const tab_h: f64 = 26;
-
-fn tabName(buf: []u8, i: usize) []const u8 {
-    const s = manager.slotAt(i) orelse return "";
-    return manager.slotName(buf, s);
-}
-
-fn tabRect(i: usize) u.Rect {
-    var x: f64 = pad;
-    var k: usize = 0;
-    while (k < i) : (k += 1) {
-        var nb: [64]u8 = undefined;
-        x += draw.textWidth(tabName(&nb, k), 12, .medium) + 24 + 6;
-    }
-    var nb: [64]u8 = undefined;
-    return .{ .x = x, .y = tab_y, .w = draw.textWidth(tabName(&nb, i), 12, .medium) + 24, .h = tab_h };
-}
-
-fn iconRect(id: i32) u.Rect {
-    return if (id == id_refresh) .{ .x = W - pad - 56, .y = 14, .w = 28, .h = 28 } else .{ .x = W - pad - 24, .y = 14, .w = 28, .h = 28 };
-}
-
-fn hitAt(p: u.Point) i32 {
-    if (within(iconRect(id_refresh), p)) return id_refresh;
-    if (within(iconRect(id_close), p)) return id_close;
-    var i: usize = 0;
-    while (manager.slotAt(i) != null) : (i += 1) if (within(tabRect(i), p)) return @intCast(i);
-    return -1;
-}
-
-// Drawing
-
-fn drawRect(_: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
-    const pal = wnd.palette;
-    draw.fillRect(.{ .x = 0, .y = 0, .w = W, .h = H }, bg, 1);
-    draw.textMid("Usage", pad, 28, 200, 16, ink, .bold);
-    iconBtn(id_refresh, "arrow.clockwise");
-    iconBtn(id_close, "xmark");
-    var i: usize = 0;
-    while (manager.slotAt(i) != null) : (i += 1) {
-        const r = tabRect(i);
-        var nb: [64]u8 = undefined;
-        const on = i == sel;
-        if (on) draw.fillRound(r, 8, theme.Color.rgb(0xff, 0xff, 0xff), 0.14) else if (hot == @as(i32, @intCast(i))) draw.fillRound(r, 8, theme.Color.rgb(0xff, 0xff, 0xff), 0.07);
-        draw.textMid(tabName(&nb, i), r.x + 12, r.y + r.h / 2, r.w - 12, 12, if (on) ink else grey, .medium);
-    }
-    const s = manager.slotAt(sel) orelse {
-        draw.textMid("No usage is switched on. Turn on Usage rings in Settings > Agents.", pad, 120, W - 2 * pad, 12, grey, .regular);
-        return;
-    };
-    var y: f64 = tab_y + tab_h + 18;
-    y = drawHeader(s, y);
-    y = drawWindows(s, y, pal);
-    y = drawBreakdown(s, y);
-}
-
-fn iconBtn(id: i32, sym: [:0]const u8) void {
-    const r = iconRect(id);
-    if (hot == id) draw.fillRound(r, 8, theme.Color.rgb(0xff, 0xff, 0xff), 0.10);
-    draw.symbolAt(sym, r.x + r.w / 2, r.y + r.h / 2, 13, look.weight.regular, if (hot == id) ink else grey, 1);
-}
-
-fn drawHeader(s: Slot, y0: f64) f64 {
-    var nb: [64]u8 = undefined;
-    draw.providerMark(s.p, pad + 11, y0 + 14, 22, ink, agentbar.providerColor(s.p));
-    const a = manager.authOfSlot(s);
-    var mb: [96]u8 = undefined;
-    // An extra login's address is masked as in Settings.
-    const acct = if (a.status != .signed_in) "" else if (s.a > 0) @import("../agent/multi.zig").maskEmail(&mb, a.accountText()) else a.accountText();
-    const plan = manager.planOfSlot(s);
-    var sb: [160]u8 = undefined;
-    const sub = if (plan.len > 0 and acct.len > 0) (std.fmt.bufPrint(&sb, "{s} \u{b7} {s}", .{ plan, acct }) catch plan) else if (plan.len > 0) plan else acct;
-    if (sub.len > 0) {
-        draw.textMid(manager.slotName(&nb, s), pad + 32, y0 + 6, W - 2 * pad - 32, 14, ink, .semibold);
-        draw.textMid(sub, pad + 32, y0 + 22, W - 2 * pad - 32, 11, grey, .regular);
-    } else draw.textMid(manager.slotName(&nb, s), pad + 32, y0 + 14, W - 2 * pad - 32, 14, ink, .semibold);
-    return y0 + 40;
-}
-
-fn message(text: []const u8, y: f64) f64 {
-    const loading = std.mem.startsWith(u8, text, "Reading");
-    if (loading) draw.spinner(pad + 7, y + 10, 12, grey, if (overlay.reduceMotion()) 0 else @import("rowanim.zig").spinnerStep(u.nowMs()));
-    draw.textMid(text, pad + (if (loading) @as(f64, 20) else 0), y + 10, W - 2 * pad, 12, grey, .regular);
-    return y + 24;
-}
-
-fn drawWindows(s: Slot, y_in: f64, pal: theme.Palette) f64 {
-    var y = y_in;
-    const ms = manager.meterOfSlot(s);
-    const now = fsutil.now();
-    const w = W - 2 * pad;
-    if (ms.reading) |rd| {
-        if (rd.signed_out) return message(if (s.a > 0) notch.signInText(s) else "Signed out. Sign in from the account chip in the title row.", y);
-        if (rd.n == 0) return message("No plan limits to show", y);
-        const shown = @min(rd.n, 4);
-        for (rd.list()[0..shown], 0..) |win_, i| {
-            if (i > 0) y += 6;
-            var rb: [64]u8 = undefined;
-            const rt = notch.resetLine(&rb, win_.resets_at, now);
-            const rw = draw.textWidth(rt, 11, .regular);
-            draw.textMid(win_.text(), pad, y + 8, w - rw - 8, 12, ink, .semibold);
-            draw.textMid(rt, pad + w - rw, y + 8, rw + 2, 11, grey, .regular);
-            notch.bar(.{ .x = pad, .y = y + 20, .w = w, .h = 5 }, win_.used, pal);
-            var ub: [48]u8 = undefined;
-            const used = std.math.clamp(win_.used, 0, 100);
-            draw.textMid(std.fmt.bufPrint(&ub, "{d:.0}% used \u{b7} {d:.0}% left", .{ used, 100 - used }) catch "", pad, y + 38, w, 11, ink, .medium);
-            y += 46;
-        }
-        if (rd.n > shown) {
-            var mb: [32]u8 = undefined;
-            draw.textMid(std.fmt.bufPrint(&mb, "+{d} more limits in the agent", .{rd.n - shown}) catch "", pad, y + 6, w, 10, grey, .regular);
-            y += 16;
-        }
-        if (now - ms.at > meter.stale_secs) {
-            var sb: [40]u8 = undefined;
-            draw.textMid(std.fmt.bufPrint(&sb, "Last read {d} min ago", .{@divFloor(now - ms.at, 60)}) catch "", pad, y + 6, w, 11, grey, .regular);
-            y += 16;
-        }
-        return y + 6;
-    }
-    if (ms.busy) return message("Reading usage\u{2026}", y);
-    if (ms.failed) return message("Usage unavailable", y);
-    if (s.a > 0) switch (manager.authOfSlot(s).status) {
-        .signed_out => return message(notch.signInText(s), y),
-        .checking, .unknown => return message("Checking the sign-in\u{2026}", y),
-        .signed_in => {},
-    };
-    if (s.p == .kiro) return message("Not read yet. Kiro is read at most every 15 minutes, and a read can use credits.", y);
-    return message("Not read yet", y);
-}
-
-fn drawBreakdown(s: Slot, y_in: f64) f64 {
-    var y = y_in + 4;
-    const w = W - 2 * pad;
-    draw.fillRect(.{ .x = pad, .y = y, .w = w, .h = 1 }, theme.Color.rgb(0xff, 0xff, 0xff), 0.10);
-    y += 12;
-    const credits = s.p == .kiro;
-    draw.textMid("This Mac", pad, y + 8, 120, 13, ink, .semibold);
-    draw.textMid(if (credits) "credits used by Kiro sessions on this Mac" else "tokens used by sessions MeowTerm can see", pad + 70, y + 9, w - 70, 10, grey, .regular);
-    y += 24;
-    const snap = manager.tallyOf(s) orelse {
-        draw.textMid(if (manager.tallyBusy()) "Reading the session files\u{2026}" else "Not read yet. Press refresh.", pad, y + 8, w, 11, grey, .regular);
-        return y + 24;
-    };
-    // Column heads.
-    const c5 = pad + w - 80;
-    const cw = pad + w;
-    draw.textMid("Project", pad, y + 7, 100, 10, grey, .medium);
-    rightText("5 h", c5, y + 7, 10, grey);
-    rightText("Week", cw, y + 7, 10, grey);
-    y += 16;
-    var ab: [24]u8 = undefined;
-    if (snap.n == 0) {
-        draw.textMid(if (credits) "No Kiro credits used in the last 7 days." else "Nothing used in the last 7 days.", pad, y + 8, w, 11, grey, .regular);
-        y += 22;
-    }
-    for (snap.list()) |*r| {
-        draw.textClipped(r.text(), pad, y + 8, c5 - pad - 50, 11, if (std.mem.eql(u8, r.text(), "Other")) grey else ink, .regular);
-        rightText(tally.amountText(&ab, r.five, credits), c5, y + 8, 11, ink);
-        rightText(tally.amountText(&ab, r.week, credits), cw, y + 8, 11, ink);
-        y += 18;
-    }
-    draw.fillRect(.{ .x = pad, .y = y + 1, .w = w, .h = 1 }, theme.Color.rgb(0xff, 0xff, 0xff), 0.08);
-    y += 5;
-    draw.textMid("Total", pad, y + 8, 100, 11, ink, .semibold);
-    rightText(tally.amountText(&ab, snap.five, credits), c5, y + 8, 11, ink);
-    rightText(tally.amountText(&ab, snap.week, credits), cw, y + 8, 11, ink);
-    y += 22;
-    const exact = snap.five_exact and snap.week_exact;
-    draw.textMid(if (exact) "Windows start at the reset times above." else "No reset time read for a window: it covers the last 5 hours or 7 days.", pad, y + 6, w, 10, grey, .regular);
-    y += 22;
-    return drawOthers(s, snap, y);
-}
-
-fn rightText(t: []const u8, right: f64, cy: f64, size: f64, c: theme.Color) void {
-    const tw = draw.textWidth(t, size, .regular);
-    draw.textMid(t, right - tw, cy, tw + 4, size, c, .regular);
-}
-
-/// The account's percent in the 5-hour or the weekly window, by the label the agent gave it.
-fn accountPct(rd: *const meter.Reading, five: bool) ?f64 {
-    for (rd.list()) |*w| {
-        const l = w.text();
-        if (five and (std.mem.eql(u8, l, "Current session") or std.mem.eql(u8, l, "5-hour"))) return w.used;
-        if (!five and (std.mem.eql(u8, l, "All models") or std.mem.eql(u8, l, "Weekly"))) return w.used;
-    }
-    return null;
-}
-
-fn drawOthers(s: Slot, snap: *const tally.Snapshot, y_in: f64) f64 {
-    var y = y_in;
-    const w = W - 2 * pad;
-    draw.textMid("Other systems (estimate)", pad, y + 8, w, 13, ink, .semibold);
-    y += 24;
-    var lb: [140]u8 = undefined;
-    if (s.p == .kiro) {
-        draw.textWrapped("Not derivable. Kiro's limit is monthly and its credits per percent are unpublished, so the 5 h and week sums cannot be set against it.", .{ .x = pad, .y = y, .w = w, .h = 40 }, 11, grey, .regular);
-        return y + 44;
-    }
-    const ms = manager.meterOfSlot(s);
-    const rd: ?*const meter.Reading = if (ms.reading) |*r| r else null;
-    const p5: ?f64 = if (rd) |r| accountPct(r, true) else null;
-    const pw: ?f64 = if (rd) |r| accountPct(r, false) else null;
-    draw.textMid(tally.otherLine(&lb, "5 h", p5, snap.five, false), pad, y + 8, w, 11, ink, .regular);
-    y += 18;
-    draw.textMid(tally.otherLine(&lb, "Week", pw, snap.week, false), pad, y + 8, w, 11, ink, .regular);
-    y += 22;
-    draw.textWrapped("The account's numbers are percent and this Mac's are tokens. No provider publishes tokens per percent, so a session's percent is not shown, and the other systems' share appears only when this Mac used nothing.", .{ .x = pad, .y = y, .w = w, .h = 56 }, 10, grey, .regular);
-    return y + 58;
-}
-
-// Mouse and keys
-
 fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
-    const h = hitAt(pointOf(self, ev));
-    if (h != hot) {
-        hot = h;
-        u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
-    }
+    const h = over(self, ev);
+    if (h == hot) return;
+    hot = h;
+    refresh();
 }
 
-fn mouseExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
-    hot = -1;
-    u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
-}
-
-fn keyDown(_: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
-    if (u.obj(ev).getProperty(u16, "keyCode") == 53) if (win) |w| overlay.closePopover(w.ns);
+fn mouseExited(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    hot = false;
+    refresh();
 }
 
 fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
-    const w = win orelse return;
-    const h = hitAt(pointOf(self, ev));
-    if (h == id_close) return overlay.closePopover(w.ns);
-    if (h == id_refresh) {
-        if (manager.slotAt(sel)) |s| {
-            if (s.a > 0) manager.authRefreshFor(s, true);
-            manager.requestUsageFor(s);
-        }
-        manager.requestTally(true);
-        return u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+    if (over(self, ev)) readAgain();
+}
+
+fn readAgain() void {
+    ask(true);
+    refresh();
+}
+
+fn keyDown(_: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    switch (u.obj(ev).getProperty(u16, "keyCode")) {
+        53 => if (win) |w| overlay.closePopover(w.ns),
+        48 => {
+            ring = true;
+            refresh();
+        },
+        36, 49, 76 => if (ring) readAgain(),
+        else => {},
     }
-    if (h >= 0) {
-        sel = @intCast(h);
-        asking(sel);
-        u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+}
+
+/// "My login, 5 h 62 percent, resets 17:00, Week 38 percent, resets Mon".
+fn slotWords(s: Slot, buf: []u8) []const u8 {
+    var o = std.Io.Writer.fixed(buf);
+    o.writeAll(name(s)) catch {};
+    if (s.a > 0 and manager.loginBorrowed(s.a)) o.writeAll(", borrowed") catch {};
+    if (missing(s)) |t| {
+        o.print(", {s}", .{t}) catch {};
+        return o.buffered();
     }
+    for (manager.meterOfSlot(s).reading.?.list()) |w| {
+        var rb: [32]u8 = undefined;
+        o.print(", {s} {d:.0} percent", .{ uv.limitName(w.text(), false), std.math.clamp(w.used, 0, 100) }) catch {};
+        const r = resets(&rb, w);
+        if (r.len > 0) o.print(", {s}", .{r}) catch {};
+    }
+    return o.buffered();
+}
+
+var ax_title: [40]u8 = undefined;
+
+fn axLabel(_: u.Id, _: u.Sel) callconv(.c) u.Id {
+    return u.strn(title(&ax_title)).value;
+}
+
+fn axChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    const b = u.obj(self).getProperty(u.Rect, "bounds");
+    var specs: [max_slots + 2]a11y.Spec = undefined;
+    var words: [max_slots][240]u8 = undefined;
+    var slots: [max_slots]Slot = undefined;
+    const n = list(&slots);
+    specs[0] = .{ .role = a11y.roles.button, .label = "Read again", .rect = buttonRect(b.w), .selected = ring, .ident = "usage:read" };
+    const top = z(U.pad_y + U.head_h);
+    const h = (b.h - top) / @as(f64, @floatFromInt(n + 1));
+    for (slots[0..n], 0..) |s, i| specs[i + 1] = .{ .role = a11y.roles.text, .label = slotWords(s, &words[i]), .rect = .{ .x = 0, .y = top + h * @as(f64, @floatFromInt(i)), .w = b.w, .h = h } };
+    const now = sysmon.latest();
+    var mb: [64]u8 = undefined;
+    var lb: [80]u8 = undefined;
+    specs[n + 1] = .{ .role = a11y.roles.text, .label = std.fmt.bufPrint(&lb, "This Mac, {s}", .{uv.macText(&mb, now.cpu, now.mem_used, now.mem_total)}) catch "This Mac", .rect = .{ .x = 0, .y = b.h - z(U.pad_y + U.line_h), .w = b.w, .h = z(U.line_h) } };
+    return a11y.elements(u.obj(self), specs[0 .. n + 2]);
+}
+
+fn axPress(_: []const u8) void {
+    readAgain();
 }

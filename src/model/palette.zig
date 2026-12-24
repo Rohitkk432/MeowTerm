@@ -1,10 +1,11 @@
 //! The ranking behind the command palette (⌘K): tabs, actions and recent chats in one list. Pure Zig.
-//! Each kind forms a group. A group is capped, and groups are ordered by their best match, so the first row is the
-//! best result overall. An empty query keeps the fixed order: tabs, actions, chats.
+//! Rows form groups. A group is capped, and groups are ordered by their best match, so the first row is the best result
+//! overall. An empty query keeps the fixed order: the tabs that need you, the other tabs, actions, chats, folders. Rows of
+//! Settings stand among the actions, and only once something is typed.
 const std = @import("std");
 const fileindex = @import("fileindex.zig");
 
-pub const Kind = enum { tab, action, history, folder };
+pub const Kind = enum { tab, action, history, folder, setting };
 
 /// What the chips under the field narrow the list to (round 2, 3f-A). `all` is the plain palette.
 pub const Scope = enum {
@@ -37,9 +38,9 @@ pub const Scope = enum {
 
     fn takes(self: Scope, it: Item) bool {
         return switch (self) {
-            .all => it.kind != .folder,
+            .all => true,
             .tabs => it.kind == .tab,
-            .actions => it.kind == .action,
+            .actions => it.kind == .action or it.kind == .setting,
             .folders => it.kind == .folder,
             .needs => it.kind == .tab and it.state == .needs_you,
         };
@@ -88,11 +89,13 @@ fn stateMatch(needle: []const u8, st: State) bool {
 pub const Item = struct {
     kind: Kind,
     title: []const u8,
-    /// The secondary line: the agent, folder and state of a tab; the agent, folder and age of a chat.
+    /// The small second line: the folder of a tab or a chat, the page of a setting.
     detail: []const u8 = "",
-    /// The shortcut of an action.
+    /// Words that find the row but are not drawn: the agent and the login of a tab, the old name of an action.
+    also: []const u8 = "",
+    /// At the right end: the shortcut of an action or a tab, the age of a chat.
     key: []const u8 = "",
-    /// A tab id, an action code or an index into the chats of the palette, by kind.
+    /// A tab id, an action code, or an index into the chats, folders or settings, by kind.
     id: usize = 0,
     /// The agent state of a tab (the row shows its logo and a dot); `none` for everything else.
     state: State = .none,
@@ -103,20 +106,35 @@ const state_score: i32 = 1_000_000;
 
 pub const Hit = struct { item: usize, score: i32 };
 
-pub const group_cap = [_]usize{ 8, 8, 6, 40 };
-const kinds = [_]Kind{ .tab, .action, .history, .folder };
+/// The groups in their fixed order.
+pub const Group = enum { needs_you, tabs, actions, chats, folders };
+const group_n = @typeInfo(Group).@"enum".field_names.len;
+/// The most rows of each group while nothing is typed, and while something is.
+const caps_empty = [group_n]usize{ 8, 8, 8, 6, 6 };
+const caps_typed = [group_n]usize{ 8, 8, 12, 6, 6 };
+
+pub fn groupOf(it: Item) Group {
+    return switch (it.kind) {
+        .tab => if (it.state == .needs_you) .needs_you else .tabs,
+        .action, .setting => .actions,
+        .history => .chats,
+        .folder => .folders,
+    };
+}
+
 /// A narrowed list shows this many rows of its one group.
-const scoped_cap: usize = 40;
+const scoped_cap: usize = 200;
 
 /// What a match on the secondary line is worth against one on the title.
 const detail_penalty: i32 = 800;
 
-pub fn sectionName(k: Kind) []const u8 {
-    return switch (k) {
-        .tab => "Tabs",
-        .action => "Actions",
-        .history => "History",
-        .folder => "Folders",
+pub fn sectionName(g: Group, typed: bool) []const u8 {
+    return switch (g) {
+        .needs_you => "Needs you",
+        .tabs => if (typed) "Tabs" else "Recent tabs",
+        .actions => "Actions",
+        .chats => "Chats",
+        .folders => "Folders",
     };
 }
 
@@ -132,10 +150,13 @@ pub fn compact(query: []const u8, buf: []u8) []const u8 {
 
 fn score(needle: []const u8, it: Item) ?i32 {
     if (it.kind == .tab and stateMatch(needle, it.state)) return state_score;
-    const t = fileindex.fuzzy(needle, it.title);
-    const d: ?i32 = if (it.detail.len > 0) (if (fileindex.fuzzy(needle, it.detail)) |s| s - detail_penalty else null) else null;
-    if (t) |a| return if (d) |b| @max(a, b) else a;
-    return d;
+    var best: ?i32 = fileindex.fuzzy(needle, it.title);
+    for ([_][]const u8{ it.detail, it.also }) |text| {
+        if (text.len == 0) continue;
+        const d = (fileindex.fuzzy(needle, text) orelse continue) - detail_penalty;
+        best = if (best) |b| @max(b, d) else d;
+    }
+    return best;
 }
 
 /// Fills `out` with the rows to show, group by group, best first inside each group.
@@ -143,20 +164,20 @@ pub fn rank(gpa: std.mem.Allocator, items: []const Item, query: []const u8, out:
     return rankIn(gpa, items, .all, query, out);
 }
 
-/// `rank` for one scope: only the items the chip takes, up to 40 of them.
+/// `rank` for one scope: only the items the chip takes, capped only to keep the list finite.
 pub fn rankIn(gpa: std.mem.Allocator, items: []const Item, scope: Scope, query: []const u8, out: *std.ArrayList(Hit)) !void {
     out.clearRetainingCapacity();
     var nb: [fileindex.max_query]u8 = undefined;
     const needle = compact(query, &nb);
-    var best: [4]i32 = .{ std.math.minInt(i32), std.math.minInt(i32), std.math.minInt(i32), std.math.minInt(i32) };
-    var first: [4]usize = undefined;
-    var counts: [4]usize = .{ 0, 0, 0, 0 };
+    var best: [group_n]i32 = @splat(std.math.minInt(i32));
+    var counts: [group_n]usize = @splat(0);
     // Group by group into `out`; remember where each group starts so the groups can be put in order afterwards.
-    var start: [4]usize = undefined;
-    for (kinds, 0..) |k, gi| {
+    var start: [group_n]usize = undefined;
+    for (0..group_n) |gi| {
         start[gi] = out.items.len;
         for (items, 0..) |it, i| {
-            if (it.kind != k or !scope.takes(it)) continue;
+            if (@backingInt(groupOf(it)) != gi or !scope.takes(it)) continue;
+            if (needle.len == 0 and it.kind == .setting and scope == .all) continue;
             const s = if (needle.len == 0) 0 else (score(needle, it) orelse continue);
             try out.append(gpa, .{ .item = i, .score = s });
         }
@@ -166,21 +187,22 @@ pub fn rankIn(gpa: std.mem.Allocator, items: []const Item, scope: Scope, query: 
                 return a.score > b.score or (a.score == b.score and a.item < b.item);
             }
         }.lt);
-        counts[gi] = @min(slice.len, if (scope == .all) group_cap[gi] else scoped_cap);
+        counts[gi] = @min(slice.len, if (scope != .all) scoped_cap else if (needle.len == 0) caps_empty[gi] else caps_typed[gi]);
         if (slice.len > 0) best[gi] = slice[0].score;
         out.shrinkRetainingCapacity(start[gi] + counts[gi]);
     }
     if (needle.len == 0) return;
     // Groups by best score; a tie keeps the fixed order.
-    for (0..4) |i| first[i] = i;
-    std.mem.sort(usize, &first, best, struct {
-        fn lt(b: [4]i32, x: usize, y: usize) bool {
+    var order: [group_n]usize = undefined;
+    for (&order, 0..) |*o, i| o.* = i;
+    std.mem.sort(usize, &order, best, struct {
+        fn lt(b: [group_n]i32, x: usize, y: usize) bool {
             return b[x] > b[y] or (b[x] == b[y] and x < y);
         }
     }.lt);
     var sorted: std.ArrayList(Hit) = .empty;
     defer sorted.deinit(gpa);
-    for (first) |gi| try sorted.appendSlice(gpa, out.items[start[gi]..][0..counts[gi]]);
+    for (order) |gi| try sorted.appendSlice(gpa, out.items[start[gi]..][0..counts[gi]]);
     out.clearRetainingCapacity();
     try out.appendSlice(gpa, sorted.items);
 }
@@ -263,7 +285,7 @@ test "a prefix picks the scope and the rest is the query" {
     try std.testing.expectEqual(Scope.all, Scope.needs.next());
 }
 
-test "a scope lists only what its chip takes, and folders stay out of the plain list" {
+test "a scope lists only what its chip takes" {
     const gpa = std.testing.allocator;
     const items = [_]Item{
         .{ .kind = .tab, .title = "api", .state = .needs_you },
@@ -274,7 +296,7 @@ test "a scope lists only what its chip takes, and folders stay out of the plain 
     var out: std.ArrayList(Hit) = .empty;
     defer out.deinit(gpa);
     try rankIn(gpa, &items, .all, "", &out);
-    try std.testing.expectEqual(@as(usize, 3), out.items.len);
+    try std.testing.expectEqual(@as(usize, 4), out.items.len);
     try rankIn(gpa, &items, .needs, "", &out);
     try std.testing.expectEqual(@as(usize, 1), out.items.len);
     try std.testing.expectEqual(@as(usize, 0), out.items[0].item);
@@ -283,4 +305,28 @@ test "a scope lists only what its chip takes, and folders stay out of the plain 
     try std.testing.expectEqual(@as(usize, 3), out.items[0].item);
     try rankIn(gpa, &items, .actions, "", &out);
     try std.testing.expectEqual(@as(usize, 1), out.items.len);
+}
+
+test "settings are found by typing, under their page and among the actions" {
+    const gpa = std.testing.allocator;
+    const items = [_]Item{
+        .{ .kind = .action, .title = "Split right" },
+        .{ .kind = .setting, .title = "Split panes: dim unfocused", .detail = "Settings \u{203A} Tabs & sidebar" },
+        .{ .kind = .history, .title = "Split the settings page model" },
+        .{ .kind = .tab, .title = "api", .state = .needs_you, .also = "Claude" },
+        .{ .kind = .tab, .title = "web" },
+    };
+    var out: std.ArrayList(Hit) = .empty;
+    defer out.deinit(gpa);
+    try rank(gpa, &items, "", &out);
+    // The tab that needs you leads, and the setting is not listed.
+    try std.testing.expectEqual(@as(usize, 4), out.items.len);
+    try std.testing.expectEqual(@as(usize, 3), out.items[0].item);
+    try rank(gpa, &items, "split", &out);
+    try std.testing.expectEqual(@as(usize, 3), out.items.len);
+    try std.testing.expectEqual(Group.actions, groupOf(items[out.items[0].item]));
+    try std.testing.expectEqual(Group.actions, groupOf(items[out.items[1].item]));
+    // A word that is not drawn still finds the row.
+    try rank(gpa, &items, "claude", &out);
+    try std.testing.expectEqual(@as(usize, 3), out.items[0].item);
 }

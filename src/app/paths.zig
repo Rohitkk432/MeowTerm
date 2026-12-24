@@ -42,13 +42,6 @@ pub fn snippetsFile(buf: []u8) ?[:0]const u8 {
     return std.fmt.bufPrintSentinel(buf, "{s}/.config/meowterm/snippets.toml", .{home()}, 0) catch null;
 }
 
-/// `~/.config/meowterm/settings-folds.txt`: which Settings sections are open, one word each. UI state, not a setting.
-pub fn foldsFile(buf: []u8) ?[:0]const u8 {
-    if (override) |d| return std.fmt.bufPrintSentinel(buf, "{s}/settings-folds.txt", .{d}, 0) catch null;
-    if (std.c.getenv("XDG_CONFIG_HOME")) |x| return std.fmt.bufPrintSentinel(buf, "{s}/meowterm/settings-folds.txt", .{std.mem.span(x)}, 0) catch null;
-    return std.fmt.bufPrintSentinel(buf, "{s}/.config/meowterm/settings-folds.txt", .{home()}, 0) catch null;
-}
-
 /// `~/.config/meowterm/first-run-done`: exists once the first-run welcome was dismissed. Never in the Ghostty config.
 pub fn firstRunFile(buf: []u8) ?[:0]const u8 {
     if (override) |d| return std.fmt.bufPrintSentinel(buf, "{s}/first-run-done", .{d}, 0) catch null;

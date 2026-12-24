@@ -10,7 +10,8 @@ const look = @import("look.zig");
 const draw = @import("draw.zig");
 const overlay = @import("overlay.zig");
 const wnd = @import("window.zig");
-const lay = @import("overlay_layout.zig");
+const a11y = @import("a11y.zig");
+const pk = @import("panelkeys.zig");
 const manager = @import("../agent/manager.zig");
 const auth = @import("../agent/auth.zig");
 const state = @import("../agent/state.zig");
@@ -26,6 +27,7 @@ var view: ?objc.Object = null;
 var win: ?*Win = null;
 var prov: manager.Provider = .claude;
 var hot: i32 = -1;
+var at: i32 = pk.none;
 
 const id_close: i32 = 0;
 const id_signin: i32 = 1;
@@ -51,7 +53,12 @@ pub fn show(w: *Win, p: manager.Provider) void {
             .{ "keyDown:", keyDown },
             .{ "acceptsFirstResponder", yes },
             .{ "acceptsFirstMouse:", yesArg },
+            .{ "isAccessibilityElement", yes },
+            .{ "accessibilityRole", a11y.roleGroup },
+            .{ "accessibilityLabel", axLabel },
+            .{ "accessibilityChildren", axChildren },
         }, null);
+        a11y.registerPress("account:", axPressed);
         break :blk view_class.?;
     };
     win = w;
@@ -64,9 +71,8 @@ pub fn show(w: *Win, p: manager.Provider) void {
     v.msgSend(void, "addTrackingArea:", .{area.value});
     area.msgSend(void, "release", .{}); // the view keeps its own reference
     view = v;
-    const hb = overlay.hostFor(w.ns) orelse return;
-    const r = lay.centered(W, H, overlay.hostBounds(hb));
-    if (!overlay.showPopover(w.ns, v, r, true, v.value, closed)) closed(v.value);
+    at = pk.none;
+    if (!pk.show(w.ns, v, W, H, closed)) closed(v.value);
 }
 
 fn closed(ctx: ?*anyopaque) void {
@@ -157,6 +163,7 @@ fn drawRect(_: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const cr = rect(id_close);
     if (hot == id_close) draw.fillRound(cr, look.radius.control, p.surface_hover, 0.8);
     draw.textMid("Close", cr.x + btn_pad, cr.y + cr.h / 2, cr.w, look.font.label, p.secondary, .medium);
+    pk.ring(&stops(), at);
 }
 
 fn dotColor(s: auth.Status) @import("theme.zig").Color {
@@ -191,12 +198,47 @@ fn mouseExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
 }
 
 fn keyDown(_: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
-    if (u.obj(ev).getProperty(u16, "keyCode") == 53) if (win) |w| overlay.closePopover(w.ns);
+    if (u.obj(ev).getProperty(u16, "keyCode") == 53) {
+        if (win) |w| overlay.closePopover(w.ns);
+        return;
+    }
+    switch (pk.key(ev, &stops(), &at)) {
+        .press => click(at),
+        else => refresh(),
+    }
+}
+
+/// The buttons from the left, for the keyboard and VoiceOver.
+fn stops() [3]pk.Stop {
+    return .{
+        .{ .id = id_signin, .label = signinLabel(), .rect = rect(id_signin) },
+        .{ .id = id_check, .label = "Check again", .rect = rect(id_check) },
+        .{ .id = id_close, .label = "Close", .rect = rect(id_close) },
+    };
+}
+
+fn axLabel(_: u.Id, _: u.Sel) callconv(.c) u.Id {
+    const s = manager.authOf(prov);
+    var b: [240]u8 = undefined;
+    return u.strn(std.fmt.bufPrint(&b, "{s} account, {s} {s}", .{ state.nameOf(prov), statusWord(s), if (s.status == .signed_in) s.accountText() else "" }) catch "Account").value;
+}
+
+fn axChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    return pk.children(self, "account:", &stops());
+}
+
+fn axPressed(rest: []const u8) void {
+    click(pk.idOf(rest));
 }
 
 fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    at = pk.none;
+    click(hitAt(pointOf(self, ev)));
+}
+
+fn click(id: i32) void {
     const w = win orelse return;
-    switch (hitAt(pointOf(self, ev))) {
+    switch (id) {
         id_close => overlay.closePopover(w.ns),
         id_signin => {
             const p = prov;
@@ -205,22 +247,10 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
         },
         id_check => {
             manager.authRefresh(prov, true);
-            u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+            refresh();
         },
         else => {},
     }
-}
-
-/// The text of a chip's tooltip: the agent and its state.
-pub fn tipText(buf: []u8, p: manager.Provider) []const u8 {
-    const s = manager.authOf(p);
-    const name = state.nameOf(p);
-    return switch (s.status) {
-        .signed_in => if (s.account_len > 0) (std.fmt.bufPrint(buf, "{s}: signed in\n{s}", .{ name, s.accountText() }) catch name) else (std.fmt.bufPrint(buf, "{s}: signed in", .{name}) catch name),
-        .signed_out => std.fmt.bufPrint(buf, "{s}: signed out. Click to sign in.", .{name}) catch name,
-        .checking => std.fmt.bufPrint(buf, "{s}: checking\u{2026}", .{name}) catch name,
-        .unknown => std.fmt.bufPrint(buf, "{s}: sign-in state unknown. Click for details.", .{name}) catch name,
-    };
 }
 
 pub fn providerLabel(p: manager.Provider) []const u8 {

@@ -564,11 +564,11 @@ pub fn openFilter(ctx: ?*anyopaque) void {
     bar.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(d))));
     const f = text_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = c.z(look.space.lg) + c.z(20), .y = (c.z(bar_h) - c.z(18)) / 2, .w = w - c.z(look.space.lg) - c.z(20) - c.z(30), .h = c.z(18) }});
     f.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(d))));
-    f.msgSend(void, "setPlaceholderString:", .{u.str("Filter keys and values").value});
     f.msgSend(void, "setBezeled:", .{false});
     f.msgSend(void, "setDrawsBackground:", .{false});
     f.msgSend(void, "setFocusRingType:", .{@as(u64, 1)});
     f.msgSend(void, "setFont:", .{c.sysFont(c.z(look.font.body), false, false).value});
+    draw.placeholder(f, "Filter keys and values", window.palette);
     f.msgSend(void, "setTextColor:", .{draw.col(c.pal().text, 1).value});
     f.msgSend(void, "setDelegate:", .{field_delegate.?.value});
     bar.msgSend(void, "addSubview:", .{f.value});

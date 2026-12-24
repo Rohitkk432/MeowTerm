@@ -28,8 +28,9 @@ pub const Setup = enum {
     phone_found,
     paired,
 
-    /// From here the phone can pair: the chip is "ready" (or "connected").
-    pub fn isReady(self: Setup) bool {
+    /// The Mac's side is up, so a pairing code can be shown. The remote as a whole is ready only when all five steps are done
+    /// (`doneCount`).
+    pub fn canPair(self: Setup) bool {
         return self == .ready or self == .phone_found or self == .paired;
     }
 
@@ -123,28 +124,58 @@ pub fn next(in: Inputs) Setup {
     return .ready;
 }
 
-/// The five row marks of a state (spec 8). Row 3 ("on your phone") is `done` when the person marked it by hand.
-pub fn marks(s: Setup, run: bool, phone_marked: bool, pairing_shown: bool, devices: u32) [5]Step {
-    var m: [5]Step = switch (s) {
-        .off => .{ .unknown, .unknown, .unknown, .unknown, .unknown },
-        .checking, .downloading, .installing, .connecting => .{ .busy, .unknown, .unknown, .unknown, .unknown },
-        .no_tailscale, .not_running, .stopped, .signed_out, .needs_approval => .{ .todo, .unknown, .unknown, .unknown, .unknown },
-        .dl_failed => .{ .failed, .unknown, .unknown, .unknown, .unknown },
-        .serve_confirm => .{ .done, .todo, .unknown, .unknown, .unknown },
-        .serving => .{ .done, .busy, .unknown, .unknown, .unknown },
-        .serve_failed, .https_off => .{ .done, .failed, .unknown, .unknown, .unknown },
-        .port_busy => .{ .done, .unknown, .unknown, .unknown, .unknown },
-        .ready => .{ .done, .done, .unknown, .todo, .unknown },
-        .phone_found => .{ .done, .done, .done, .todo, .unknown },
-        .paired => .{ .done, .done, .done, .done, .done },
+pub const step_count = 5;
+
+/// The five steps, in the order the card shows them.
+pub const step_titles = [step_count][]const u8{ "Tailscale is on this Mac", "This Mac is signed in", "Sign in on your phone", "Share MeowTerm on your network", "Scan the code with your phone" };
+
+/// How far each step is. Every place that says how ready the remote is (card, chip, Settings) reads this one answer.
+/// `phone` is true when a phone of this person is on the network or the person marked the step by hand. `run` false means that
+/// MeowTerm does not run Tailscale, so sharing counts as done only once a phone has come through it.
+pub fn marks(s: Setup, run: bool, phone: bool, devices: u32) [step_count]Step {
+    var m: [step_count]Step = @splat(.unknown);
+    if (s == .off) return m;
+    m[0] = switch (s) {
+        .checking, .downloading, .installing => .busy,
+        .no_tailscale => .todo,
+        .dl_failed => .failed,
+        else => .done,
     };
-    if (s.isReady()) {
-        if (phone_marked) m[2] = .done;
-        if (pairing_shown) m[3] = .done;
-        if (devices > 0) m[4] = .done;
-        if (!run) m[1] = .unknown;
-    }
+    if (m[0] == .done) m[1] = switch (s) {
+        .not_running, .stopped, .signed_out, .needs_approval => .todo,
+        .connecting => .busy,
+        else => .done,
+    };
+    if (phone or devices > 0) m[2] = .done else if (m[1] == .done) m[2] = .todo;
+    if (m[1] == .done) m[3] = switch (s) {
+        .serving => .busy,
+        .serve_failed, .https_off, .port_busy => .failed,
+        .serve_confirm => .todo,
+        else => if (run or devices > 0) .done else .todo,
+    };
+    if (devices > 0) m[4] = .done else if (m[3] == .done) m[4] = .todo;
     return m;
+}
+
+pub fn doneCount(m: [step_count]Step) usize {
+    var n: usize = 0;
+    for (m) |x| n += @intFromBool(x == .done);
+    return n;
+}
+
+/// The one step the card has open: what failed, else what runs, else the first that is not done. Null when all are done.
+pub fn currentStep(m: [step_count]Step) ?usize {
+    for ([_]Step{ .failed, .busy }) |k| for (m, 0..) |x, i| if (x == k) return i;
+    for (m, 0..) |x, i| if (x != .done) return i;
+    return null;
+}
+
+/// "2 of 5 done", "Ready" or "Off", for the card, the menu and Settings.
+pub fn progressText(buf: []u8, enabled: bool, m: [step_count]Step) []const u8 {
+    if (!enabled) return "Off";
+    const n = doneCount(m);
+    if (n == step_count) return "Ready";
+    return std.fmt.bufPrint(buf, "{d} of 5 done", .{n}) catch "Setup not finished";
 }
 
 pub const DetailKind = enum { none, info, warn, danger, cmd, progress, qr };
@@ -158,12 +189,12 @@ pub fn detailOf(s: Setup, run: bool, have_link: bool) Detail {
         .downloading => .{ .kind = .progress, .after = 0 },
         .dl_failed => .{ .kind = .danger, .after = 0 },
         .installing => .{ .kind = .info, .after = 0 },
-        .signed_out => if (have_link) .{ .kind = .qr, .after = 0 } else .{},
-        .serve_confirm => .{ .kind = .cmd, .after = 1 },
-        .serve_failed => .{ .kind = .danger, .after = 1 },
-        .https_off => .{ .kind = .warn, .after = 1 },
-        .port_busy => .{ .kind = .danger, .after = 0 },
-        .ready, .phone_found, .paired => if (run) .{} else .{ .kind = .cmd, .after = 1 },
+        .signed_out => if (have_link) .{ .kind = .qr, .after = 1 } else .{},
+        .serve_confirm => .{ .kind = .cmd, .after = 3 },
+        .serve_failed => .{ .kind = .danger, .after = 3 },
+        .https_off => .{ .kind = .warn, .after = 3 },
+        .port_busy => .{ .kind = .danger, .after = 3 },
+        .ready, .phone_found, .paired => if (run) .{} else .{ .kind = .cmd, .after = 3 },
         else => .{},
     };
 }
@@ -224,7 +255,7 @@ pub const Actions = struct {
     list: [4]Action = undefined,
     n: usize = 0,
 
-    fn of(a: []const Action) Actions {
+    pub fn of(a: []const Action) Actions {
         var r = Actions{};
         for (a) |x| {
             r.list[r.n] = x;
@@ -266,25 +297,6 @@ pub fn actionsOf(s: Setup, c: ActionCtx) Actions {
         .serve_failed => Actions.of(&.{ .try_link, .copy_command }),
         .port_busy => Actions.of(&.{ .open_settings, .recheck }),
         .ready, .phone_found, .paired => Actions.of(&.{ .show_code, .recheck, .settings, .pause }),
-    };
-}
-
-/// The label at the right of the card's title (spec 6.3). `paired` and `port_busy` are drawn from the chip label instead.
-pub fn headerRight(s: Setup) []const u8 {
-    return switch (s) {
-        .off => "Off",
-        .checking => "Checking\u{2026}",
-        .no_tailscale, .not_running, .stopped, .signed_out, .needs_approval, .serve_confirm => "Setup not finished",
-        .downloading => "Downloading",
-        .installing => "Waiting for the installer",
-        .connecting => "Connecting\u{2026}",
-        .serving => "Linking\u{2026}",
-        .ready, .phone_found => "Ready, waiting for a phone",
-        .paired => "",
-        .port_busy => "",
-        .serve_failed => "Link failed",
-        .https_off => "HTTPS is off in Tailscale",
-        .dl_failed => "Download failed",
     };
 }
 
@@ -649,20 +661,35 @@ test "next: with remote-tailscale-run off nothing but the file check is used" {
 
 test "marks, details and actions exist for every state" {
     for (std.enums.values(Setup)) |s| {
-        const m = marks(s, true, false, false, 0);
-        try std.testing.expectEqual(@as(usize, 5), m.len);
+        const m = marks(s, true, false, 0);
         const a = actionsOf(s, .{});
         try std.testing.expect(a.n >= 1 and a.n <= 4);
-        _ = headerRight(s);
         const d = detailOf(s, true, true);
-        try std.testing.expect(d.after <= 1);
+        // A block belongs to the open step.
+        if (d.kind != .none) try std.testing.expectEqual(@as(?usize, d.after), currentStep(marks(s, true, true, 0)));
+        // Nothing but a paired phone makes the remote ready.
+        try std.testing.expect(doneCount(m) < step_count);
     }
-    try std.testing.expectEqual(Step.failed, marks(.dl_failed, true, false, false, 0)[0]);
-    try std.testing.expectEqual(Step.done, marks(.ready, true, true, true, 1)[2]);
-    try std.testing.expectEqual(Step.done, marks(.ready, true, true, true, 1)[4]);
-    try std.testing.expectEqual(Step.busy, marks(.serving, true, false, false, 0)[1]);
-    try std.testing.expect(!Setup.serve_confirm.isReady() and Setup.paired.isReady());
+    try std.testing.expect(!Setup.serve_confirm.canPair() and Setup.paired.canPair());
     try std.testing.expect(Setup.signed_out.polls() and !Setup.serve_confirm.polls() and !Setup.ready.polls());
+}
+
+test "progress is counted from the steps" {
+    var b: [80]u8 = undefined;
+    // Tailscale runs and shares, but no phone has signed in: three of five, and not "ready".
+    const up = marks(.ready, true, false, 0);
+    try std.testing.expectEqualStrings("3 of 5 done", progressText(&b, true, up));
+    const all = marks(.paired, true, false, 1);
+    try std.testing.expectEqualStrings("Ready", progressText(&b, true, all));
+    try std.testing.expectEqualStrings("Off", progressText(&b, false, all));
+    // A failure is the open step even when an earlier one is not done.
+    try std.testing.expectEqual(@as(?usize, 3), currentStep(marks(.serve_failed, true, false, 0)));
+    try std.testing.expectEqual(@as(?usize, 0), currentStep(marks(.dl_failed, true, false, 0)));
+    // MeowTerm does not run Tailscale: sharing is known to work only once a phone came through.
+    try std.testing.expectEqual(Step.todo, marks(.ready, false, true, 0)[3]);
+    try std.testing.expectEqual(Step.done, marks(.paired, false, true, 1)[3]);
+    // A paired phone stays paired while Tailscale is off.
+    try std.testing.expectEqual(Step.done, marks(.stopped, true, false, 1)[4]);
 }
 
 test "parseStatus: the real output with the VPN off" {

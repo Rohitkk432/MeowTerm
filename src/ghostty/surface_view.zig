@@ -174,6 +174,21 @@ pub const Surface = struct {
         _ = c.ghostty_surface_key(h, input);
     }
 
+    /// Presses the key of one digit or lower-case letter that answers a question. `sendText` pastes, and a menu may ignore a paste.
+    pub fn pressChar(self: *Surface, ch: u8) void {
+        const h = self.handle orelse return;
+        const text = [_:0]u8{ch};
+        var input = std.mem.zeroes(c.ghostty_input_key_s);
+        input.keycode = keyOf(ch) orelse return;
+        input.unshifted_codepoint = ch;
+        input.text = &text;
+        input.action = c.GHOSTTY_ACTION_PRESS;
+        _ = c.ghostty_surface_key(h, input);
+        input.text = null;
+        input.action = c.GHOSTTY_ACTION_RELEASE;
+        _ = c.ghostty_surface_key(h, input);
+    }
+
     /// Types what pasteboard `pb` holds, as a drop on this terminal does (see `dropText`), and focuses it. Returns the
     /// text typed, owned by the caller (the E2E `test.drop` reports it); null when nothing was typed.
     pub fn drop(self: *Surface, pb: objc.Object) ?[]u8 {
@@ -464,6 +479,24 @@ fn eventText(ev: objc.Object, flags: u64) ?[]const u8 {
         if (first >= 0xF700 and first <= 0xF8FF) return null;
     }
     return t;
+}
+
+/// The macOS virtual key of the characters `pressChar` can press: the digits 1 to 9, y and n.
+fn keyOf(ch: u8) ?u32 {
+    return switch (ch) {
+        '1' => 18,
+        '2' => 19,
+        '3' => 20,
+        '4' => 21,
+        '5' => 23,
+        '6' => 22,
+        '7' => 26,
+        '8' => 28,
+        '9' => 25,
+        'y' => 16,
+        'n' => 45,
+        else => null,
+    };
 }
 
 fn sendKey(s: *Surface, action: c.ghostty_input_action_e, ev: objc.Object, translation: objc.Object, text: ?[]const u8, composing: bool) void {
@@ -861,4 +894,10 @@ fn doCommandBySelector(_: u.Id, _: u.Sel, _: u.Sel) callconv(.c) void {}
 fn clearTexts(self: *Surface) void {
     for (self.texts.items) |t| gpa.free(t);
     self.texts.clearRetainingCapacity();
+}
+
+test "every character that answers a question has its own key" {
+    const chars = "123456789yn";
+    for (chars, 0..) |a, i| for (chars[0..i]) |b| try std.testing.expect(keyOf(a).? != keyOf(b).?);
+    try std.testing.expectEqual(null, keyOf('0'));
 }

@@ -2,6 +2,7 @@
 //! the accent is a fixed teal hue solved against the theme background, and surfaces are the background tinted with that
 //! teal. The inputs come from the loaded Ghostty config (runtime.themePalette), never from a second theme-file parser.
 const std = @import("std");
+const builtin = @import("../model/builtin_theme.zig");
 
 pub const Color = struct {
     r: f64,
@@ -118,6 +119,8 @@ pub const Palette = struct {
     /// The reference design's `Roles` (Appearance.swift:62-71): each from a plain ANSI colour of the theme.
     success: Color,
     warning: Color,
+    /// The state colour of a working agent. The accent, except where the accent is close to the warning colour.
+    working: Color,
     keyword: Color,
     type_: Color,
     string: Color,
@@ -150,6 +153,7 @@ pub const Palette = struct {
             .is_light = light,
             .success = clamp(ansi[2], bg, fg, 4.5),
             .warning = clamp(ansi[3], bg, fg, 4.5),
+            .working = accent,
             .keyword = ansi[5],
             .type_ = ansi[6],
             .string = ansi[2],
@@ -159,25 +163,29 @@ pub const Palette = struct {
     }
 };
 
-/// K2 Midnight Ink (dark): the chrome colours of the mock scheme on top of a palette derived from the ink terminal colours.
-/// The ground behind the sidebar is #0d1017, the terminal card #151a24.
-pub fn ink(base: Palette) Palette {
+/// The chrome colours of a built-in pair (model/builtin_theme.zig) on top of the palette derived from its terminal colours.
+pub fn paint(base: Palette, k: builtin.Chrome) Palette {
     var p = base;
-    const ground = Color.rgb(0x0d, 0x10, 0x17);
-    p.backdrop = ground;
-    p.sidebar = ground;
-    p.surface = Color.rgb(0x18, 0x1e, 0x2b);
-    p.surface_raised = Color.rgb(0x23, 0x2c, 0x3f);
-    p.surface_hover = p.surface.mix(0.5, p.surface_raised);
-    p.secondary = Color.rgb(0xae, 0xb7, 0xcb);
-    p.tertiary = Color.rgb(0x88, 0x92, 0xaa);
-    p.accent = Color.rgb(0x7a, 0xa2, 0xff);
-    p.accent_fg = Color.rgb(0x0b, 0x14, 0x12);
-    p.warning = Color.rgb(0xf2, 0xc3, 0x6b);
-    p.success = Color.rgb(0x7f, 0xd6, 0x9a);
-    p.danger = Color.rgb(0xff, 0x7f, 0x93);
+    p.backdrop = of(k.ground);
+    p.sidebar = p.backdrop;
+    p.surface = of(k.surface);
+    p.surface_raised = of(k.raised);
+    p.surface_hover = of(k.hover);
+    p.secondary = of(k.secondary);
+    p.tertiary = of(k.tertiary);
+    p.accent = of(k.accent);
+    p.accent_fg = of(k.accent_fg);
+    p.working = of(k.working);
+    p.warning = of(k.warning);
+    p.success = of(k.success);
+    p.danger = of(k.danger);
     p.group[7] = p.secondary;
     return p;
+}
+
+/// A colour of the theme model (`builtin_theme.Rgb`) as a drawing colour.
+pub fn of(c: anytype) Color {
+    return Color.rgb(c.r, c.g, c.b);
 }
 
 /// S1: one ground for the sidebar and the gaps. A custom theme's own sidebar colour is the ground; otherwise it is the
@@ -198,17 +206,6 @@ test "calm ground is one colour for the sidebar and the backdrop" {
     var own = base;
     own.sidebar = Color.rgb(0x10, 0x10, 0x20);
     try std.testing.expectEqual(own.sidebar, calmGround(own, true).backdrop);
-}
-
-test "Midnight Ink text reads at 4.5 on the card and on the ground" {
-    var ansi: [16]Color = undefined;
-    for (&ansi) |*c| c.* = Color.rgb(0x80, 0x80, 0x80);
-    const p = ink(Palette.derive(Color.rgb(0x15, 0x1a, 0x24), Color.rgb(0xe8, 0xec, 0xf6), &ansi));
-    for ([_]Color{ p.background, p.sidebar }) |bg| {
-        for ([_]Color{ p.text, p.secondary, p.tertiary, p.accent, p.warning, p.success, p.danger }) |fg| try std.testing.expect(ratio(fg, bg) >= 4.5);
-    }
-    try std.testing.expect(ratio(p.accent_fg, p.accent) >= 4.5);
-    try std.testing.expect(p.sidebar.luminance() < p.background.luminance());
 }
 
 test "violet-reverie derives the expected sidebar colors" {

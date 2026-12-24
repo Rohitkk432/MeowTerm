@@ -8,6 +8,7 @@ const objc = u.objc;
 const look = @import("look.zig");
 const draw = @import("draw.zig");
 const overlay = @import("overlay.zig");
+const a11y = @import("a11y.zig");
 const wnd = @import("window.zig");
 const lay = @import("overlay_layout.zig");
 const theme = @import("theme.zig");
@@ -22,12 +23,12 @@ const rs = @import("../model/remote_setup.zig");
 const downloader = @import("../app/downloader.zig");
 
 const Win = wnd.Win;
-const W: f64 = 500;
+const W: f64 = 460;
 const pad: f64 = 20;
 const btn_h: f64 = 30;
 const btn_pad: f64 = 14;
 
-const Mode = enum { setup, pair, bang, welcome };
+const Mode = enum { setup, pair, bang };
 
 var view_class: ?objc.Class = null;
 var view: ?objc.Object = null;
@@ -45,8 +46,8 @@ var copied_until: i64 = 0;
 
 const Id = struct {
     const close: i32 = 1;
-    const get_started: i32 = 14;
-    const what: i32 = 15;
+    /// "Show how" on the phone step.
+    const how: i32 = 14;
     const copy_serve: i32 = 2;
     const mark_phone: i32 = 3;
     const show_code: i32 = 4;
@@ -77,7 +78,11 @@ fn yesArg(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) bool {
 
 fn ensureClass() objc.Class {
     return view_class orelse blk: {
+        a11y.registerPress("phone:", axPress);
         view_class = u.defineClass("NSView", "MTRemotePanel", null, .{
+            .{ "isAccessibilityElement", a11y.yes },
+            .{ "accessibilityRole", a11y.roleGroup },
+            .{ "accessibilityChildren", axChildren },
             .{ "isFlipped", yes },
             .{ "drawRect:", drawRect },
             .{ "mouseDown:", mouseDown },
@@ -96,6 +101,7 @@ fn open(w: *Win, m: Mode, h: f64) void {
     win = w;
     mode = m;
     hot = -1;
+    foc = null;
     view_h = h;
     const v = cls.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = W, .h = h }});
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
@@ -145,7 +151,7 @@ pub fn show(w: *Win) void {
     qr_on = false;
     qr_t0 = 0;
     succ_t0 = 0;
-    if (!remote.welcomeSeen()) return openWelcome(w);
+    how_open = false;
     if (remote.snapshot().enabled) remote.refreshTailscale();
     fallback_opened = false;
     openSetup(w);
@@ -154,10 +160,6 @@ pub fn show(w: *Win) void {
 fn deviceCount() usize {
     var dv: [8]remote.DeviceView = undefined;
     return remote.deviceList(&dv);
-}
-
-fn openWelcome(w: *Win) void {
-    open(w, .welcome, welcomeHeight());
 }
 
 fn openSetup(w: *Win) void {
@@ -249,6 +251,11 @@ fn btnW(label: []const u8) f64 {
 }
 
 const row_h: f64 = 44;
+/// A step that is not reached yet shows its title only.
+const later_h: f64 = 36;
+/// The title, the state and the one line under them.
+const head_h: f64 = 56;
+const mark_w: f64 = 18;
 /// The command card of a `!` question: room for 400 characters in the code face (about 7 lines).
 const bang_box_h: f64 = 152;
 var bang_box: f64 = bang_box_h;
@@ -284,38 +291,6 @@ fn hitAt(p: u.Point) i32 {
 
 fn pointOf(self: u.Id, ev: u.Id) u.Point {
     return u.obj(self).msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
-}
-
-fn stepColor(s: rm.Step, p: theme.Palette) theme.Color {
-    return switch (s) {
-        .done => p.success,
-        .todo => p.warning,
-        .unknown, .busy => p.tertiary,
-        .failed => p.danger,
-    };
-}
-
-fn stepMark(s: rm.Step) []const u8 {
-    return switch (s) {
-        .done => "\u{2713}",
-        .todo => "\u{2022}",
-        .unknown => "?",
-        .failed => "!",
-        .busy => "\u{2026}",
-    };
-}
-
-fn chipColor(s: rm.ChipState, p: theme.Palette) theme.Color {
-    return switch (s) {
-        .setup => p.warning,
-        .ready, .off => p.tertiary,
-        .connected => p.success,
-        .failed => p.danger,
-    };
-}
-
-pub fn colorOf(s: rm.ChipState, p: theme.Palette) theme.Color {
-    return chipColor(s, p);
 }
 
 // Word wrap (the same greedy rule the design page uses, so a measured height and a drawn text always agree)
@@ -356,13 +331,12 @@ fn drawLines(text: []const u8, spans: []const Span, x: f64, cy0: f64, w: f64, si
 // What the setup card says, state by state (spec 6.3)
 
 const inner_w: f64 = W - 2 * pad;
-const off_body = "Use your open agent sessions from your phone. Phone remote is off, so no port is open on this Mac.";
-const off_points = [3]struct { icon: [:0]const u8, head: []const u8, text: []const u8 }{
-    .{ .icon = "network", .head = "Why Tailscale", .text = "A free private network between your own devices. Nobody else can reach this Mac, and nothing is on the public internet." },
-    .{ .icon = "person.crop.circle", .head = "What you need", .text = "A Tailscale account (sign in with Google, Microsoft, Apple or GitHub) and the Tailscale app on this Mac and on your phone." },
-    .{ .icon = "moon.zzz", .head = "Good to know", .text = "Works from anywhere, as long as this Mac is awake and MeowTerm is open." },
-};
-const off_point_h: f64 = 52;
+/// The block under a step starts at the step's title.
+const box_w: f64 = inner_w - mark_w - 12;
+const lead = "Your sessions on your phone, over your own Tailscale network.";
+const phone_help = "Install Tailscale on the phone from the App Store or Play Store, sign in with the same account as this Mac, and turn its VPN on. MeowTerm finds the phone by itself.";
+/// The person pressed Show how on the phone step.
+var how_open = false;
 var fallback_opened = false;
 
 fn signInLink(s: remote.Snapshot) []const u8 {
@@ -380,68 +354,51 @@ fn actionCtx(s: remote.Snapshot) rs.ActionCtx {
     return .{ .run = s.run, .have_link = signInLink(s).len > 0, .up_failed = s.job_exit != 0 and !s.up_running and !s.job_busy };
 }
 
-fn rowNote(s: remote.Snapshot, i: usize, buf: []u8) []const u8 {
+/// The line under a step's title. Steps that are not reached yet have none.
+fn rowNote(s: remote.Snapshot, i: usize, open_step: bool, buf: []u8) []const u8 {
     const st = s.setup;
     const fmt = std.fmt.bufPrint;
+    const done = s.steps[i] == .done;
+    if (!done and !open_step) return "";
     switch (i) {
-        0 => return switch (st) {
-            .off => "",
-            .checking => "Checking Tailscale\u{2026}",
-            .no_tailscale => if (s.run) "Tailscale is not installed here. MeowTerm can download its installer and open it for you." else "Not found. Install it from tailscale.com/download.",
-            .downloading => "Downloading Tailscale\u{2026}",
+        0 => return if (done) "Installed" else switch (st) {
+            .off => "Turn the phone remote on to start.",
+            .checking => "Checking\u{2026}",
+            .no_tailscale => "Not installed yet.",
+            .downloading => "Downloading\u{2026}",
             .dl_failed => "Could not download Tailscale.",
-            .installing => "Installer opened. Finish it, then come back here.",
+            .installing => "Finish the installer, then come back here.",
+            else => "",
+        },
+        1 => return if (done) "Connected" else switch (st) {
             .not_running => "The Tailscale app is not running.",
             .stopped => if (s.job_exit != 0 and !s.up_running and s.job_line.len > 0)
-                (fmt(buf, "Could not turn it on: {s}. Open Tailscale and choose Connect.", .{s.job_line}) catch "Could not turn it on. Open Tailscale and choose Connect.")
+                (fmt(buf, "Could not turn it on: {s}", .{s.job_line}) catch "Could not turn it on.")
             else
-                "Installed but switched off. Press Turn on to connect it (runs: tailscale up --timeout=60s).",
-            .signed_out => if (fallback_opened) "Tailscale opened. Sign in in its window." else if (signInLink(s).len > 0) "Sign in with Google, Microsoft, Apple or GitHub. Use the account you will also use on your phone." else if (s.up_running or s.job_busy) "Looking for the sign-in link\u{2026}" else "Press Sign in. Use the SAME account on your phone later (runs: tailscale up --json --timeout=300s).",
-            .connecting => "Signed in. Connecting to your tailnet\u{2026}",
-            .needs_approval => "Signed in. Your tailnet admin must approve this Mac.",
-            else => if (!s.run or s.probe.dns_len == 0) "Found on this Mac." else (fmt(buf, "Running as {s}.", .{s.probe.dnsText()}) catch "Running."),
-        },
-        1 => return switch (st) {
-            .off => "",
-            .serve_confirm => "One-time step: lets your phone reach MeowTerm, privately. Press Link to run the command below.",
-            .serving => "Running tailscale serve\u{2026}",
-            .serve_failed => "tailscale serve did not finish.",
-            .https_off => "Your tailnet has HTTPS certificates turned off.",
-            .ready, .phone_found, .paired => if (!s.run) "Tailscale is not run by MeowTerm. Run the command below yourself." else if (s.url.len > 0) (fmt(buf, "Serving port {d} at {s}.", .{ s.port, s.url }) catch "Serving.") else (fmt(buf, "Serving port {d}.", .{s.port}) catch "Serving."),
-            .port_busy => "Waits for the server.",
-            .signed_out => "Waits for sign-in.",
-            .needs_approval => "Waits for approval.",
-            .checking => "Waits for the step above.",
-            else => "Waits for Tailscale.",
+                "Installed but switched off.",
+            .signed_out => if (fallback_opened) "Sign in in Tailscale\u{2019}s own window." else "Use the account you will also use on your phone.",
+            .connecting => "Connecting\u{2026}",
+            .needs_approval => "Your tailnet admin must approve this Mac.",
+            else => "",
         },
         2 => {
-            if (st.isReady()) {
-                if (s.probe.phone_peer) return fmt(buf, "Found: {s} on your tailnet.", .{s.probe.phoneText()}) catch "Found on your tailnet.";
-                if (s.steps[2] == .done) return if (s.devices > 0 and !s.phone_marked) "A phone is paired." else "Marked done.";
-                if (s.pairing_left > 0 and s.run) return "On the phone: open Tailscale and turn the VPN on.";
-                return "Install Tailscale from the App Store or Play Store, sign in with the SAME account, turn it on.";
-            }
-            return switch (st) {
-                .off => "",
-                .serve_confirm, .serving, .serve_failed, .https_off, .checking => "Waits for the step above.",
-                .port_busy => "Waits for the server.",
-                .signed_out => "Waits for sign-in.",
-                .needs_approval => "Waits for approval.",
-                else => "Waits for Tailscale.",
-            };
+            if (!done) return "Use the same account as this Mac";
+            if (s.probe.phone_peer) return fmt(buf, "Found {s}", .{s.probe.phoneText()}) catch "Found on your network";
+            return if (s.devices > 0) "A phone is paired" else "Marked as done";
         },
-        3 => {
-            if (st.isReady()) {
-                if (s.pairing_left > 0) return "A code is showing. It lasts 2 minutes and works once.";
-                return if (s.steps[3] == .done) "A code was shown." else "Press Show pairing code below, then scan it with the phone camera.";
-            }
-            return if (st == .port_busy) "Waits for the server." else if (st == .off) "" else "Waits for the step above.";
+        3 => return if (done) "Only your devices can open it" else switch (st) {
+            .serving => "Sharing\u{2026}",
+            .serve_failed => "Tailscale did not finish.",
+            .https_off => "HTTPS is off in your Tailscale network.",
+            .port_busy => fmt(buf, "Port {d} is in use.", .{s.port}) catch "The port is in use.",
+            else => if (s.run) "Only your devices can open it" else "Run the command below yourself.",
         },
-        else => return if (s.devices > 0) (fmt(buf, "{d} phone{s} paired.", .{ s.devices, if (s.devices == 1) "" else "s" }) catch "Paired.") else "Nothing connected yet.",
+        else => return if (done) (fmt(buf, "{d} phone{s} paired", .{ s.devices, if (s.devices == 1) "" else "s" }) catch "Paired") else "Works once, for 2 minutes",
     }
 }
 
 fn detailText(s: remote.Snapshot, buf: []u8) []const u8 {
+    if (rs.currentStep(s.steps) == 2) return phone_help;
     const fmt = std.fmt.bufPrint;
     return switch (s.setup) {
         .no_tailscale => "Downloads the signed Tailscale installer (about 23 MB) from pkgs.tailscale.com, checks its signature, then opens it. You enter your Mac password in the installer, not in MeowTerm.",
@@ -461,10 +418,22 @@ fn detailText(s: remote.Snapshot, buf: []u8) []const u8 {
     };
 }
 
+/// The block under the open step, if it has one.
 fn detailOf(s: remote.Snapshot) rs.Detail {
+    const cur = rs.currentStep(s.steps) orelse return .{};
+    if (cur == 2) return if (how_open) .{ .kind = .info, .after = 2 } else .{};
     var d = rs.detailOf(s.setup, s.run, haveQr(s));
     if (d.kind == .progress and remote.downloadItem() == null) d.kind = .none;
+    if (d.after != cur) d.kind = .none;
     return d;
+}
+
+/// The buttons of the open step: the first sits in the step's row, the rest at the bottom left.
+fn stepActions(s: remote.Snapshot) rs.Actions {
+    const cur = rs.currentStep(s.steps) orelse return rs.actionsOf(s.setup, actionCtx(s));
+    if (cur == 2) return .{};
+    if (cur == 4) return rs.Actions.of(&.{.show_code});
+    return rs.actionsOf(s.setup, actionCtx(s));
 }
 
 /// Height of the block under a row: the numbers of the design page (box 20 + 16 per line + 4, command 62, progress 56, QR side + 36).
@@ -479,7 +448,7 @@ fn detailHeight(s: remote.Snapshot, d: rs.Detail, text: []const u8) f64 {
         },
         .info, .warn, .danger => blk: {
             var sp: [max_lines]Span = undefined;
-            const n = wrapSpans(text, inner_w - 26 - 20, look.font.label, .regular, &sp);
+            const n = wrapSpans(text, box_w - 20, look.font.label, .regular, &sp);
             break :blk 20 + @as(f64, @floatFromInt(n)) * 16 + 4;
         },
     };
@@ -487,7 +456,6 @@ fn detailHeight(s: remote.Snapshot, d: rs.Detail, text: []const u8) f64 {
 
 // Animation. Every effect is a time curve read at draw time. A 33 ms redraw runs only while a curve is still playing (and a 100 ms one
 // while a step spins); with nothing playing no timer is armed. Under Reduce Motion every curve is already finished and the spinner holds still.
-const step_ms: f64 = 300;
 const check_ms: f64 = 420;
 const qr_ms: f64 = 360;
 const succ_ms: f64 = 900;
@@ -496,7 +464,6 @@ var spin_step: usize = 0;
 var frame_armed = false;
 var reduce_now = false;
 var step_prev: [5]rm.Step = @splat(.unknown);
-var step_from: [5]rm.Step = @splat(.unknown);
 var step_t0: [5]i64 = @splat(0);
 var step_valid = false;
 var qr_t0: i64 = 0;
@@ -544,7 +511,6 @@ fn noteChanges(s: remote.Snapshot, d: rs.Detail) void {
         succ_prev = ad;
     } else {
         for (0..5) |i| if (s.steps[i] != step_prev[i]) {
-            step_from[i] = step_prev[i];
             step_prev[i] = s.steps[i];
             step_t0[i] = now;
         };
@@ -581,77 +547,43 @@ fn drawCheck(cx: f64, cy: f64, t: f64, c: theme.Color, a: f64) void {
     path.msgSend(void, "stroke", .{});
 }
 
-/// One step's status disc in state `st` at opacity `a`; `ck` is how much of the check mark is drawn (1 when it is not animating).
-fn drawDisc(st: rm.Step, icon: [:0]const u8, cx: f64, cy: f64, a: f64, ck: f64, p: theme.Palette) void {
-    if (a <= 0.01) return;
-    switch (st) {
-        .done => {
-            draw.fillDotAlpha(cx, cy, 22, p.success, a);
-            drawCheck(cx, cy, ck, p.accent_fg, a);
-        },
-        .busy => {
-            draw.strokeDot(cx, cy, 22, p.accent, 0.5 * a, 1.5);
-            if (a > 0.99) draw.spinner(cx, cy, 12, p.accent, spin_step);
-        },
-        .failed => {
-            draw.fillDotAlpha(cx, cy, 22, p.danger, a);
-            draw.symbolAt("exclamationmark", cx, cy, 11, 0.8, p.accent_fg, a);
-        },
-        .todo => {
-            draw.fillDotAlpha(cx, cy, 22, p.warning, 0.18 * a);
-            draw.strokeDot(cx, cy, 22, p.warning, 0.9 * a, 1.5);
-            draw.symbolAt(icon, cx, cy, 11, 0.4, p.warning, a);
-        },
-        .unknown => {
-            draw.strokeDot(cx, cy, 22, p.tertiary, 0.6 * a, 1.5);
-            draw.symbolAt(icon, cx, cy, 11, 0.3, p.tertiary, a);
-        },
-    }
-}
-
 const success_h: f64 = 56;
 
 fn allDone(s: remote.Snapshot) bool {
-    return s.setup.isReady() and s.connected > 0;
+    return s.setup.canPair() and s.connected > 0;
 }
 
-/// Height of the phones block: one row each, or the empty state once the setup is ready.
-fn devicesH(s: remote.Snapshot, devices: usize) f64 {
-    if (devices > 0) return 4 + 26 + @as(f64, @floatFromInt(@min(devices, 6))) * dev_row_h;
-    if (s.setup.isReady()) return 4 + 26 + empty_h;
-    return 0;
+/// Height of the block with the paired phones, one row each.
+fn devicesH(devices: usize) f64 {
+    return if (devices > 0) 34 + @as(f64, @floatFromInt(@min(devices, 6))) * dev_row_h else 0;
 }
 
 const dev_row_h: f64 = 54;
-const empty_h: f64 = 64;
 
-fn setupHeight(s: remote.Snapshot, devices: usize) f64 {
-    if (s.setup == .off) {
-        var sp: [max_lines]Span = undefined;
-        const n = wrapSpans(off_body, inner_w, look.font.body, .regular, &sp);
-        return pad + 36 + @as(f64, @floatFromInt(n)) * 18 + 10 + off_points.len * off_point_h + 20 + btn_h + pad;
-    }
-    var tb: [400]u8 = undefined;
-    const d = detailOf(s);
-    const dh = detailHeight(s, d, detailText(s, &tb));
-    return pad + 36 + (if (allDone(s)) success_h else 0) + 5 * row_h + dh + devicesH(s, devices) + 20 + btn_h + pad;
+fn stepH(s: remote.Snapshot, i: usize, cur: ?usize) f64 {
+    return if (s.steps[i] == .done or (cur != null and cur.? == i)) row_h else later_h;
 }
 
-fn headerDot(s: remote.Snapshot, p: theme.Palette) theme.Color {
-    return switch (s.setup) {
-        .off, .checking => p.tertiary,
-        .no_tailscale, .not_running, .stopped, .signed_out, .needs_approval, .serve_confirm, .downloading, .installing, .connecting, .serving => p.warning,
-        .ready, .phone_found, .paired => if (s.connected > 0) p.success else p.tertiary,
-        .port_busy, .serve_failed, .https_off, .dl_failed => p.danger,
-    };
+fn setupHeight(s: remote.Snapshot, devices: usize) f64 {
+    var tb: [400]u8 = undefined;
+    const d = detailOf(s);
+    var h = pad + head_h + detailHeight(s, d, detailText(s, &tb)) + devicesH(devices) + 12 + btn_h + 16;
+    if (d.kind != .none) h += 8;
+    if (allDone(s)) h += success_h;
+    const cur = rs.currentStep(s.steps);
+    for (0..rs.step_count) |i| h += stepH(s, i, cur);
+    return h;
+}
+
+fn headerColor(s: remote.Snapshot, p: theme.Palette) theme.Color {
+    if (!s.enabled) return p.secondary;
+    for (s.steps) |st| if (st == .failed) return p.danger;
+    return if (rs.doneCount(s.steps) == rs.step_count) p.success else p.secondary;
 }
 
 fn headerText(s: remote.Snapshot, buf: []u8) []const u8 {
-    return switch (s.setup) {
-        .port_busy => std.fmt.bufPrint(buf, "Port {d} is in use", .{s.port}) catch "Port is in use",
-        .ready, .phone_found, .paired => if (s.connected > 0) (std.fmt.bufPrint(buf, "{d} device{s} connected", .{ s.connected, if (s.connected == 1) "" else "s" }) catch "Connected") else "Ready, waiting for a phone",
-        else => rs.headerRight(s.setup),
-    };
+    if (s.enabled and s.connected > 0) return std.fmt.bufPrint(buf, "{d} device{s} connected", .{ s.connected, if (s.connected == 1) "" else "s" }) catch "Connected";
+    return rs.progressText(buf, s.enabled, s.steps);
 }
 
 fn drawRect(_: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
@@ -659,40 +591,44 @@ fn drawRect(_: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     playing = false;
     reduce_now = overlay.reduceMotion();
     switch (mode) {
-        .welcome => drawWelcome(),
         .setup => drawSetup(),
         .pair => drawPair(),
         .bang => drawBang(),
     }
     const p = wnd.palette;
-    for (btn_buf[0..btn_n]) |b| {
-        if (b.id == Id.what) {
-            if (hot == b.id) draw.fillRound(b.r, look.radius.control, p.surface_hover, 0.8);
-            draw.symbolAt("questionmark.circle", b.r.x + btn_pad - 2, b.r.y + b.r.h / 2, 12, 0.4, p.accent, 1);
-            draw.textMid(b.label, b.r.x + btn_pad + 10, b.r.y + b.r.h / 2, b.r.w, look.font.label, p.accent, .medium);
-        } else if (b.id == Id.close) {
-            if (hot == b.id) draw.fillRound(b.r, look.radius.control, p.surface_hover, 0.8);
+    if (foc) |f| if (f >= btn_n) {
+        foc = null;
+    };
+    for (btn_buf[0..btn_n], 0..) |b, i| {
+        if (b.id == Id.close) {
+            if (hot == b.id) draw.fillRound(b.r, look.popup.ctlR(), p.surface_hover, 1);
             draw.textMid(b.label, b.r.x + btn_pad, b.r.y + b.r.h / 2, b.r.w, look.font.label, p.secondary, .medium);
-        } else draw.button(b.r, b.label, look.font.label, look.radius.control, b.kind, hot == b.id, p);
+        } else draw.button(b.r, b.label, look.font.label, look.popup.ctlR(), b.kind, hot == b.id, p);
+        if (foc == i) draw.focusRing(b.r, look.popup.ctlR(), p);
     }
 }
 
-fn drawTitle(text: []const u8, right: []const u8, dot: theme.Color) void {
+fn drawTitle(text: []const u8, right: []const u8, col: theme.Color) void {
     const p = wnd.palette;
-    draw.textMid(text, pad, pad + 12, W - 2 * pad, look.font.title2, p.text, .bold);
+    var room = inner_w;
     if (right.len > 0) {
-        const tw = draw.textWidth(right, look.font.label, .regular);
-        draw.fillDot(W - pad - tw - 12, pad + 12, 8, dot);
-        draw.textMid(right, W - pad - tw, pad + 12, tw + 4, look.font.label, p.secondary, .regular);
+        const tw = draw.textWidth(right, look.font.label, .medium);
+        const r = u.Rect{ .x = W - pad - tw - 20, .y = pad, .w = tw + 20, .h = 24 };
+        draw.fillRound(r, 12, p.surface, 1);
+        draw.strokeRound(r, 12, p.text, look.alpha.border, look.stroke.hairline);
+        draw.textMid(right, r.x + 10, r.y + 12, tw + 4, look.font.label, col, .medium);
+        room -= r.w + 8;
     }
+    draw.textMid(text, pad, pad + 12, room, 17, p.text, .semibold);
 }
 
-fn bottomButtons(acts: []const rs.Action) void {
-    const by = view_h - pad - btn_h;
+/// The close button at the bottom right, and `acts` from the left.
+fn bottomButtons(acts: []const rs.Action, close_label: []const u8) void {
+    const by = view_h - 16 - btn_h;
     var x = pad;
-    for (acts, 0..) |a, i| x += addBtn(actId(a), x, by, a.label(), if (i == 0) .primary else .normal) + 8;
-    const cw = btnW("Close");
-    btn_buf[btn_n] = .{ .id = Id.close, .r = .{ .x = W - pad - cw, .y = by, .w = cw, .h = btn_h }, .label = "Close" };
+    for (acts) |a| x += addBtn(actId(a), x, by, a.label(), .normal) + 8;
+    const cw = btnW(close_label);
+    btn_buf[btn_n] = .{ .id = Id.close, .r = .{ .x = W - pad - cw, .y = by, .w = cw, .h = btn_h }, .label = close_label };
     btn_n += 1;
 }
 
@@ -714,9 +650,9 @@ fn mbText(buf: []u8, it: anytype) []const u8 {
 /// Draws the block under a row and returns where the next row starts (the design page's `drawDetail`).
 fn drawDetail(s: remote.Snapshot, d: rs.Detail, text: []const u8, y: f64) f64 {
     const p = wnd.palette;
-    const x0 = pad + 26;
-    const w0 = inner_w - 26;
-    const top = y - 4;
+    const x0 = pad + mark_w + 12;
+    const w0 = box_w;
+    const top = y;
     switch (d.kind) {
         .none => return y,
         .cmd => {
@@ -789,35 +725,13 @@ fn drawSetup() void {
     const p = wnd.palette;
     const s = remote.snapshot();
     var hb: [48]u8 = undefined;
-    const state = rm.chipState(.{ .enabled = s.enabled, .bind_failed = s.bind_failed, .ready = s.setup.isReady(), .connected = s.connected });
-    _ = state;
-    drawTitle("Phone remote", headerText(s, &hb), headerDot(s, p));
-    const wl = "What is this?";
-    const wx = pad + draw.textWidth("Phone remote", look.font.title2, .bold) + 14;
-    blockBtn(Id.what, wx, pad + 1, draw.textWidth(wl, look.font.label, .medium) + 2 * btn_pad, 22, wl, .normal);
-    var y: f64 = pad + 36;
-    if (s.setup == .off) {
-        var sp: [max_lines]Span = undefined;
-        const n = wrapSpans(off_body, inner_w, look.font.body, .regular, &sp);
-        drawLines(off_body, sp[0..n], pad, y + 10, inner_w, look.font.body, p.secondary, .regular, 18);
-        y += @as(f64, @floatFromInt(n)) * 18 + 10;
-        for (off_points) |pt| {
-            draw.fillRound(.{ .x = pad, .y = y + 4, .w = 32, .h = 32 }, 9, p.accent, 0.14);
-            draw.symbolAt(pt.icon, pad + 16, y + 20, 15, 0.4, p.accent, 1);
-            draw.textMid(pt.head, pad + 44, y + 10, inner_w - 44, look.font.body, p.text, .semibold);
-            var sp2: [max_lines]Span = undefined;
-            const n2 = wrapSpans(pt.text, inner_w - 44, look.font.caption, .regular, &sp2);
-            drawLines(pt.text, sp2[0..n2], pad + 44, y + 28, inner_w - 44, look.font.caption, p.secondary, .regular, 14);
-            y += off_point_h;
-        }
-        return bottomButtons(rs.actionsOf(.off, .{}).slice());
-    }
+    drawTitle("Phone remote", headerText(s, &hb), headerColor(s, p));
+    draw.textMid(lead, pad, pad + 38, inner_w, look.font.label, p.secondary, .regular);
+    var y: f64 = pad + head_h;
     var nb: [200]u8 = undefined;
     var tb: [400]u8 = undefined;
     const d = detailOf(s);
     const dtext = detailText(s, &tb);
-    const titles = [5][]const u8{ "Install Tailscale and sign in on this Mac", "Link MeowTerm to your private network", "Install Tailscale on your phone", "Scan the pairing code", "Phone connected" };
-    const icons = [5][:0]const u8{ "desktopcomputer", "link", "iphone", "qrcode", "checkmark.seal" };
     noteChanges(s, d);
     var spinning = false;
     for (s.steps) |st| spinning = spinning or st == .busy;
@@ -826,134 +740,90 @@ fn drawSetup() void {
         const t = prog(succ_t0, 0, succ_ms);
         const e = easeOut(t);
         const r = u.Rect{ .x = pad, .y = y, .w = inner_w, .h = success_h - 8 };
-        draw.fillRound(r, look.radius.chip, p.success, 0.14 * e);
-        draw.strokeRound(r, look.radius.chip, p.success, 0.5 * e, 1);
+        draw.fillRound(r, look.popup.ctlR(), p.success, 0.14 * e);
         const d0: f64 = 28 * (0.6 + 0.4 * e);
         draw.fillDot(pad + 28, y + 24, d0, p.success);
         if (t < 1) draw.strokeDot(pad + 28, y + 24, 28 + 34 * e, p.success, 0.6 * (1 - t), 2);
-        drawCheck(pad + 28, y + 24, prog(succ_t0, 150, check_ms), p.accent_fg, 1);
-        draw.textMid("You are connected", pad + 54 + 10 * (1 - e), y + 16, inner_w - 64, look.font.body, p.text, .semibold);
-        draw.textMid("Works from anywhere. Keep this Mac awake and MeowTerm open.", pad + 54 + 10 * (1 - e), y + 34, inner_w - 64, look.font.caption, p.secondary, .regular);
+        drawCheck(pad + 28, y + 24, prog(succ_t0, 150, check_ms), if (p.is_light) theme.Color.rgb(255, 255, 255) else p.backdrop, 1);
+        draw.textMid("You are connected", pad + 54, y + 16, inner_w - 64, look.font.body, p.text, .semibold);
+        draw.textMid("Works from anywhere while this Mac is awake and MeowTerm is open.", pad + 54, y + 34, inner_w - 64, look.font.caption, p.secondary, .regular);
         y += success_h;
     }
-    for (0..5) |i| {
+    const cur = rs.currentStep(s.steps);
+    const acts = if (s.enabled) stepActions(s) else rs.actionsOf(.off, .{});
+    var used: usize = 0;
+    for (0..rs.step_count) |i| {
         const st = s.steps[i];
-        const cx = pad + 11;
-        const cy = y + 14;
-        // Progress line down to the next step: green once this step is done.
-        if (i < 4) draw.fillRect(.{ .x = cx - 0.75, .y = cy + 13, .w = 1.5, .h = row_h - 26 + 2 }, if (st == .done) p.success else p.tertiary, if (st == .done) 0.8 else 0.35);
-        // A state change crossfades the disc (old out, new in) and slides the note in; a step turning done draws its check mark.
-        const tt = prog(step_t0[i], 0, step_ms);
-        if (tt < 1) drawDisc(step_from[i], icons[i], cx, cy, 1 - tt, 1, p);
-        drawDisc(st, icons[i], cx, cy, tt, if (st == .done) prog(step_t0[i], 80, check_ms) else 1, p);
-        const slide = 8 * (1 - easeOut(tt));
-        draw.textMid(titles[i], pad + 32, y + 11, inner_w - 32, look.font.body, if (st == .unknown) p.secondary else p.text, .semibold);
-        // "Mark done" stays as the fallback when no phone of this person can be seen (spec U6).
-        const mark_btn = i == 2 and s.setup.isReady() and !s.probe.phone_peer and !(s.devices > 0 and st == .done and !s.phone_marked);
-        const note_w = inner_w - 26 - (if (mark_btn) @as(f64, 90) else 0);
-        draw.textMid(rowNote(s, i, &nb), pad + 32 + slide, y + 29, note_w - 6, look.font.caption, p.secondary, .regular);
-        if (mark_btn) {
-            const label2: []const u8 = if (st == .done) "Undo" else "Mark done";
-            const w2 = btnW(label2);
-            blockBtn(Id.mark_phone, W - pad - w2, y + 6, w2, 26, label2, .normal);
+        const is_open = cur != null and cur.? == i;
+        const h = stepH(s, i, cur);
+        if (is_open) draw.fillRound(.{ .x = 8, .y = y, .w = W - 16, .h = h + (if (d.kind != .none) detailHeight(s, d, dtext) + 8 else 0) }, look.popup.ctlR(), p.surface_hover, 1);
+        const cx = pad + mark_w / 2;
+        const cy = y + h / 2;
+        // A step that turns done draws its check mark; the others show their number, a spinner or an exclamation mark.
+        switch (st) {
+            .done => drawCheck(cx, cy, prog(step_t0[i], 80, check_ms), p.success, 1),
+            .busy => draw.spinner(cx, cy, 12, p.working, spin_step),
+            .failed => draw.symbolAt("exclamationmark.circle.fill", cx, cy, 14, 0.4, p.danger, 1),
+            .todo, .unknown => {
+                var db: [4]u8 = undefined;
+                const n = std.fmt.bufPrint(&db, "{d}", .{i + 1}) catch "";
+                const col = if (is_open) p.text else p.tertiary;
+                draw.textMid(n, cx - draw.textWidth(n, look.font.body, .medium) / 2, cy, 16, look.font.body, col, .medium);
+            },
         }
-        y += row_h;
-        if (d.kind != .none and d.after == i) y = drawDetail(s, d, dtext, y);
+        const x = pad + mark_w + 12;
+        var right = W - pad;
+        if (is_open) {
+            const label: []const u8 = if (i == 2) (if (how_open) "Hide" else "Show how") else if (acts.n > 0) acts.list[0].label() else "";
+            if (label.len > 0) {
+                const bw = btnW(label);
+                blockBtn(if (i == 2) Id.how else actId(acts.list[0]), W - pad - bw, y + (h - 28) / 2, bw, 28, label, .primary);
+                right -= bw + 10;
+                used = 1;
+            }
+        }
+        const note = rowNote(s, i, is_open, &nb);
+        const tcol = if (st == .done or is_open) p.text else p.tertiary;
+        draw.textMid(rs.step_titles[i], x, if (note.len > 0) y + 15 else cy, right - x, look.font.body, tcol, if (is_open) .semibold else .regular);
+        if (note.len > 0) draw.textMid(note, x, y + 31, right - x, look.font.caption, if (is_open) p.secondary else p.tertiary, .regular);
+        y += h;
+        if (is_open and d.kind != .none) y = drawDetail(s, d, dtext, y) + 4;
     }
     var dv: [8]remote.DeviceView = undefined;
     const dn = @min(remote.deviceList(&dv), 6);
     shown_ids_n = dn;
-    if (dn > 0 or s.setup.isReady()) {
-        y += 4;
-        draw.symbolAt("iphone", pad + 7, y + 8, 12, 0.4, p.secondary, 1);
-        draw.textMid("Connected devices", pad + 20, y + 8, inner_w - 20, look.font.label, p.secondary, .semibold);
-        y += 26;
-    }
-    if (dn == 0 and s.setup.isReady()) {
-        const r = u.Rect{ .x = pad, .y = y, .w = inner_w, .h = empty_h - 6 };
-        draw.strokeDashed(r, look.radius.chip, p.tertiary, 0.6, 1, 4, 3);
-        draw.symbolAt("iphone", pad + 30, y + (empty_h - 6) / 2, 20, 0.3, p.tertiary, 1);
-        draw.textMid("No phone yet", pad + 60, y + 16, inner_w - 72, look.font.body, p.text, .semibold);
-        draw.textMid("Install Tailscale on it, sign in with the same account, then press Show pairing code and scan it.", pad + 60, y + 36, inner_w - 72, look.font.caption, p.secondary, .regular);
-        y += empty_h;
+    if (dn > 0) {
+        draw.textMid("Paired phones", pad, y + 20, inner_w, look.font.label, p.tertiary, .semibold);
+        y += 34;
     }
     for (dv[0..dn], 0..) |dd, i| {
         shown_ids[i] = dd.id;
         const card = u.Rect{ .x = pad, .y = y, .w = inner_w, .h = dev_row_h - 6 };
-        draw.fillRound(card, look.radius.chip, p.surface, 1);
+        draw.fillRound(card, look.popup.ctlR(), p.surface, 1);
         const nm = dd.name[0..dd.name_len];
         const icon: [:0]const u8 = if (std.mem.indexOf(u8, nm, "iPad") != null) "ipad" else "iphone";
-        draw.fillRound(.{ .x = pad + 10, .y = y + 9, .w = 30, .h = 30 }, 9, p.accent, 0.14);
-        draw.symbolAt(icon, pad + 25, y + 24, 15, 0.4, p.accent, 1);
-        const live: theme.Color = if (dd.connected) p.success else p.tertiary;
-        draw.fillDot(pad + 50 + draw.textWidth(nm, look.font.body, .medium) + 10, y + 16, 8, live);
-        draw.textMid(nm, pad + 50, y + 16, 150, look.font.body, p.text, .medium);
+        draw.symbolAt(icon, pad + 22, y + 24, 17, 0.4, p.secondary, 1);
+        draw.textMid(nm, pad + 42, y + 16, 170, look.font.body, p.text, .medium);
         var ab: [24]u8 = undefined;
         var sb: [48]u8 = undefined;
-        const sub = if (dd.connected) "Live now" else (std.fmt.bufPrint(&sb, "Idle, last seen {s}", .{rs.agoText(&ab, fsutil.now(), dd.last_seen)}) catch "Idle");
-        draw.textMid(sub, pad + 50, y + 34, 170, look.font.caption, p.secondary, .regular);
-        const rv = btnW("Revoke");
-        blockBtn(Id.revoke0 + @as(i32, @intCast(i)), W - pad - 10 - rv, y + 10, rv, 26, "Revoke", .danger);
-        const il: []const u8 = if (dd.input) "Input: on" else "Input: off";
-        const iwd = btnW("Input: off");
-        blockBtn(Id.input0 + @as(i32, @intCast(i)), W - pad - 10 - rv - 8 - iwd, y + 10, iwd, 26, il, .normal);
+        const sub = if (dd.connected) "Connected now" else (std.fmt.bufPrint(&sb, "Last seen {s}", .{rs.agoText(&ab, fsutil.now(), dd.last_seen)}) catch "Not connected");
+        draw.textMid(sub, pad + 42, y + 34, 170, look.font.caption, if (dd.connected) p.success else p.secondary, .regular);
+        const rv = btnW("Forget");
+        blockBtn(Id.revoke0 + @as(i32, @intCast(i)), W - pad - 10 - rv, y + 10, rv, 28, "Forget", .danger);
+        const il: []const u8 = if (dd.input) "Can type" else "Read-only";
+        const iwd = btnW("Read-only");
+        blockBtn(Id.input0 + @as(i32, @intCast(i)), W - pad - 10 - rv - 8 - iwd, y + 10, iwd, 28, il, .normal);
         y += dev_row_h;
     }
     armFrame(spinning);
-    bottomButtons(rs.actionsOf(s.setup, actionCtx(s)).slice());
-}
-
-const welcome_points = [4]struct { icon: [:0]const u8, head: []const u8, text: []const u8 }{
-    .{ .icon = "network", .head = "What is Tailscale?", .text = "A free private network between your own devices. Phone and Mac find each other over it, and nobody else can reach this Mac." },
-    .{ .icon = "person.crop.circle", .head = "What you need", .text = "The Tailscale app on your phone, signed in with the SAME account as on this Mac (Google, Apple, Microsoft or GitHub), and its VPN switched on." },
-    .{ .icon = "globe", .head = "Works from anywhere", .text = "At home, at work or on mobile data. The Mac only has to be awake with MeowTerm open." },
-    .{ .icon = "lock.shield", .head = "Private by design", .text = "Nothing is put on the public internet. Each phone is paired once with a code and can be revoked." },
-};
-const welcome_body = "See your open agent sessions and send them text from your phone, as if you typed on this Mac.";
-
-fn welcomeHeight() f64 {
-    var sp: [max_lines]Span = undefined;
-    const n = wrapSpans(welcome_body, inner_w, look.font.body, .regular, &sp);
-    return pad + 24 + 80 + 34 + @as(f64, @floatFromInt(n)) * 18 + 10 + welcome_points.len * off_point_h + 14 + btn_h + pad;
-}
-
-fn drawWelcome() void {
-    const p = wnd.palette;
-    // Mac, a private link with a lock, phone.
-    const cy = pad + 24 + 30;
-    const mx = W / 2 - 110;
-    const px = W / 2 + 110;
-    draw.fillDotAlpha(mx, cy, 56, p.accent, 0.14);
-    draw.symbolAt("desktopcomputer", mx, cy, 24, 0.4, p.accent, 1);
-    draw.fillDotAlpha(px, cy, 56, p.accent, 0.14);
-    draw.symbolAt("iphone", px, cy, 24, 0.4, p.accent, 1);
-    var k: usize = 0;
-    while (k < 9) : (k += 1) {
-        const x = mx + 36 + @as(f64, @floatFromInt(k)) * ((px - mx - 72) / 8);
-        draw.fillDotAlpha(x, cy, 4, p.tertiary, 0.7);
+    // The rest of the open step's actions. The phone step can be marked by hand when no phone of this person can be seen.
+    var rest: rs.Actions = .{};
+    for (acts.list[@min(used, acts.n)..acts.n]) |a| {
+        rest.list[rest.n] = a;
+        rest.n += 1;
     }
-    draw.fillDot(W / 2, cy, 30, p.surface);
-    draw.strokeDot(W / 2, cy, 30, p.accent, 0.8, 1.5);
-    draw.symbolAt("lock.fill", W / 2, cy, 14, 0.5, p.accent, 1);
-    var y: f64 = pad + 24 + 80;
-    draw.textMid("Use your agents from your phone", pad, y + 6, inner_w, look.font.title2, p.text, .bold);
-    y += 34;
-    var sp: [max_lines]Span = undefined;
-    const n = wrapSpans(welcome_body, inner_w, look.font.body, .regular, &sp);
-    drawLines(welcome_body, sp[0..n], pad, y + 2, inner_w, look.font.body, p.secondary, .regular, 18);
-    y += @as(f64, @floatFromInt(n)) * 18 + 10;
-    for (welcome_points) |pt| {
-        draw.fillRound(.{ .x = pad, .y = y + 4, .w = 32, .h = 32 }, 9, p.accent, 0.14);
-        draw.symbolAt(pt.icon, pad + 16, y + 20, 15, 0.4, p.accent, 1);
-        draw.textMid(pt.head, pad + 44, y + 10, inner_w - 44, look.font.body, p.text, .semibold);
-        var sp2: [max_lines]Span = undefined;
-        const n2 = wrapSpans(pt.text, inner_w - 44, look.font.caption, .regular, &sp2);
-        drawLines(pt.text, sp2[0..n2], pad + 44, y + 28, inner_w - 44, look.font.caption, p.secondary, .regular, 14);
-        y += off_point_h;
-    }
-    var x: f64 = pad;
-    x += addBtn(Id.get_started, x, view_h - pad - btn_h, "Get started", .primary) + 8;
-    closeBtn();
+    if (cur == 2) _ = addBtn(Id.mark_phone, pad, view_h - 16 - btn_h, "Mark as done", .normal);
+    bottomButtons(rest.slice(), if (cur == null) "Close" else "Finish later");
 }
 
 fn pairHeight(p: remote.Pair) f64 {
@@ -1065,10 +935,65 @@ fn mouseExited(self: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
     u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
 }
 
-fn keyDown(_: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
-    if (u.obj(ev).getProperty(u16, "keyCode") != 53) return;
-    if (mode == .bang) _ = remote.decide(bang_id, false);
-    close();
+/// The button the keyboard is on.
+var foc: ?usize = null;
+
+fn keyDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    const code = u.obj(ev).getProperty(u16, "keyCode");
+    const shift = u.obj(ev).getProperty(u64, "modifierFlags") & (1 << 17) != 0;
+    switch (code) {
+        53 => {
+            if (mode == .bang) _ = remote.decide(bang_id, false);
+            close();
+        },
+        48 => if (btn_n > 0) {
+            foc = if (foc) |f| (if (shift) (f + btn_n - 1) % btn_n else (f + 1) % btn_n) else if (shift) btn_n - 1 else 0;
+            u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+        },
+        36, 76, 49 => if (foc) |f| {
+            if (f < btn_n) perform(btn_buf[f].id);
+        } else if (code != 49 and mode == .setup) {
+            // Return with nothing focused presses the filled button of the open step.
+            for (btn_buf[0..btn_n]) |b| if (b.kind == .primary) return perform(b.id);
+        },
+        else => {},
+    }
+}
+
+fn axPress(rest: []const u8) void {
+    perform(std.fmt.parseInt(i32, rest, 10) catch return);
+}
+
+/// The steps as lines of text with their state, then the buttons that were drawn.
+fn axChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    var specs: [rs.step_count + 1 + btn_buf.len]a11y.Spec = undefined;
+    var idb: [btn_buf.len][16]u8 = undefined;
+    var nb: [rs.step_count][240]u8 = undefined;
+    var n: usize = 0;
+    if (mode == .setup) {
+        const s = remote.snapshot();
+        const cur = rs.currentStep(s.steps);
+        var y = pad + head_h + (if (allDone(s)) success_h else 0);
+        for (0..rs.step_count) |i| {
+            var rb: [200]u8 = undefined;
+            const open_step = cur != null and cur.? == i;
+            const h = stepH(s, i, cur);
+            const word: []const u8 = switch (s.steps[i]) {
+                .done => "done",
+                .busy => "in progress",
+                .failed => "failed",
+                .todo, .unknown => "not done",
+            };
+            specs[n] = .{ .role = a11y.roles.text, .rect = .{ .x = 8, .y = y, .w = W - 16, .h = h }, .label = std.fmt.bufPrint(&nb[i], "Step {d} of 5, {s}: {s}. {s}", .{ i + 1, word, rs.step_titles[i], rowNote(s, i, open_step, &rb) }) catch rs.step_titles[i] };
+            n += 1;
+            y += h;
+        }
+    }
+    for (btn_buf[0..btn_n], 0..) |b, i| {
+        specs[n] = .{ .role = a11y.roles.button, .label = b.label, .rect = b.r, .ident = std.fmt.bufPrint(&idb[i], "phone:{d}", .{b.id}) catch "" };
+        n += 1;
+    }
+    return a11y.elements(u.obj(self), specs[0..n]);
 }
 
 fn copy(text: []const u8) void {
@@ -1083,8 +1008,13 @@ fn redrawLater(_: ?*anyopaque) callconv(.c) void {
 }
 
 fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    foc = null;
+    perform(hitAt(pointOf(self, ev)));
+}
+
+/// What a button does, for a click, a key and VoiceOver alike.
+fn perform(id: i32) void {
     const w = win orelse return;
-    const id = hitAt(pointOf(self, ev));
     switch (id) {
         Id.close => {
             if (mode == .bang) _ = remote.decide(bang_id, false);
@@ -1099,11 +1029,10 @@ fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
             @import("settings.zig").commit("remote-phone-tailscale", if (s.steps[2] == .done and s.devices == 0) "false" else "true");
             remote.updateChip();
         },
-        Id.get_started => {
-            @import("settings.zig").commit("remote-welcome-seen", "true");
-            show(w);
+        Id.how => {
+            how_open = !how_open;
+            openSetup(w);
         },
-        Id.what => openWelcome(w),
         Id.new_code => showPairing(w),
         Id.copy_link => if (pair) |p| copy(p.link[0..p.link_len]),
         Id.copy_code => if (pair) |p| copy(p.code[0..]),

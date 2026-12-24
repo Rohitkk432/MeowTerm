@@ -38,7 +38,6 @@ const accounts = @import("accounts.zig");
 const multi = @import("multi.zig");
 const acctmap = @import("acctmap.zig");
 const acctswitch = @import("acctswitch.zig");
-const tally = @import("tally.zig");
 const restore_match = @import("restore_match.zig");
 const multiresume = @import("multiresume.zig");
 const reported = @import("reported.zig");
@@ -152,7 +151,11 @@ pub const Entry = struct {
     notice_until: i64 = 0,
     copied_until: i64 = 0,
     checkpointed: bool = false,
+    /// A question can be painted some seconds after the work it follows was seen to end: the screen is read until then.
+    watch_until: i64 = 0,
     tick_no: u32 = 0,
+    /// The `needs_since` of the question whose card the user saw or closed.
+    card_seen: i64 = 0,
     /// Wall clock second before which the next look for a missing session file (Claude transcript, Kiro folder, Codex rollout) is not started (`rules.find_poll_secs`).
     next_find: i64 = 0,
     /// A mode, relaunch or reload in progress: the bar shows "· pending".
@@ -321,19 +324,6 @@ pub fn boardState(w: *Win, tab: ws.Id) BoardState {
     return out;
 }
 
-/// Tabs of `w` whose sidebar row has a detail line, so the row is two lines high.
-pub fn tallTabs(w: *Win, out: []ws.Id) usize {
-    if (!cfg().agent_sidebar_detail or rowsCompact()) return 0;
-    var n: usize = 0;
-    for (entries.items) |e| {
-        if (e.uid != w.uid or n >= out.len) continue;
-        if (e.reading() == null or w.model.tab(e.tab) == null) continue;
-        out[n] = e.tab;
-        n += 1;
-    }
-    return n;
-}
-
 /// True while any tab of the group works: a folded group shows a dot for it.
 pub fn groupWorking(w: *Win, g: *const ws.Group) bool {
     for (g.tabs.items) |t| if (tabWorking(w, t.id)) return true;
@@ -381,21 +371,6 @@ pub fn tabGroup(w: *Win, tab: ws.Id) ?groups.Group {
 /// One line per agent row (the Settings option "Compact agent rows", or the UI build's "Compact rows by project").
 pub fn rowsCompact() bool {
     return cfg().agent_row_compact or cfg().sidebar_compact;
-}
-
-/// The most urgent state among the running agents of kind `p` in any window: waiting for you, else working, else idle.
-/// Null when none runs.
-pub fn slotRowState(sl: Slot) ?st.RowState {
-    var best: ?st.RowState = null;
-    for (entries.items) |e| {
-        const r = e.reading() orelse continue;
-        if (r.provider != sl.p) continue;
-        if (sl.p == .claude and e.acct != sl.a) continue;
-        const s = st.rowState(e.state);
-        if (s == .unknown) continue;
-        if (best == null or s == .needs_you or (s == .working and best.? == .idle)) best = s;
-    }
-    return best;
 }
 
 pub fn providerRowState(p: Provider) ?st.RowState {
@@ -561,6 +536,14 @@ pub fn inboxSignature() u64 {
     return sink.h.final();
 }
 
+/// The question the agent in `pane` asks on its screen, for the agents popover and the toast; "" when none is found.
+pub fn questionIn(uid: u64, pane: ws.Id, buf: []u8) []const u8 {
+    const s = paneSurface(uid, pane) orelse return "";
+    const screen = s.readScreen(gpa) orelse return "";
+    defer gpa.free(screen);
+    return st.questionOf(screen, buf);
+}
+
 /// An agent tab that has been idle long enough to offer closing.
 pub const IdleAgent = struct { tab: ws.Id, secs: i64 };
 
@@ -585,8 +568,12 @@ pub fn idleAgents(w: *Win, limit_s: i64, out: []IdleAgent) usize {
 /// What closing this tab loses, for the question: null for a plain terminal.
 pub const CloseInfo = struct { provider: Provider, state: st.RowState, secs: i64, resumable: bool };
 
-pub fn closeInfo(w: *Win, tab: ws.Id) ?CloseInfo {
-    const e = entryOfTab(w, tab) orelse return null;
+/// `closeInfo` for one pane: a split tab can hold several agents.
+pub fn closeInfoPane(w: *Win, pane: ws.Id) ?CloseInfo {
+    return closeInfoOf(find(w.uid, pane) orelse return null);
+}
+
+fn closeInfoOf(e: *const Entry) ?CloseInfo {
     const r = e.reading() orelse return null;
     return .{ .provider = r.provider, .state = st.rowState(e.state), .secs = st.stateSecs(e.state, fsutil.now()), .resumable = r.sessionId() != null };
 }
@@ -594,11 +581,6 @@ pub fn closeInfo(w: *Win, tab: ws.Id) ?CloseInfo {
 pub fn windowWorking(w: *Win) bool {
     for (entries.items) |e| if (e.uid == w.uid and e.state.isWorking()) return true;
     return false;
-}
-
-/// Tabs with an agent attached, working or not.
-pub fn entryCount() usize {
-    return entries.items.len;
 }
 
 pub fn workingCount() usize {
@@ -777,6 +759,7 @@ pub fn tick() void {
             gone = true;
         } else i += 1;
     }
+    toast.settle();
     // The count, the inbox and the pulse baseline follow the entry list; tell one window (the callback dedupes by signature).
     if (pruneReports()) gone = true;
     if (gone) for (window.wins.items) |w| if (!w.dead) {
@@ -828,7 +811,11 @@ fn trackProgram(w: *Win, pane: ws.Id, fg: i64) void {
 /// The program running in a tab's active pane when it is not a shell and not an agent.
 pub fn programOf(w: *Win, tab: ws.Id) ?[]const u8 {
     const t = w.model.tab(tab) orelse return null;
-    const i = progIndex(w.uid, t.active_pane) orelse return null;
+    return programOfPane(w, t.active_pane);
+}
+
+pub fn programOfPane(w: *Win, pane: ws.Id) ?[]const u8 {
+    const i = progIndex(w.uid, pane) orelse return null;
     if (progs.items[i].len == 0) return null;
     return progs.items[i].name[0..progs.items[i].len];
 }
@@ -863,7 +850,6 @@ fn pollPane(w: *Win, pane: ws.Id, s: *Surface, now: i64) void {
     const e = existing orelse blk: {
         const ne = gpa.create(Entry) catch return;
         ne.* = .{ .uid = w.uid, .pane = pane, .tab = s.tab, .attached_at = now, .tail_gen = rules.nextTailGen() };
-        takeLaunch(ne, att.?.provider);
         takeNotice(ne);
         applog.info("agent", "attached: {s} running in tab {d} (pid {d})", .{ @tagName(att.?.provider), s.tab, att.?.pid });
         entries.append(gpa, ne) catch {
@@ -877,6 +863,8 @@ fn pollPane(w: *Win, pane: ws.Id, s: *Surface, now: i64) void {
         // A different CLI took over: start clean.
         e.state = .{};
         e.attached_at = now;
+        e.acct_next = 0;
+        takeLaunch(e, att.?.provider);
         e.next_find = 0;
         e.kiro_dir_len = 0;
         e.transcript_len = 0;
@@ -921,17 +909,18 @@ fn pollPane(w: *Win, pane: ws.Id, s: *Surface, now: i64) void {
         if (!muted) {
             notify.alert(.finished, bg);
             postBanner(w, e, bg, "finished");
-            toast.show(w, e.tab, .finished);
+            toast.show(w, e.tab, e.pane, r.?.provider, .finished, e.state.turn_secs);
             webhook_send.send(w.uid, e.tab, .done, w.model.displayTitle(e.tab));
         }
         if (cfg().agent_kiro_checkpoint) checkpointIfDue(e, s);
     }
+    if (e.state.isWorking()) e.watch_until = now + rules.watch_secs;
     if (ev.needs_you) {
         recordEvent(w, e, .needs_approval);
         if (!muted) {
             notify.alert(.approval, bg);
             postBanner(w, e, bg, "needs you");
-            toast.show(w, e.tab, .needs_you);
+            toast.show(w, e.tab, e.pane, r.?.provider, .needs_you, 0);
             webhook_send.send(w.uid, e.tab, .needs_you, w.model.displayTitle(e.tab));
         }
     }
@@ -961,6 +950,23 @@ fn pulseFrame(ctx: ?*anyopaque) callconv(.c) void {
 
 extern fn CFAbsoluteTimeGetCurrent() f64;
 
+/// The agent in this pane of this tab waits for an answer.
+pub fn waits(uid: u64, tab: ws.Id, pane: ws.Id) bool {
+    const e = find(uid, pane) orelse return false;
+    return e.tab == tab and e.state.needs_since != 0;
+}
+
+/// The user saw or closed the card of this agent's question: it does not come back for the same question.
+pub fn cardSeen(uid: u64, pane: ws.Id) void {
+    if (find(uid, pane)) |e| e.card_seen = e.state.needs_since;
+}
+
+/// An agent of this tab that waits for an answer and whose card was not seen yet, or null.
+pub fn waitingIn(uid: u64, tab: ws.Id) ?struct { pane: ws.Id, provider: Provider } {
+    for (entries.items) |e| if (e.uid == uid and waits(uid, tab, e.pane) and e.card_seen != e.state.needs_since) if (e.reading()) |r| return .{ .pane = e.pane, .provider = r.provider };
+    return null;
+}
+
 fn removeEntry(e: *Entry) void {
     if (std.mem.indexOfScalar(*Entry, entries.items, e)) |i| _ = entries.swapRemove(i);
     freeTouches(e);
@@ -978,14 +984,13 @@ const Screen = struct {
 
 fn read(e: *Entry, w: *Win, s: *Surface, att: st.Attach, visible: bool) ?st.Reading {
     var r = st.Reading{ .provider = att.provider, .pid = att.pid };
-    // A hidden tab keeps polling `working` so its alert fires, but skips the heavy reads.
+    // A hidden tab keeps polling `working` and its question, but skips the heavy reads of files.
     const heavy = visible and e.tick_no % 2 == 0;
     // The screen holds the mode line and the approval prompt. An approval can only follow work, so an agent that is idle
     // (and was not waiting on the user at the last poll) is read on heavy ticks only: half the copies under the terminal lock.
-    const watching = e.state.isWorking() or (if (e.reading()) |lr| lr.needs_you else false) or e.tick_no < 3;
-    const want_screen = visible and (heavy or watching);
-    if (want_screen) applog.bump(&applog.counters.screen_reads);
-    const screen = Screen{ .text = if (want_screen) s.readScreen(gpa) else null };
+    const waited = if (e.reading()) |lr| lr.needs_you else false;
+    const watching = e.state.isWorking() or waited or e.tick_no < 3 or fsutil.now() < e.watch_until;
+    var screen = Screen{ .text = if (rules.wantScreen(visible, e.tick_no, watching, false)) readScreen(s) else null };
     defer screen.deinit();
     const folder = if (w.model.paneRef(e.pane)) |p| (p.cwd orelse "") else "";
     switch (att.provider) {
@@ -993,8 +998,16 @@ fn read(e: *Entry, w: *Win, s: *Surface, att: st.Attach, visible: bool) ?st.Read
         .kiro => readKiro(e, &r, folder, screen.text, heavy),
         .codex => readCodex(e, &r, folder, heavy),
     }
-    if (!r.working and screen.text != null) r.needs_you = st.screenNeedsApproval(att.provider, screen.text.?);
+    if (r.working) return r;
+    if (screen.text == null and rules.wantScreen(visible, e.tick_no, watching, e.state.isWorking())) screen.text = readScreen(s);
+    // Between two reads a waiting agent still waits; only a screen without the question ends it.
+    r.needs_you = if (screen.text) |t| st.screenNeedsApproval(att.provider, t) else waited;
     return r;
+}
+
+fn readScreen(s: *Surface) ?[]u8 {
+    applog.bump(&applog.counters.screen_reads);
+    return s.readScreen(gpa);
 }
 
 /// The config folder of login `a`: 0 is the main one (`CLAUDE_CONFIG_DIR` of MeowTerm's own environment, else `~/.claude`).
@@ -1023,7 +1036,8 @@ fn entryClaudeDir(e: *Entry, pid: i64, buf: []u8) ?[]const u8 {
                 return d;
             }
         }
-        e.acct_next = fsutil.now() + 5; // not written yet: look again in 5 s, not on every poll
+        // Not written yet: Claude writes it in its first seconds, so look often then and seldom later, not on every poll.
+        e.acct_next = fsutil.now() + @as(i64, if (fsutil.now() - e.attached_at < 15) 1 else 5);
     }
     return dirOfAcct(if (e.acct <= logins.n) e.acct else 0, buf);
 }
@@ -1908,13 +1922,20 @@ fn setKiroDir(e: *Found, p: []const u8) void {
 
 // What we typed at launch: the id we chose, until the live file shows it
 
-const Launch = struct { uid: u64, pane: ws.Id, provider: Provider, id: [64]u8, len: u8, at: i64 };
+const Launch = struct { uid: u64, pane: ws.Id, provider: Provider, id: [64]u8, len: u8, at: i64, dir: [256]u8 = undefined, dir_len: u16 = 0 };
 var launches: [8]?Launch = @splat(null);
 
 fn recordLaunch(uid: u64, pane: ws.Id, p: Provider, id: []const u8) void {
-    if (id.len == 0 or id.len > 64) return;
+    if (id.len > 0) recordLaunchAs(uid, pane, p, id, "");
+}
+
+/// `dir` is the config folder of the login it starts under, empty for the main one. `id` may be empty (not known yet).
+fn recordLaunchAs(uid: u64, pane: ws.Id, p: Provider, id: []const u8, dir: []const u8) void {
+    if (id.len > 64 or dir.len > 256) return;
     var l = Launch{ .uid = uid, .pane = pane, .provider = p, .id = undefined, .len = @intCast(id.len), .at = fsutil.now() };
     @memcpy(l.id[0..id.len], id);
+    @memcpy(l.dir[0..dir.len], dir);
+    l.dir_len = @intCast(dir.len);
     for (&launches) |*slot| if (slot.* == null or fsutil.now() - slot.*.?.at > 30) {
         slot.* = l;
         return;
@@ -1927,6 +1948,7 @@ fn takeLaunch(e: *Entry, p: Provider) void {
         if (l.uid == e.uid and l.pane == e.pane and l.provider == p and fsutil.now() - l.at <= 30) {
             @memcpy(e.launched_id[0..l.len], l.id[0..l.len]);
             e.launched_len = l.len;
+            e.acct = loginOfDir(l.dir[0..l.dir_len]);
             slot.* = null;
             return;
         }
@@ -1955,15 +1977,55 @@ pub fn paneSurface(uid: u64, pane: ws.Id) ?*Surface {
 fn returnCb(ctx: ?*anyopaque) callconv(.c) void {
     const r: *PaneRef = @ptrCast(@alignCast(ctx.?));
     defer gpa.destroy(r);
+    if (returnOf(r.uid, r.pane)) |i| _ = returning.orderedRemove(i);
     if (paneSurface(r.uid, r.pane)) |s| s.pressKey(key_return, 0, '\r');
+    // What waited for this Return, in order, up to the next line that needs its own.
+    var i: usize = 0;
+    while (i < typed.items.len and returnOf(r.uid, r.pane) == null) {
+        if (typed.items[i].uid != r.uid or typed.items[i].pane != r.pane) {
+            i += 1;
+            continue;
+        }
+        const t = typed.orderedRemove(i);
+        defer gpa.free(t.text);
+        typeText(t.uid, t.pane, t.text, t.enter);
+    }
 }
 
 /// `text` then Return, into pane `pane` of window `uid`.
 pub fn typeLine(uid: u64, pane: ws.Id, text: []const u8) void {
+    typeText(uid, pane, text, true);
+}
+
+/// Text for a pane whose last line still waits for its Return.
+const Typed = struct { uid: u64, pane: ws.Id, text: []u8, enter: bool };
+var typed: std.ArrayList(Typed) = .empty;
+/// The panes whose Return is on its way.
+var returning: std.ArrayList(PaneRef) = .empty;
+
+fn returnOf(uid: u64, pane: ws.Id) ?usize {
+    for (returning.items, 0..) |r, i| if (r.uid == uid and r.pane == pane) return i;
+    return null;
+}
+
+/// Types `text`, with `enter` then Return as a key. Return follows a moment later, so text that comes in between waits for it:
+/// two quick lines never join into one.
+pub fn typeText(uid: u64, pane: ws.Id, text: []const u8, enter: bool) void {
     const s = paneSurface(uid, pane) orelse return;
+    if (returnOf(uid, pane) != null) {
+        const copy = gpa.dupe(u8, text) catch return;
+        typed.append(gpa, .{ .uid = uid, .pane = pane, .text = copy, .enter = enter }) catch gpa.free(copy);
+        return;
+    }
     s.sendText(text);
-    const r = gpa.create(PaneRef) catch return;
+    if (!enter) return;
+    // Without memory to wait with, Return is pressed at once: the next line must not join this one.
+    const r = gpa.create(PaneRef) catch return s.pressKey(key_return, 0, '\r');
     r.* = .{ .uid = uid, .pane = pane };
+    returning.append(gpa, r.*) catch {
+        gpa.destroy(r);
+        return s.pressKey(key_return, 0, '\r');
+    };
     u.onMainAfter(control.return_delay_ms, r, returnCb);
 }
 
@@ -1971,6 +2033,11 @@ pub fn typeLine(uid: u64, pane: ws.Id, text: []const u8) void {
 fn typeIntoAgent(e: *Entry, text: []const u8) bool {
     const s = surfaceOf(e) orelse return false;
     const r = e.reading() orelse return false;
+    // The text on the prompt is a line whose Return is on its way, not a draft: this one goes after it.
+    if (returnOf(e.uid, e.pane) != null) {
+        typeLine(e.uid, e.pane, text);
+        return true;
+    }
     var draft: files.Draft = .empty;
     var screen: ?[]u8 = null;
     if (r.provider == .claude) {
@@ -2183,17 +2250,22 @@ pub fn reload(e: *Entry) void {
 
 fn relaunchStep(ctx: ?*anyopaque) callconv(.c) void {
     const job: *RelaunchJob = @ptrCast(@alignCast(ctx.?));
+    // The poll may have seen the agent end already and dropped the entry: the pane is all that is needed from here.
     const e = find(job.uid, job.pane);
-    if (e == null) return gpa.destroy(job);
+    if (paneSurface(job.uid, job.pane) == null) return gpa.destroy(job);
     if (fsutil.alive(job.pid)) {
         if (fsutil.now() > job.deadline) {
-            e.?.busy_job = false;
-            setNotice(e.?, "The CLI did not exit.");
+            if (e) |x| {
+                x.busy_job = false;
+                setNotice(x, "The CLI did not exit.");
+            }
             return gpa.destroy(job);
         }
         return u.onMainAfter(300, job, relaunchStep);
     }
-    e.?.busy_job = false;
+    if (e) |x| x.busy_job = false;
+    // The tab shows the login it continues under from the start.
+    recordLaunchAs(job.uid, job.pane, job.provider, "", job.dir[0..job.dir_len]);
     const mode: ?[]const u8 = if (job.kiro_mode_len > 0) job.kiro_mode[0..job.kiro_mode_len] else null;
     const cmd = control.command(gpa, .{
         .provider = job.provider,
@@ -2511,7 +2583,7 @@ pub fn startInNewTab(w: *Win, p: Provider, cwd: ?[]const u8, resume_id: ?[]const
 /// files now (no helper process). Newest first, at most 200.
 pub fn historyNow(a: std.mem.Allocator) []history.Summary {
     var all: std.ArrayList(history.Summary) = .empty;
-    if (current_listing != null) {
+    if (listing_seen) {
         all.appendSlice(a, sessions()) catch {};
     } else {
         all.appendSlice(a, listing.scanClaude(a, null, &logins)) catch {};
@@ -2599,24 +2671,22 @@ pub fn saveStore() void {
     if (!history.save(gpa, &store, p)) u.log("history: could not save history.json", .{});
 }
 
-const Listing = struct { arena: std.heap.ArenaAllocator, sums: []history.Summary };
-var current_listing: ?*Listing = null;
-var listing_busy = false;
+/// The chats of one agent. Each agent is scanned by its own thread and shown as it arrives, so a slow or stuck program delays
+/// only its own part of History.
+const Listing = struct { arena: std.heap.ArenaAllocator, provider: Provider, sums: []history.Summary, last: bool, failed: bool = false };
+const Listed = struct { cur: ?*Listing = null, busy: bool = false, failed: bool = false };
+var listed: std.EnumArray(Provider, Listed) = .initFill(.{});
+/// Every agent's chats in one list. The strings belong to the listings.
+var all_sums: std.ArrayList(history.Summary) = .empty;
+var listing_seen = false;
 var listing_at: i64 = 0;
-
-/// Scans when no listing exists or the last one is older than `max_age` seconds. Cheap to call from a draw.
-/// shortcut: the launch strip's "Continue" reads this listing, so a chat that ended a minute ago may be missing
-/// for up to `max_age`; upgrade by scanning only the tab's own project folder when the strip opens.
-pub fn ensureListing(max_age: i64) void {
-    if (listing_busy) return;
-    if (current_listing != null and fsutil.now() - listing_at < max_age) return;
-    refreshListing();
-}
+/// How long a program may take to list its chats. Retry waits longer, for a program that is slow and not stuck.
+const list_limit_ms: u32 = 3000;
+const list_retry_ms: u32 = 15000;
 
 /// The sessions of the last scan, with `running` set for the ones an agent tab works on right now.
 pub fn sessions() []history.Summary {
-    const l = current_listing orelse return &.{};
-    for (l.sums) |*s| {
+    for (all_sums.items) |*s| {
         s.running = false;
         for (entries.items) |e| {
             const r = e.reading() orelse continue;
@@ -2626,19 +2696,39 @@ pub fn sessions() []history.Summary {
             };
         }
     }
-    return l.sums;
+    return all_sums.items;
 }
 
 pub fn listingBusy() bool {
-    return listing_busy;
+    for (listed.values) |l| if (l.busy) return true;
+    return false;
 }
 
-/// Scans Claude's transcripts and Kiro's sessions on a worker thread; `on_history` runs when it is done.
+/// The agent's program did not answer in time, so its list may be missing chats. History shows one line with Retry.
+pub fn listFailed(p: Provider) bool {
+    return listed.get(p).failed;
+}
+
+pub fn retryList(p: Provider) void {
+    startList(p, list_retry_ms);
+}
+
+/// Scans every agent's chats on worker threads; `on_history` runs as each list arrives.
 pub fn refreshListing() void {
-    if (listing_busy) return;
-    listing_busy = true;
-    const t = std.Thread.spawn(.{}, listingWorker, .{logins}) catch {
-        listing_busy = false;
+    startList(.claude, list_limit_ms);
+    startList(.kiro, list_limit_ms);
+    if (cfg().agent_enabled_codex) startList(.codex, list_limit_ms) else if (listed.get(.codex).cur != null) dropList(.codex);
+}
+
+/// The logins changed while a scan with the old ones ran: Claude is scanned once more after it.
+var scan_again = false;
+
+fn startList(p: Provider, limit_ms: u32) void {
+    const l = listed.getPtr(p);
+    if (l.busy) return;
+    l.busy = true;
+    const t = std.Thread.spawn(.{}, listingWorker, .{ p, logins, limit_ms }) catch {
+        l.busy = false;
         return;
     };
     t.detach();
@@ -2667,51 +2757,120 @@ fn shellLine(comptime inner: []const u8) ?[:0]u8 {
     return std.fmt.allocPrintSentinel(gpa, "{s} -lc {s} 2>/dev/null", .{ q.items, qs.items }, 0) catch null;
 }
 
-fn listingWorker(extra: accounts.List) void {
-    var l = gpa.create(Listing) catch {
-        u.onMain(null, listingDone);
-        return;
-    };
-    l.arena = std.heap.ArenaAllocator.init(gpa);
-    const a = l.arena.allocator();
-    var all: std.ArrayList(history.Summary) = .empty;
-    all.appendSlice(a, listing.scanClaude(a, null, &extra)) catch {};
-    // Kiro: its own files first, then the CLI's list (newer titles), deduplicated by id.
-    var kiro: std.ArrayList(history.Summary) = .empty;
-    var kiro_subs: std.ArrayList([]const u8) = .empty;
-    kiro.appendSlice(a, listing.scanKiroFiles(a, &kiro_subs)) catch {};
-    if (shellLine("kiro-cli chat --list-sessions --format json")) |cmd| {
-        defer gpa.free(cmd);
-        if (fsutil.runShell(a, cmd, 8 * 1024 * 1024)) |out| {
-            for (listing.kiroFromListSkipping(a, out, kiro_subs.items)) |s| {
-                var found = false;
-                for (kiro.items) |*k| if (std.mem.eql(u8, k.id, s.id)) {
-                    if (s.title.len > 0) k.title = s.title;
-                    if (s.updated > k.updated) k.updated = s.updated;
-                    if (k.folder.len == 0) k.folder = s.folder;
-                    found = true;
-                };
-                if (!found) kiro.append(a, s) catch {};
+fn listingWorker(p: Provider, extra: accounts.List, limit_ms: u32) void {
+    switch (p) {
+        .claude => post(p, true, false, newListing(p), struct {
+            fn scan(a: std.mem.Allocator, x: *const accounts.List) []history.Summary {
+                return listing.scanClaude(a, null, x);
             }
-        }
+        }.scan, &extra),
+        .codex => post(p, true, false, newListing(p), struct {
+            fn scan(a: std.mem.Allocator, _: *const accounts.List) []history.Summary {
+                return listing.scanCodex(a);
+            }
+        }.scan, &extra),
+        .kiro => {
+            // Its own files first; then the program's list, which has newer titles. Without the program the files are the list.
+            const cmd = shellLine("kiro-cli chat --list-sessions --format json");
+            defer if (cmd) |c| gpa.free(c);
+            post(p, cmd == null, false, newListing(p), struct {
+                fn scan(a: std.mem.Allocator, _: *const accounts.List) []history.Summary {
+                    var subs: std.ArrayList([]const u8) = .empty;
+                    return listing.scanKiroFiles(a, &subs);
+                }
+            }.scan, &extra);
+            if (cmd) |c| kiroProgramList(c, limit_ms);
+        },
     }
-    all.appendSlice(a, kiro.items) catch {};
-    if (cfg().agent_enabled_codex) all.appendSlice(a, listing.scanCodex(a)) catch {};
-    l.sums = all.items;
+}
+
+fn newListing(p: Provider) ?*Listing {
+    const l = gpa.create(Listing) catch return null;
+    l.* = .{ .arena = std.heap.ArenaAllocator.init(gpa), .provider = p, .sums = &.{}, .last = true };
+    return l;
+}
+
+fn post(p: Provider, last: bool, failed: bool, made: ?*Listing, scan: *const fn (std.mem.Allocator, *const accounts.List) []history.Summary, extra: *const accounts.List) void {
+    // Without memory for the record the scan still has to end: the provider's number is passed instead of a listing.
+    const l = made orelse return if (last) u.onMain(@ptrFromInt(@as(usize, @backingInt(p)) + 1), listingLost);
+    l.last = last;
+    l.failed = failed;
+    l.sums = scan(l.arena.allocator(), extra);
     u.onMain(l, listingDone);
 }
 
+fn listingLost(ctx: ?*anyopaque) callconv(.c) void {
+    listed.getPtr(@fromBackingInt(@intCast(@intFromPtr(ctx) - 1))).busy = false;
+}
+
+fn kiroProgramList(cmd: [:0]const u8, limit_ms: u32) void {
+    const l = newListing(.kiro) orelse return u.onMain(@ptrFromInt(@as(usize, @backingInt(Provider.kiro)) + 1), listingLost);
+    const a = l.arena.allocator();
+    const buf: []u8 = a.alloc(u8, 8 * 1024 * 1024) catch &.{};
+    const res = @import("../ipc/remote_ts.zig").run("/bin/sh", &.{ "-c", cmd }, false, false, limit_ms, buf, null, null, null);
+    var subs: std.ArrayList([]const u8) = .empty;
+    var kiro: std.ArrayList(history.Summary) = .empty;
+    kiro.appendSlice(a, listing.scanKiroFiles(a, &subs)) catch {};
+    l.failed = res.timed_out;
+    if (!res.timed_out) for (listing.kiroFromListSkipping(a, buf[0..res.len], subs.items)) |s| {
+        var found = false;
+        for (kiro.items) |*k| if (std.mem.eql(u8, k.id, s.id)) {
+            if (s.title.len > 0) k.title = s.title;
+            if (s.updated > k.updated) k.updated = s.updated;
+            if (k.folder.len == 0) k.folder = s.folder;
+            found = true;
+        };
+        if (!found) kiro.append(a, s) catch {};
+    };
+    l.sums = kiro.items;
+    u.onMain(l, listingDone);
+}
+
+fn dropList(p: Provider) void {
+    const slot = listed.getPtr(p);
+    const old = slot.cur orelse return;
+    slot.cur = null;
+    slot.failed = false;
+    joinLists();
+    // An open History holds places in the joined list and folder names of the old one.
+    if (on_history) |f| f();
+    old.arena.deinit();
+    gpa.destroy(old);
+}
+
+fn joinLists() void {
+    all_sums.clearRetainingCapacity();
+    for (listed.values) |v| if (v.cur) |l| all_sums.appendSlice(gpa, l.sums) catch {};
+}
+
 fn listingDone(ctx: ?*anyopaque) callconv(.c) void {
-    listing_busy = false;
     const l: *Listing = @ptrCast(@alignCast(ctx orelse return));
-    if (current_listing) |old| {
-        old.arena.deinit();
-        gpa.destroy(old);
+    const slot = listed.getPtr(l.provider);
+    if (l.last) {
+        slot.busy = false;
+        slot.failed = l.failed;
     }
-    current_listing = l;
-    listing_at = fsutil.now();
-    // After the first scan, so each imported id is matched to its provider.
-    autoImportKore();
+    const again = l.last and scan_again and !listed.get(.claude).busy;
+    // A list that is known to be short (Kiro's files before its program answered, or without an answer) never replaces one.
+    const short = !l.last or l.failed;
+    const full = if (slot.cur) |c| c.last and !c.failed else false;
+    const old = if (short and full) l else slot.cur;
+    if (old != l) slot.cur = l;
+    joinLists();
+    if (old) |o| {
+        o.arena.deinit();
+        gpa.destroy(o);
+    }
+    if (again) {
+        startList(.claude, list_limit_ms);
+        scan_again = !listed.get(.claude).busy; // its thread did not start: the next list that ends tries again
+    }
+    if (!listingBusy()) {
+        listing_seen = true;
+        listing_at = fsutil.now();
+        // After the first full scan, so each imported id is matched to its provider.
+        autoImportKore();
+    }
     if (on_history) |f| f();
     if (on_listing) |f| f();
 }
@@ -3255,25 +3414,6 @@ pub fn planOf(p: Provider) []const u8 {
     }
     const rd = if (meters[@backingInt(p)].reading) |*r| r else return "";
     return if (rd.signed_out) "" else rd.planText();
-}
-
-/// The agent whose account chip is the `i`-th in the title row: the ones that are switched on, Claude, Codex, Kiro.
-pub fn chipProvider(i: usize) ?Provider {
-    var k: usize = 0;
-    for ([_]Provider{ .claude, .codex, .kiro }) |p| {
-        if (!enabled(p)) continue;
-        if (k == i) return p;
-        k += 1;
-    }
-    return null;
-}
-
-pub fn chipCount() usize {
-    var n: usize = 0;
-    for ([_]Provider{ .claude, .codex, .kiro }) |p| {
-        if (enabled(p)) n += 1;
-    }
-    return n;
 }
 
 pub fn authOf(p: Provider) *const AuthState {
@@ -4238,15 +4378,13 @@ fn resumeNo(ctx: ?*anyopaque) void {
     resumeNext();
 }
 
-// Extra Claude logins and per-login usage (agent/accounts.zig, agent/tally.zig)
+// Extra Claude logins and per-login usage (agent/accounts.zig)
 
 /// The extra Claude logins, discovered on a worker thread. Replaced only on the main thread.
 var logins: accounts.List = .{};
 var logins_busy = false;
 var logins_key: u64 = 0;
 var logins_started = false;
-/// Set when `logins` changed: the next tally pass starts from nothing (a source's files belong to a folder).
-var tally_reset = false;
 
 /// Set by `rediscoverLogins`: the next poll looks again even when the settings did not change.
 var logins_force = false;
@@ -4336,7 +4474,9 @@ pub fn rediscoverLogins(immediately: bool) void {
 /// C5: the name of the extra Claude login the agent in `tab` runs under, for the name chip; null for the main login, a
 /// non-Claude agent, or with the setting off. The slice is valid until the logins change.
 pub fn accountChip(w: *Win, tab: ws.Id) ?[]const u8 {
-    return accountChipOf(entryOfTab(w, tab) orelse return null);
+    const e = entryOfTab(w, tab) orelse return null;
+    // Your own login has no label on a tab; the agent bar names it (`accountChipOf`).
+    return if (e.acct == 0) null else accountChipOf(e);
 }
 
 /// The same for an agent entry (the agent bar).
@@ -4345,7 +4485,7 @@ pub fn accountChipOf(e: *const Entry) ?[]const u8 {
     const r = e.reading() orelse return null;
     if (r.provider != .claude) return null;
     // With extra logins and a move or switch setting on, your own login gets a chip too, as the place to open that menu.
-    if (e.acct == 0) return if (cfg().account_everywhere and logins.n > 0 and (cfg().account_move or cfg().account_switch)) "main" else null;
+    if (e.acct == 0) return if (cfg().account_everywhere and logins.n > 0 and cfg().account_move) acctswitch.own_login else null;
     if (e.acct > logins.n) return null;
     return logins.items[e.acct - 1].nameText();
 }
@@ -4378,7 +4518,9 @@ pub fn loginBorrowed(a: u8) bool {
 /// A new tab that runs `claude-multi NAME`. The tab's own Claude is found by its `sessions/<pid>.json` as for any login. When
 /// `sign_in` is set the tab is watched, and the account's state is read again every 8 seconds until it is signed in.
 pub fn openAccountTab(w: *Win, name: []const u8, sign_in: bool, create: bool) bool {
-    const bin = multiBin() orelse return false;
+    // Right after an install the background look has not reported the program yet: look here once.
+    var bb: [300]u8 = undefined;
+    const bin = multiBin() orelse multiBinary(&bb) orelse return false;
     var lb: [400]u8 = undefined;
     const line = multi.startLine(&lb, bin, if (create) "new" else "", name) orelse return false;
     const made = w.model.newTab(.{ .cwd = w.model.folder orelse runtime.defaultFolder(), .focus = true, .where = .end }) catch return false;
@@ -4387,6 +4529,7 @@ pub fn openAccountTab(w: *Win, name: []const u8, sign_in: bool, create: bool) bo
         w.model.setUserTitle(made.tab, std.fmt.bufPrint(&tb, "{s} sign-in", .{name}) catch "Sign-in") catch {};
     }
     window.changed(w);
+    if (!sign_in) for (logins.list()) |*l| if (std.mem.eql(u8, l.nameText(), name)) recordLaunchAs(w.uid, made.pane, .claude, "", l.dirText());
     typeLineLater(w.uid, made.pane, line, 450);
     if (sign_in) {
         var acct: u8 = 0;
@@ -4448,7 +4591,7 @@ fn pushTarget(name: []const u8, dir: []const u8, is_multi: bool) void {
 /// only; the slice is valid until the next call.
 pub fn accountTargets() []const LoginTarget {
     target_n = 0;
-    pushTarget("Your own login", "", false);
+    pushTarget(acctswitch.own_login, "", false);
     for (logins.list()) |*l| pushTarget(l.nameText(), l.dirText(), l.multi);
     for (multi_all.list()) |*a| {
         if (loginOfDir(a.dirText()) != 0) continue;
@@ -4471,7 +4614,7 @@ pub fn accountIsCurrent(e: *const Entry, t: *const LoginTarget) bool {
 }
 
 fn loginLabel(a: u8) []const u8 {
-    if (a == 0 or a > logins.n) return acctswitch.own_login_label;
+    if (a == 0 or a > logins.n) return acctswitch.own_login;
     return logins.items[a - 1].nameText();
 }
 
@@ -4551,7 +4694,7 @@ const OpenReq = struct {
 /// Whether History offers "Open this chat with another account" for `s`: a Claude chat, two or more logins, both settings on.
 pub fn openAsOffered(s: history.Summary) bool {
     const c = cfg();
-    if (!acctswitch.openAsAllowed(s.provider == .claude, s.running, c.account_move, c.acct_entry_history)) return false;
+    if (!acctswitch.openAsAllowed(s.provider == .claude, s.running, c.account_move)) return false;
     return acctswitch.entriesOffered(accountTargets().len);
 }
 
@@ -4593,7 +4736,6 @@ fn openAsYes(ctx: ?*anyopaque) void {
 
 /// "Switch account": a new tab on login `k`, for a tab that is signed out or has no session. Starts nothing in the old tab.
 pub fn switchToAccount(w: *Win, tab: ws.Id, k: usize) void {
-    if (!cfg().account_switch) return;
     const ts = accountTargets();
     if (k >= ts.len) return;
     const t = &ts[k];
@@ -4613,6 +4755,7 @@ pub fn switchToAccount(w: *Win, tab: ws.Id, k: usize) void {
     l.config_dir = t.dirOpt();
     const cmd = control.command(gpa, l) catch return;
     defer gpa.free(cmd);
+    recordLaunchAs(w.uid, created.pane, .claude, "", t.dir[0..t.dir_len]);
     typeLineLater(w.uid, created.pane, cmd, 450);
 }
 
@@ -4743,7 +4886,20 @@ fn loginsDone(ctx: ?*anyopaque) callconv(.c) void {
         extra_meters[i] = acctmap.carry(MeterState, old_meters[k], i, k);
         extra_auth[i] = acctmap.carry(AuthState, old_auth[k], i, k);
     };
-    tally_reset = true;
+    for (&login_tabs) |*slot| if (slot.*) |*lt| if (lt.acct > 0) {
+        lt.acct = if (lt.acct <= old.n) loginOfDir(old.items[lt.acct - 1].dirText()) else 0;
+    };
+    // The chats of History carry the place of their login too.
+    if (listed.get(.claude).busy) scan_again = true else startList(.claude, list_limit_ms);
+    // A running tab stays with its folder, wherever that is in the list now. One whose login is gone is looked up again.
+    for (entries.items) |e| if (e.acct > 0) {
+        const was = e.acct;
+        e.acct = if (was <= old.n) loginOfDir(old.items[was - 1].dirText()) else 0;
+        if (e.acct == 0) {
+            e.acct_pid = -1;
+            e.acct_next = 0;
+        }
+    };
     // An open History popover re-reads the login count (second chip row) and resizes.
     if (on_history) |f| f();
     applog.info("accounts", "extra Claude logins: {d} found", .{logins.n});
@@ -4768,8 +4924,8 @@ pub fn slotShown(s: Slot) bool {
 /// The slots in the order the notch and the Usage window list them: Claude, its extra logins, Codex, Kiro.
 pub fn slotAt(i: usize) ?Slot {
     var k: usize = 0;
-    const all = [_]Slot{ .{ .p = .claude }, .{ .p = .claude, .a = 1 }, .{ .p = .claude, .a = 2 }, .{ .p = .claude, .a = 3 }, .{ .p = .codex }, .{ .p = .kiro } };
-    for (all) |s| {
+    for (0..accounts.max_extra + 3) |j| {
+        const s: Slot = if (j <= accounts.max_extra) .{ .p = .claude, .a = @intCast(j) } else .{ .p = if (j == accounts.max_extra + 1) .codex else .kiro };
         if (!slotShown(s)) continue;
         if (k == i) return s;
         k += 1;
@@ -4808,249 +4964,3 @@ pub fn slotOfEntry(e: *const Entry) Slot {
     return .{ .p = r.provider, .a = if (r.provider == .claude and e.acct <= logins.n) e.acct else 0 };
 }
 
-// Transcript tally: what this Mac's sessions used in the current windows. One worker at a time, started when the Usage
-// window opens or refreshes (never on a timer); it reads only the bytes the files gained since the last pass.
-
-const tally_slots = 6;
-/// Worker-owned: touched only by `tallyWorker`, one at a time (`tally_busy`).
-var tally_src: [tally_slots]?tally.Source = @splat(null);
-var tally_snaps: [tally_slots]?tally.Snapshot = @splat(null);
-var tally_busy = false;
-var tally_at: i64 = 0;
-
-fn tallyIndex(s: Slot) usize {
-    return switch (s.p) {
-        .claude => s.a,
-        .codex => 4,
-        .kiro => 5,
-    };
-}
-
-pub fn tallyOf(s: Slot) ?*const tally.Snapshot {
-    return if (tally_snaps[tallyIndex(s)]) |*x| x else null;
-}
-
-pub fn tallyBusy() bool {
-    return tally_busy;
-}
-
-const TallyJob = struct {
-    now: i64,
-    reset: bool,
-    want: [tally_slots]bool = @splat(false),
-    dirs: [accounts.max_extra + 1][300]u8 = undefined,
-    dir_len: [accounts.max_extra + 1]u16 = @splat(0),
-    five_reset: [tally_slots]i64 = @splat(0),
-    week_reset: [tally_slots]i64 = @splat(0),
-    out: [tally_slots]?tally.Snapshot = @splat(null),
-};
-
-const Resets = struct { five: i64, week: i64 };
-
-fn resetsOf(m: *const MeterState) Resets {
-    var out = Resets{ .five = 0, .week = 0 };
-    const rd = m.reading orelse return out;
-    for (rd.list()) |*w| {
-        const l = w.text();
-        if (std.mem.eql(u8, l, "Current session") or std.mem.eql(u8, l, "5-hour")) out.five = w.resets_at;
-        if (std.mem.eql(u8, l, "All models") or std.mem.eql(u8, l, "Weekly")) out.week = w.resets_at;
-    }
-    return out;
-}
-
-/// Starts a pass over the transcript files unless one runs or the last one was under 20 seconds ago (`force`: under 5).
-pub fn requestTally(force: bool) void {
-    if (u.test_mode or tally_busy) return;
-    const now = fsutil.now();
-    if (now - tally_at < (if (force) @as(i64, 5) else 20)) return;
-    const j = gpa.create(TallyJob) catch return;
-    j.* = .{ .now = now, .reset = tally_reset };
-    tally_reset = false;
-    var i: u8 = 0;
-    while (i <= logins.n) : (i += 1) {
-        if (i > 0 and !cfg().agent_enabled_claude) break;
-        if (i == 0 and !cfg().agent_enabled_claude) break;
-        if (dirOfAcct(i, &j.dirs[i])) |d| {
-            j.dir_len[i] = @intCast(d.len);
-            j.want[i] = true;
-        }
-        const r = resetsOf(meterPtr(.claude, i));
-        j.five_reset[i] = r.five;
-        j.week_reset[i] = r.week;
-    }
-    if (cfg().agent_enabled_codex) {
-        j.want[4] = true;
-        const r = resetsOf(&meters[@backingInt(Provider.codex)]);
-        j.five_reset[4] = r.five;
-        j.week_reset[4] = r.week;
-    }
-    if (cfg().agent_enabled_kiro) j.want[5] = true;
-    tally_busy = true;
-    tally_at = now;
-    const t = std.Thread.spawn(.{}, tallyWorker, .{j}) catch {
-        gpa.destroy(j);
-        tally_busy = false;
-        return;
-    };
-    t.detach();
-}
-
-const Owners = struct { map: acctmap.Map = .{}, shared: [tally_slots]bool = @splat(false) };
-
-fn tallyWorker(j: *TallyJob) void {
-    defer u.onMain(j, tallyDone);
-    if (j.reset) for (&tally_src) |*sp| if (sp.*) |*src| {
-        src.deinit(gpa);
-        sp.* = null;
-    };
-    const cutoff = j.now - tally.week_secs - tally.bucket_secs;
-    // Logins that share the main login's transcripts count only their own sessions (agent/acctmap.zig).
-    var owners_arena = std.heap.ArenaAllocator.init(gpa);
-    defer owners_arena.deinit();
-    var owners = Owners{};
-    if (j.want[0]) {
-        var xd: [accounts.max_extra][]const u8 = undefined;
-        var xn: usize = 0;
-        var k: usize = 1;
-        while (k <= accounts.max_extra) : (k += 1) {
-            if (!j.want[k]) break;
-            xd[xn] = j.dirs[k][0..j.dir_len[k]];
-            xn += 1;
-        }
-        owners.map = acctmap.build(owners_arena.allocator(), xd[0..xn]);
-        const main = j.dirs[0][0..j.dir_len[0]];
-        for (xd[0..xn], 1..) |d, k2| if (acctmap.sharesProjects(main, d)) {
-            owners.shared[k2] = true;
-            owners.shared[0] = true;
-        };
-    }
-    var idx: usize = 0;
-    while (idx < tally_slots) : (idx += 1) {
-        if (!j.want[idx]) continue;
-        const kind: tally.Kind = if (idx < 4) .claude else if (idx == 4) .codex else .kiro;
-        if (tally_src[idx] == null) tally_src[idx] = .{ .kind = kind };
-        const src = &tally_src[idx].?;
-        src.markAllUnseen();
-        switch (kind) {
-            .claude => scanClaudeTree(src, j.dirs[idx][0..j.dir_len[idx]], cutoff, if (owners.shared[idx]) Owner{ .map = &owners.map, .idx = @intCast(idx) } else null),
-            .codex => {
-                var cb: [512]u8 = undefined;
-                if (fsutil.codexDir(&cb)) |d| {
-                    var pb: [700]u8 = undefined;
-                    if (fsutil.pathZ(&pb, "{s}/sessions", .{d})) |root| walkRollouts(src, root, 0, cutoff);
-                }
-            },
-            .kiro => scanKiroTree(src, cutoff),
-        }
-        src.dropUnseen(gpa);
-        const st0 = tally.windowStarts(j.five_reset[idx], j.week_reset[idx], j.now);
-        var snap = tally.summarize(src, st0.five, st0.week, j.now);
-        snap.five_exact = st0.five_exact;
-        snap.week_exact = st0.week_exact;
-        j.out[idx] = snap;
-    }
-}
-
-fn statNewer(path: [:0]const u8, cutoff: i64) ?fsutil.Stat {
-    const st1 = fsutil.stat(path) orelse return null;
-    return if (st1.mtime >= cutoff) st1 else null;
-}
-
-/// `projects/<project>/<session>.jsonl` and `projects/<project>/<session>/subagents/*.jsonl` of one Claude folder.
-/// `owner`: with a shared `projects` folder, only the transcripts of login `idx` count (`map` says whose each is).
-const Owner = struct { map: *const acctmap.Map, idx: u8 };
-
-fn ownedBy(o: ?Owner, session_id: []const u8) bool {
-    const x = o orelse return true;
-    return x.map.ownerOf(session_id) == x.idx;
-}
-
-fn scanClaudeTree(src: *tally.Source, cdir: []const u8, cutoff: i64, owner: ?Owner) void {
-    if (cdir.len == 0) return;
-    var rb: [700]u8 = undefined;
-    const root = fsutil.pathZ(&rb, "{s}/projects", .{cdir}) orelse return;
-    var projects = fsutil.listDir(gpa, root);
-    defer fsutil.freeNames(gpa, &projects);
-    for (projects.items) |pn| {
-        var pb: [900]u8 = undefined;
-        const pdir = fsutil.pathZ(&pb, "{s}/{s}", .{ root, pn }) orelse continue;
-        if (statNewer(pdir, cutoff) == null) continue;
-        var names = fsutil.listDir(gpa, pdir);
-        defer fsutil.freeNames(gpa, &names);
-        for (names.items) |n| {
-            var fb: [1100]u8 = undefined;
-            const fp = fsutil.pathZ(&fb, "{s}/{s}", .{ pdir, n }) orelse continue;
-            if (std.mem.endsWith(u8, n, ".jsonl")) {
-                if (!ownedBy(owner, n[0 .. n.len - ".jsonl".len])) continue;
-                if (statNewer(fp, cutoff)) |fs| src.update(gpa, fp, fs.size, cutoff);
-            } else {
-                if (!ownedBy(owner, n)) continue;
-                // A session folder: its sub-agents' transcripts.
-                var sb: [1200]u8 = undefined;
-                const sdir = fsutil.pathZ(&sb, "{s}/subagents", .{fp}) orelse continue;
-                if (statNewer(sdir, cutoff) == null) continue;
-                var subs = fsutil.listDir(gpa, sdir);
-                defer fsutil.freeNames(gpa, &subs);
-                for (subs.items) |sn| {
-                    if (!std.mem.endsWith(u8, sn, ".jsonl")) continue;
-                    var xb: [1300]u8 = undefined;
-                    const xp = fsutil.pathZ(&xb, "{s}/{s}", .{ sdir, sn }) orelse continue;
-                    if (statNewer(xp, cutoff)) |fs| src.update(gpa, xp, fs.size, cutoff);
-                }
-            }
-        }
-    }
-}
-
-/// Codex: `sessions/YYYY/MM/DD/rollout-*.jsonl`. A folder is entered only when it changed inside the window.
-fn walkRollouts(src: *tally.Source, dir: [:0]const u8, depth: u8, cutoff: i64) void {
-    var names = fsutil.listDir(gpa, dir);
-    defer fsutil.freeNames(gpa, &names);
-    for (names.items) |n| {
-        var pb: [1000]u8 = undefined;
-        const p = fsutil.pathZ(&pb, "{s}/{s}", .{ dir, n }) orelse continue;
-        if (depth < 3) {
-            if (statNewer(p, cutoff) != null) walkRollouts(src, p, depth + 1, cutoff);
-        } else if (std.mem.startsWith(u8, n, "rollout-") and std.mem.endsWith(u8, n, ".jsonl")) {
-            if (statNewer(p, cutoff)) |fs| src.update(gpa, p, fs.size, cutoff);
-        }
-    }
-}
-
-/// Kiro: `~/.kiro/sessions/<hash>/sess_*/messages.jsonl`; the folder's name comes from the neighbouring `session.json`.
-fn scanKiroTree(src: *tally.Source, cutoff: i64) void {
-    var rb: [600]u8 = undefined;
-    const root = fsutil.pathZ(&rb, "{s}/.kiro/sessions", .{fsutil.home()}) orelse return;
-    var hashes = fsutil.listDir(gpa, root);
-    defer fsutil.freeNames(gpa, &hashes);
-    for (hashes.items) |h| {
-        var hb: [800]u8 = undefined;
-        const hdir = fsutil.pathZ(&hb, "{s}/{s}", .{ root, h }) orelse continue;
-        if (statNewer(hdir, cutoff) == null) continue;
-        var sess = fsutil.listDir(gpa, hdir);
-        defer fsutil.freeNames(gpa, &sess);
-        for (sess.items) |sn| {
-            if (!std.mem.startsWith(u8, sn, "sess_")) continue;
-            var mb: [1000]u8 = undefined;
-            const mp = fsutil.pathZ(&mb, "{s}/{s}/messages.jsonl", .{ hdir, sn }) orelse continue;
-            const fs = statNewer(mp, cutoff) orelse continue;
-            src.update(gpa, mp, fs.size, cutoff);
-            const f = src.find(mp) orelse continue;
-            if (f.project_len == 0) {
-                var jb: [1000]u8 = undefined;
-                if (fsutil.pathZ(&jb, "{s}/{s}/session.json", .{ hdir, sn })) |jp| if (fsutil.readFile(gpa, jp, 64 * 1024)) |json| {
-                    defer gpa.free(json);
-                    if (tally.kiroWorkspace(json)) |w| f.setProject(w);
-                };
-            }
-        }
-    }
-}
-
-fn tallyDone(ctx: ?*anyopaque) callconv(.c) void {
-    const j: *TallyJob = @ptrCast(@alignCast(ctx orelse return));
-    defer gpa.destroy(j);
-    tally_busy = false;
-    for (j.out, 0..) |o, i| tally_snaps[i] = o;
-    @import("../ui/usageui.zig").refresh();
-}

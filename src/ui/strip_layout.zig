@@ -1,416 +1,182 @@
-//! The horizontal tab strip's arithmetic (R7), a port of the reference design's `TabStrip` (WorkspaceView.swift:684-880):
-//! tabs share the strip at 220 down to 90 wide each, then show the first letters of their names with the
-//! active tab's name before them, down to 72; past that the strip scrolls with `»N` after it. A tab group
-//! has a chip before its tabs. Everything is a function of the width alone, so a switch, a new tab or a
-//! scroll measures nothing. Pure Zig.
-//! shortcut: at most `max_tabs` (4096) tabs and `max_chips` (512) group chips are laid out; far above real use. Size the arrays from the count if it is ever reached.
+//! The arithmetic of the tab strip on top. Pinned tabs come first as bare tiles and never scroll. The others share the room between
+//! their least and their greatest width (`look.tab`), the open one is never narrower than its own least width, and a shell takes
+//! less than an agent. When the least widths do not fit, the strip scrolls. A group has a chip before its tabs. Everything is a
+//! function of the width, so a scroll or a hover measures nothing. No drawing.
+//! shortcut: at most `max_cells` tabs and chips are laid out; size the arrays from the count if it is ever reached.
 const std = @import("std");
 const look = @import("look.zig");
+const T = look.tab;
+const z = look.z;
 
-pub const max_tabs = 4096;
-pub const max_chips = 512;
+pub const max_cells = 1024;
 
-const S = look.strip;
+pub const Kind = enum { pinned, tab, shell, chip };
 
-/// What a tab shows beside its mark.
-pub const Label = enum { name, letters, mark };
+pub const Cell = struct {
+    id: u64,
+    kind: Kind,
+    open: bool = false,
+    /// The width of a chip, or of the tab that is being renamed; 0 lets the strip decide.
+    fixed: f64 = 0,
 
-fn sc(v: f64) f64 {
-    return look.z(v);
-}
+    /// Least and greatest width, and the part of the common width it takes in between.
+    fn limits(c: Cell) struct { min: f64, max: f64, share: f64 } {
+        if (c.fixed > 0) return .{ .min = c.fixed, .max = c.fixed, .share = 1 };
+        if (c.kind == .pinned) return .{ .min = z(T.top_pinned), .max = z(T.top_pinned), .share = 1 };
+        if (c.open) return .{ .min = z(T.top_open_min), .max = z(T.top_max), .share = 1 };
+        if (c.kind == .shell) return .{ .min = z(T.top_shell_min), .max = z(T.top_max), .share = 0.6 };
+        return .{ .min = z(T.top_min), .max = z(T.top_max), .share = 1 };
+    }
 
-/// Where a tab's mark is centred, from the tab's left edge: `name` and `letters` after their
-/// leading padding; `mark` fills the room after `Space.sm`, so it is centred in what is left.
-pub fn markCx(label: Label, tab_w: f64) f64 {
-    const half = sc(look.sidebar.mark_box) / 2;
-    return switch (label) {
-        .name => sc(S.lead_name) + half,
-        .letters => sc(S.lead_letters) + half,
-        .mark => (sc(S.lead_mark) + tab_w) / 2,
-    };
-}
-
-/// Where a tab's name starts, from the tab's left edge: leading padding, the mark, the gap.
-pub fn textX(label: Label) f64 {
-    const mark = sc(look.sidebar.mark_box);
-    return switch (label) {
-        .name => sc(S.lead_name) + mark + sc(S.gap_name),
-        .letters => sc(S.lead_letters) + mark + sc(S.gap_letters),
-        .mark => 0,
-    };
-}
-
-/// The × is centred this far from the tab's right edge: its 18 pt box ends at the edge (`TabItem.item`: select, then close).
-pub fn closeFromRight() f64 {
-    return sc(S.close_box) / 2;
-}
-
-/// A group's chip: before tab `before` (`count` means after the last), its width with its name, and
-/// whether the group is folded (a folded chip keeps its name).
-pub const Chip = struct { id: u64, before: usize, named: f64, folded: bool };
-
-pub const Shown = struct {
-    first: i64 = 0,
-    last: i64 = std.math.maxInt(i32),
-    leading: bool = false,
-    trailing: bool = false,
-
-    pub fn hides(self: Shown, index: usize) bool {
-        const i: i64 = @intCast(index);
-        return i < self.first or i > self.last;
+    fn at(c: Cell, common: f64) f64 {
+        const l = c.limits();
+        return std.math.clamp(common * l.share, l.min, l.max);
     }
 };
 
 pub const Strip = struct {
-    count: usize,
-    tab: f64,
-    label: Label,
-    /// The active tab's name before the strip, this wide; 0 while the tabs show theirs.
-    name: f64,
-    /// More tabs than fit at their narrowest: the strip scrolls, `»N` after it.
-    overflows: bool,
-    /// The scrolling part's width.
-    visible: f64,
-    nchips: usize,
-    chips: [max_chips]Chip = undefined,
-    chip_w: [max_chips]f64 = undefined,
-    tab_x: [max_tabs]f64 = undefined,
-    chip_x: [max_chips]f64 = undefined,
+    n: usize = 0,
+    x: [max_cells]f64 = undefined,
+    w: [max_cells]f64 = undefined,
+    /// How many cells are pinned (they are the first ones), and the width they keep at the left, with the gap after them.
+    npins: usize = 0,
+    pins: f64 = 0,
+    /// The width of the part that scrolls, and how much of it shows.
+    content: f64 = 0,
+    visible: f64 = 0,
 
-    pub fn init(count_in: usize, width: f64, chips_in: []const Chip) Strip {
-        const gap = S.gap;
-        const count = @min(count_in, max_tabs);
-        const nchips = @min(chips_in.len, max_chips);
-        const n: f64 = @floatFromInt(@max(count, 1));
-        const gaps = gap * (n - 1);
-        var self: Strip = undefined;
-        self.count = count;
-        self.nchips = nchips;
-        @memcpy(self.chips[0..nchips], chips_in[0..nchips]);
-
-        const named_room = chipRoom(self.chips[0..nchips], true);
-        const required_named = n * S.tab_named + gaps;
-        const named = width >= required_named + named_room;
-        var room = width - chipRoom(self.chips[0..nchips], named);
-        const title = @min(S.name_max, width / 4);
-        self.name = if (!named and title >= S.tab_min) title else 0;
-        if (self.name > 0) room -= self.name + gap;
-        self.overflows = room < n * S.tab_letters + gaps;
-        if (self.overflows) room -= S.overflow + gap;
-        for (self.chips[0..nchips], 0..) |c, k| self.chip_w[k] = if (named or c.folded) c.named else S.dot_chip;
-        if (!self.overflows) {
-            self.label = if (named) .name else .letters;
-            self.tab = @min(S.tab_max, @max(S.tab_min, (room - gaps) / n));
-        } else if (room >= S.tab_letters) {
-            // Whole tabs across the room, scrolled to the start.
-            const fit = @max(1.0, @floor((room + gap) / (S.tab_letters + gap)));
-            self.label = .letters;
-            self.tab = @min(S.tab_named, (room + gap) / fit - gap);
-        } else {
-            self.label = .mark;
-            self.tab = S.tab_min;
-        }
-        self.visible = @max(0, room + chipRoom(self.chips[0..nchips], named));
-        // Walked once: the chips before each tab, then the tab.
+    /// `cells`: the pinned tabs first. A cell's `x` counts from the strip's left edge, before any scrolling.
+    pub fn init(cells: []const Cell, room: f64) Strip {
+        var s = Strip{ .n = @min(cells.len, max_cells) };
+        const cs = cells[0..s.n];
+        while (s.npins < s.n and cs[s.npins].kind == .pinned) s.npins += 1;
+        const gap = z(T.top_gap);
+        for (cs[0..s.npins]) |c| s.pins += @floor(c.at(0)) + gap; // as wide as the cells below
+        const free = @max(0, room - s.pins);
+        // The common width that fills the room: the sum grows with it, so halving the interval finds it.
+        var lo: f64 = 0;
+        var hi: f64 = z(T.top_max);
+        if (total(cs[s.npins..], hi) > free) {
+            for (0..24) |_| {
+                const half = (lo + hi) / 2;
+                if (total(cs[s.npins..], half) > free) hi = half else lo = half;
+            }
+        } else lo = hi;
         var x: f64 = 0;
-        var next: usize = 0;
-        var index: usize = 0;
-        while (index <= count) : (index += 1) {
-            while (next < nchips and self.chips[next].before <= index) {
-                self.chip_x[next] = x;
-                x += self.chip_w[next] + gap;
-                next += 1;
-            }
-            if (index < count) {
-                self.tab_x[index] = x;
-                x += self.tab + gap;
-            }
+        for (cs, 0..) |c, i| {
+            s.x[i] = x;
+            s.w[i] = @floor(c.at(lo));
+            x += s.w[i] + gap;
         }
-        return self;
+        s.content = if (s.n > s.npins) @max(0, x - gap - s.pins) else 0;
+        s.visible = @min(s.content, free);
+        return s;
     }
 
-    fn chipRoom(chips: []const Chip, named: bool) f64 {
-        var total: f64 = 0;
-        for (chips) |c| total += (if (named or c.folded) c.named else S.dot_chip) + S.gap;
-        return total;
+    fn total(cells: []const Cell, common: f64) f64 {
+        var sum: f64 = 0;
+        for (cells) |c| sum += @floor(c.at(common)) + z(T.top_gap);
+        return sum - (if (cells.len > 0) z(T.top_gap) else 0);
     }
 
-    pub fn slot(self: *const Strip) f64 {
-        return self.tab + S.gap;
+    pub fn overflows(s: *const Strip) bool {
+        return s.content > s.visible + 0.5;
     }
 
-    pub fn minX(self: *const Strip, index: usize) f64 {
-        if (index < self.count) return self.tab_x[index];
-        return if (index == 0) 0 else self.content() + S.gap;
+    pub fn maxScroll(s: *const Strip) f64 {
+        return @max(0, s.content - s.visible);
     }
 
-    pub fn maxX(self: *const Strip, index: usize) f64 {
-        return self.minX(index) + self.tab;
+    pub fn mid(s: *const Strip, i: usize) f64 {
+        return s.x[i] + s.w[i] / 2;
     }
 
-    pub fn chipMinX(self: *const Strip, k: usize) f64 {
-        return if (k < self.nchips) self.chip_x[k] else 0;
+    /// The scroll position that shows cell `i` whole and clear of the soft edges; `at` when it shows already.
+    pub fn reveal(s: *const Strip, i: usize, at: f64) f64 {
+        if (i < s.npins or i >= s.n) return std.math.clamp(at, 0, s.maxScroll());
+        const fade = z(T.top_fade);
+        const left = s.x[i] - s.pins;
+        var to = at;
+        if (left + s.w[i] + fade > to + s.visible) to = left + s.w[i] + fade - s.visible;
+        if (left - fade < to) to = left - fade;
+        return std.math.clamp(to, 0, s.maxScroll());
     }
 
-    pub fn chipMaxX(self: *const Strip, k: usize) f64 {
-        return self.chipMinX(k) + (if (k < self.nchips) self.chip_w[k] else 0);
-    }
-
-    /// The width of everything in the strip.
-    pub fn content(self: *const Strip) f64 {
-        const tabs: f64 = if (self.count > 0) self.tab_x[self.count - 1] + self.tab else 0;
-        const chips: f64 = if (self.nchips > 0) self.chipMaxX(self.nchips - 1) else 0;
-        return @max(tabs, chips);
-    }
-
-    /// The most the strip takes: every tab at full size, and the chips with their names.
-    pub fn cap(self: *const Strip) f64 {
-        var total: f64 = @as(f64, @floatFromInt(self.count)) * (S.tab_max + S.gap);
-        for (self.chips[0..self.nchips]) |c| total += c.named + S.gap;
-        return total;
-    }
-
-    /// The tabs wholly in view with the strip scrolled to `offset`, and whether there is more past either edge.
-    pub fn shown(self: *const Strip, offset: f64) Shown {
-        const lo = offset - 0.5;
-        const hi = offset + self.visible + 0.5;
-        const cnt: i64 = @intCast(self.count);
-        var first: i64 = @min(cnt, @max(0, @as(i64, @intFromFloat(@ceil(lo / self.slot())))));
-        while (first > 0 and self.minX(@intCast(first - 1)) >= lo) first -= 1;
-        while (first < cnt and self.minX(@intCast(first)) < lo) first += 1;
-        var last: i64 = @min(cnt - 1, @max(-1, @as(i64, @intFromFloat(@floor((hi + S.gap) / self.slot()))) - 1));
-        while (last + 1 < cnt and self.maxX(@intCast(last + 1)) <= hi) last += 1;
-        while (last >= 0 and self.maxX(@intCast(last)) > hi) last -= 1;
-        return .{ .first = first, .last = last, .leading = offset > 0.5, .trailing = offset + self.visible < self.content() - 0.5 };
-    }
-
-    /// How many tabs are not wholly in view.
-    pub fn hidden(self: *const Strip, s: Shown) usize {
-        const cnt: i64 = @intCast(self.count);
-        const inview = @max(0, @min(s.last, cnt - 1) - s.first + 1);
-        return @intCast(cnt - inview);
-    }
-
-    /// Where to scroll from `offset` so tab `index` is wholly in view, clear of the soft edge on a side with
-    /// more past it. Null when it is in view already.
-    pub fn reveal(self: *const Strip, index: usize, offset: f64) ?f64 {
-        if (index >= self.count or self.visible <= 0) return null;
-        const lo = self.minX(index) - (if (index > 0) S.fade else 0);
-        const hi = self.maxX(index) + (if (index + 1 < self.count) S.fade else 0);
-        var target = offset;
-        if (hi > target + self.visible) target = hi - self.visible;
-        if (lo < target) target = lo;
-        target = @min(@max(target, 0), @max(0, self.content() - self.visible));
-        return if (@abs(target - offset) >= 0.5) target else null;
-    }
-
-    /// The tab under `x`, measured from the strip's left edge plus the scroll offset. The gap belongs to none.
-    pub fn tabAt(self: *const Strip, x: f64) ?usize {
-        for (0..self.count) |i| if (x >= self.minX(i) and x < self.maxX(i)) return i;
-        return null;
-    }
-
-    pub fn chipAt(self: *const Strip, x: f64) ?usize {
-        for (0..self.nchips) |k| if (x >= self.chipMinX(k) and x < self.chipMaxX(k)) return k;
-        return null;
-    }
-
-    /// A dragged tab kept inside the strip: `dx` from where it started.
-    pub fn clampDrag(self: *const Strip, from: usize, dx: f64) f64 {
-        return @min(@max(dx, -self.minX(from)), @max(0, self.content() - self.maxX(from)));
-    }
-
-    /// Where tab `from` dragged by `dx` would land: past a tab once its middle is past that tab's middle third
-    ///.
-    pub fn dragTarget(self: *const Strip, from: usize, dx: f64) usize {
-        const c = self.minX(from) + self.tab / 2 + dx;
-        var to = from;
-        if (dx > 0) {
-            var k = from + 1;
-            while (k < self.count) : (k += 1) {
-                if (!(c > (self.minX(k) + self.maxX(k)) / 2 + self.tab / 6)) break;
-                to = k;
-            }
-        } else if (dx < 0) {
-            var k = from;
-            while (k > 0) {
-                k -= 1;
-                if (!(c < (self.minX(k) + self.maxX(k)) / 2 - self.tab / 6)) break;
-                to = k;
-            }
-        }
-        return to;
-    }
-
-    /// How far tab `index` is moved while tab `from` is dragged toward `to`: the dragged one with the pointer, the
-    /// ones it passes one slot aside.
-    pub fn tabShift(self: *const Strip, from: usize, to: usize, dx: f64, index: usize) f64 {
-        if (index == from) return dx;
-        const step = self.slot();
-        if (from < to and index > from and index <= to) return -step;
-        if (from > to and index < from and index >= to) return step;
-        return 0;
-    }
-
-    /// The same for chip `k`, which sits before tab `chips[k].before`.
-    pub fn chipShift(self: *const Strip, from: usize, to: usize, k: usize) f64 {
-        if (k >= self.nchips) return 0;
-        const before = self.chips[k].before;
-        const step = self.slot();
-        if (from < to and before > from and before <= to) return -step;
-        if (from > to and before > to and before <= from) return step;
-        return 0;
-    }
-
-    /// The gap a dragged tab would land in when its centre is at `x`: 0 to `count`.
-    pub fn insertIndex(self: *const Strip, x: f64) usize {
-        var n: usize = 0;
-        for (0..self.count) |i| {
-            if (x > (self.minX(i) + self.maxX(i)) / 2) n += 1;
-        }
-        return n;
+    /// Where a dragged cell goes: before the cell that this returns, counted without the dragged one. `centre` is the middle of
+    /// the dragged tab. The cells are laid out with the slot of the dragged one at `from`, so a cell that has made room is farther
+    /// away and the slot does not flicker. A pinned tab stays among the pinned ones, and no other tab gets there.
+    pub fn slotFor(s: *const Strip, from: usize, pinned: bool, centre: f64) usize {
+        var k: usize = 0;
+        for (0..s.n) |i| if (i != from and s.mid(i) < centre) {
+            k += 1;
+        };
+        const others = s.npins - @as(usize, if (pinned) 1 else 0);
+        return if (pinned) @min(k, others) else @max(k, others);
     }
 };
 
-/// The first letters a tab shows when it is too narrow for its name: as many as fit `room` points at
-/// `char_w` each, at least one. Never splits a UTF-8 sequence.
-pub fn letters(name: []const u8, room: f64, char_w: f64) []const u8 {
-    const want: usize = @max(1, @as(usize, @intFromFloat(@max(room, 0) / @max(char_w, 1))));
-    var i: usize = 0;
-    var n: usize = 0;
-    while (i < name.len and n < want) {
-        const b = name[i];
-        i += if (b < 0x80) 1 else if (b < 0xE0) 2 else if (b < 0xF0) 3 else 4;
-        n += 1;
-    }
-    return name[0..@min(i, name.len)];
+const e = std.testing.expectEqual;
+
+test "wide enough: tabs stop at their greatest width and the strip ends after the last" {
+    const s = Strip.init(&.{ .{ .id = 1, .kind = .tab, .open = true }, .{ .id = 2, .kind = .tab } }, 1000);
+    try e(@as(f64, 210), s.w[0]);
+    try e(@as(f64, 214), s.x[1]);
+    try e(@as(f64, 424), s.visible);
+    try std.testing.expect(!s.overflows());
 }
 
-// Tests
-
-const T = std.testing;
-
-test "a few tabs share the width at full size" {
-    const s = Strip.init(3, 800, &.{});
-    try T.expect(!s.overflows);
-    try T.expectEqual(Label.name, s.label);
-    try T.expectEqual(@as(f64, 220), s.tab);
-    try T.expectEqual(@as(f64, 0), s.name);
-    try T.expectEqual(@as(f64, 0), s.minX(0));
-    try T.expectEqual(@as(f64, 224), s.minX(1));
+test "tabs share the room, a shell takes less, the open tab keeps its least width" {
+    const cells = [_]Cell{ .{ .id = 1, .kind = .tab }, .{ .id = 2, .kind = .tab, .open = true }, .{ .id = 3, .kind = .shell }, .{ .id = 4, .kind = .tab } };
+    const s = Strip.init(&cells, 560);
+    try std.testing.expect(!s.overflows() and s.content <= 560 and s.content > 550);
+    try std.testing.expect(s.w[1] >= 176 and s.w[2] < s.w[0]);
+    try e(s.w[0], s.w[3]);
 }
 
-test "tabs narrow to 90 and keep names, then drop to letters with the active name before them" {
-    // 6 tabs: 90 each need 6*90+20 = 560.
-    const named = Strip.init(6, 560, &.{});
-    try T.expectEqual(Label.name, named.label);
-    try T.expectEqual(@as(f64, 90), named.tab);
-    // Two tabs in 180: too narrow for names, still wide enough that nothing scrolls.
-    const letters_ = Strip.init(2, 180, &.{});
-    try T.expectEqual(Label.letters, letters_.label);
-    try T.expect(!letters_.overflows);
-    try T.expectEqual(@as(f64, 88), letters_.tab);
-    // Six tabs just under 560: the active tab's name moves before the strip, and it scrolls.
-    const moved = Strip.init(6, 559, &.{});
-    try T.expect(moved.name > 0 and moved.overflows);
+test "too narrow: least widths, and the open tab is scrolled into view clear of the fade" {
+    var cells: [10]Cell = undefined;
+    for (&cells, 0..) |*c, i| c.* = .{ .id = i, .kind = .tab, .open = i == 9 };
+    const s = Strip.init(&cells, 500);
+    try std.testing.expect(s.overflows());
+    try e(@as(f64, 114), s.w[0]);
+    try e(@as(f64, 176), s.w[9]);
+    try e(@as(f64, 500), s.visible);
+    try e(s.maxScroll(), s.reveal(9, 0));
+    try e(@as(f64, 0), s.reveal(0, 300));
+    // The second tab starts at 118; the fade is 24.
+    try e(@as(f64, 94), s.reveal(1, 300));
+    try e(@as(f64, 10), s.reveal(1, 10));
 }
 
-test "past 72 the strip scrolls with the overflow button and whole tabs fit" {
-    const s = Strip.init(10, 800, &.{});
-    try T.expect(s.overflows);
-    try T.expectEqual(Label.letters, s.label);
-    try T.expectEqual(@as(f64, 160), s.name);
-    // room = 800 - 164 - 40 = 596 -> 7 whole tabs
-    try T.expectApproxEqAbs(@as(f64, 596), s.visible, 0.001);
-    try T.expectApproxEqAbs(@as(f64, 600.0 / 7.0 - 4.0), s.tab, 0.001);
-    const sh = s.shown(0);
-    try T.expectEqual(@as(i64, 0), sh.first);
-    try T.expectEqual(@as(i64, 6), sh.last);
-    try T.expect(!sh.leading and sh.trailing);
-    try T.expectEqual(@as(usize, 3), s.hidden(sh));
+test "pinned tabs are bare tiles that keep their place" {
+    const s = Strip.init(&.{ .{ .id = 1, .kind = .pinned, .open = true }, .{ .id = 2, .kind = .pinned }, .{ .id = 3, .kind = .tab } }, 400);
+    try e(@as(f64, 36), s.w[0]);
+    try e(@as(f64, 40), s.x[1]);
+    try e(@as(f64, 80), s.pins);
+    try e(@as(f64, 210), s.visible);
 }
 
-test "a strip too narrow for one tab shows marks alone" {
-    const s = Strip.init(5, 100, &.{});
-    try T.expect(s.overflows);
-    try T.expectEqual(Label.mark, s.label);
-    try T.expectEqual(@as(f64, 48), s.tab);
+test "a renamed tab and a chip have their own width" {
+    const s = Strip.init(&.{ .{ .id = 1, .kind = .chip, .fixed = 60 }, .{ .id = 2, .kind = .tab, .fixed = 300 } }, 900);
+    try e(@as(f64, 60), s.w[0]);
+    try e(@as(f64, 300), s.w[1]);
 }
 
-test "reveal scrolls the active tab clear of the soft edges" {
-    const s = Strip.init(10, 800, &.{});
-    try T.expect(s.reveal(0, 0) == null);
-    const to9 = s.reveal(9, 0).?;
-    try T.expectApproxEqAbs(s.content() - s.visible, to9, 0.001);
-    const back = s.reveal(2, to9).?;
-    try T.expectApproxEqAbs(s.minX(2) - 20, back, 0.001);
-    try T.expect(s.reveal(2, back) == null);
-    const sh = s.shown(to9);
-    try T.expect(sh.leading and !sh.trailing);
-    try T.expect(sh.hides(0) and !sh.hides(9));
+test "a dragged tab takes the slot of the tabs whose middle it passed" {
+    const cells = [_]Cell{ .{ .id = 1, .kind = .pinned }, .{ .id = 2, .kind = .tab }, .{ .id = 3, .kind = .tab }, .{ .id = 4, .kind = .tab } };
+    const s = Strip.init(&cells, 2000);
+    try e(@as(usize, 1), s.slotFor(1, false, s.mid(1)));
+    try e(@as(usize, 1), s.slotFor(1, false, s.mid(2) - 1));
+    try e(@as(usize, 2), s.slotFor(1, false, s.mid(2) + 1));
+    try e(@as(usize, 3), s.slotFor(1, false, 5000));
+    // Not before the pinned tab, and the pinned tab not after the others.
+    try e(@as(usize, 1), s.slotFor(3, false, 0));
+    try e(@as(usize, 0), s.slotFor(0, true, 5000));
 }
 
-test "a group's chip takes room before its tabs, as a dot while tabs show letters" {
-    const chips = [_]Chip{.{ .id = 7, .before = 1, .named = 80, .folded = false }};
-    const wide = Strip.init(3, 800, &chips);
-    try T.expectEqual(@as(f64, 80), wide.chip_w[0]);
-    try T.expectEqual(@as(f64, 224), wide.chipMinX(0)); // after tab 0
-    try T.expectEqual(@as(f64, 224 + 84), wide.minX(1));
-    try T.expectEqual(@as(?usize, 0), wide.chipAt(230));
-    const narrow = Strip.init(8, 600, &chips);
-    try T.expectEqual(@as(f64, 22), narrow.chip_w[0]);
-    const folded = [_]Chip{.{ .id = 7, .before = 0, .named = 80, .folded = true }};
-    try T.expectEqual(@as(f64, 80), Strip.init(8, 600, &folded).chip_w[0]);
-}
-
-test "hit testing and the drag landing gap" {
-    const s = Strip.init(3, 800, &.{});
-    try T.expectEqual(@as(?usize, 1), s.tabAt(300));
-    try T.expect(s.tabAt(222) == null); // the gap
-    try T.expect(s.tabAt(5000) == null);
-    try T.expectEqual(@as(usize, 0), s.insertIndex(50));
-    try T.expectEqual(@as(usize, 1), s.insertIndex(150));
-    try T.expectEqual(@as(usize, 3), s.insertIndex(700));
-}
-
-test "letters never split a character" {
-    try T.expectEqualStrings("Bu", letters("Build", 14, 7));
-    try T.expectEqualStrings("é", letters("éa", 1, 7));
-    try T.expectEqualStrings("Build", letters("Build", 500, 7));
-}
-
-test "a dragged tab passes a neighbour past its middle third and the neighbour slides aside" {
-    const s = Strip.init(4, 900, &.{});
-    // Tab 1 dragged right by a little: still home. Past tab 2's middle third: lands at 2.
-    try T.expectEqual(@as(usize, 1), s.dragTarget(1, 20));
-    try T.expectEqual(@as(usize, 1), s.dragTarget(1, 250));
-    try T.expectEqual(@as(usize, 2), s.dragTarget(1, 270));
-    try T.expectEqual(@as(usize, 1), s.dragTarget(1, -20));
-    try T.expectEqual(@as(usize, 0), s.dragTarget(1, -270));
-    // Shifts: the dragged one follows, the passed one moves a slot back.
-    try T.expectEqual(@as(f64, 250), s.tabShift(1, 2, 250, 1));
-    try T.expectEqual(@as(f64, -224), s.tabShift(1, 2, 250, 2));
-    try T.expectEqual(@as(f64, 0), s.tabShift(1, 2, 250, 3));
-    try T.expectEqual(@as(f64, 224), s.tabShift(2, 0, -400, 0));
-    try T.expectEqual(@as(f64, 224), s.tabShift(2, 0, -400, 1));
-    // Kept inside the strip.
-    try T.expectEqual(@as(f64, -224), s.clampDrag(1, -900));
-    try T.expectEqual(@as(f64, 224 * 2), s.clampDrag(1, 900));
-}
-
-test "a chip before a passed tab moves with it" {
-    const chips = [_]Chip{.{ .id = 7, .before = 2, .named = 80, .folded = false }};
-    const s = Strip.init(4, 900, &chips);
-    try T.expectEqual(@as(f64, -s.slot()), s.chipShift(1, 3, 0));
-    try T.expectEqual(@as(f64, 0), s.chipShift(2, 3, 0));
-    try T.expectEqual(@as(f64, s.slot()), s.chipShift(3, 0, 0));
-}
-
-test "N30: the x is 9 from the tab edge, text starts at 34 (name) and 28 (letters), the mark centres in a narrow tab" {
-    try T.expectEqual(@as(f64, 9), closeFromRight());
-    try T.expectEqual(@as(f64, 34), textX(.name));
-    try T.expectEqual(@as(f64, 28), textX(.letters));
-    try T.expectEqual(@as(f64, 19), markCx(.name, 200));
-    try T.expectEqual(@as(f64, 15), markCx(.letters, 80));
-    try T.expectEqual(@as(f64, (6 + 48) / 2), markCx(.mark, 48));
+test "zoom scales every width" {
+    look.scale = 1.4;
+    defer look.scale = 1;
+    const s = Strip.init(&.{.{ .id = 1, .kind = .tab, .open = true }}, 5000);
+    try e(@as(f64, 294), s.w[0]);
 }

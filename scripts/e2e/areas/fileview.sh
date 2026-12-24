@@ -1,6 +1,6 @@
 fv() { # ID title file shotname
   T "$1" "$2"
-  dismiss_dialog Cancel; key escape
+  dismiss_dialog 'Keep.*'; key escape
   open_file "$PROJ/$3"; sleep_ms 1200
   expect "(.tab_title|ascii_downcase)==(\"$(basename "$3")\"|ascii_downcase)" "the active tab is $(basename "$3")"
   expect '(.window as $w|[.windows[]|select(.number==$w)][0].overlay)=="none"' "no overlay over the file"
@@ -28,5 +28,8 @@ area_fileview() {
   fv FIL-11 "Wide image" wide.png image-wide
   fv FIL-12 "Plain text" notes.txt text
   fv FIL-13 "Same file name in two folders shows the folder hint" a/index.txt dup-a
-  open_file "$PROJ/b/index.txt"; shot FIL-13b-dup-b
+  T FIL-14 "The second file of that name shows its own folder"
+  open_file "$PROJ/b/index.txt"
+  expect_el '[.elements[]|select(.name|test("^index.txt, tab"))]|length>=1' "a row for index.txt"
+  shot FIL-14-dup-b; E
 }

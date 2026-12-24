@@ -18,6 +18,8 @@ const draw = @import("draw.zig");
 const theme = @import("theme.zig");
 const wnd = @import("window.zig");
 const overlay = @import("overlay.zig");
+const a11y = @import("a11y.zig");
+const pk = @import("panelkeys.zig");
 const perms = @import("../app/perms.zig");
 const applog = @import("../app/log.zig");
 
@@ -35,13 +37,11 @@ var floating_note = false;
 var gen: u32 = 0;
 var tries: u32 = 0;
 var checks: u32 = 0;
-/// Called (main thread) when access is seen, so the Welcome card can update its row.
-pub var on_granted: ?*const fn () void = null;
 
 extern "c" fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) ?*anyopaque;
 
 fn ink() theme.Palette {
-    return @import("onboarding.zig").inkPalette();
+    return wnd.palette;
 }
 
 pub fn visible() bool {
@@ -186,7 +186,6 @@ fn probeTick(ctx: ?*anyopaque) callconv(.c) void {
         granted = true;
         stopHint();
         view.msgSend(void, "setNeedsDisplay:", .{true});
-        if (on_granted) |f| f();
         return;
     }
     // Ten minutes at most: after that the panel stays, and the Welcome card or Settings read the state when asked.
@@ -250,15 +249,33 @@ fn inRect(r: u.Rect, pt: u.Point) bool {
     return pt.x >= r.x and pt.x < r.x + r.w and pt.y >= r.y and pt.y < r.y + r.h;
 }
 
+fn axLabel(_: u.Id, _: u.Sel) callconv(.c) u.Id {
+    return u.str(if (granted) "Full Disk Access is on" else "Allow Full Disk Access. In System Settings press the add button of the list and choose MeowTerm, then switch it on.").value;
+}
+
+fn axChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    const all = [_]pk.Stop{
+        .{ .id = 0, .label = "Close", .rect = closeRect() },
+        .{ .id = 1, .label = if (paused) "Play the hint" else "Pause the hint", .rect = pauseRect() },
+    };
+    return pk.children(self, "grant:", all[0..if (granted or overlay.reduceMotion()) 1 else 2]);
+}
+
+fn axPressed(rest: []const u8) void {
+    if (pk.idOf(rest) == 0) close() else togglePause();
+}
+
+fn togglePause() void {
+    paused = !paused;
+    if (paused) stopHint() else startHint();
+    view.msgSend(void, "setNeedsDisplay:", .{true});
+}
+
 fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const v = u.obj(self);
     const pt = v.msgSend(u.Point, "convertPoint:fromView:", .{ u.obj(ev).getProperty(u.Point, "locationInWindow"), @as(?*anyopaque, null) });
     if (inRect(closeRect(), pt)) return close();
-    if (inRect(pauseRect(), pt) and !granted) {
-        paused = !paused;
-        if (paused) stopHint() else startHint();
-        return v.msgSend(void, "setNeedsDisplay:", .{true});
-    }
+    if (inRect(pauseRect(), pt) and !granted) return togglePause();
     if (inRect(tileRect(), pt)) startDrag(v, u.obj(ev));
 }
 
@@ -292,8 +309,13 @@ fn ensure() void {
         .{ "drawRect:", drawRect },
         .{ "mouseDown:", mouseDown },
         .{ "acceptsFirstMouse:", acceptsFirstMouse },
+        .{ "isAccessibilityElement", a11y.yes },
+        .{ "accessibilityRole", a11y.roleGroup },
+        .{ "accessibilityLabel", axLabel },
+        .{ "accessibilityChildren", axChildren },
         .{ "draggingSession:sourceOperationMaskForDraggingContext:", dragMask },
     }, "NSDraggingSource");
+    a11y.registerPress("grant:", axPressed);
     const frame = u.Rect{ .x = 0, .y = 0, .w = W, .h = H };
     // Borderless (0) and non-activating (1 << 7): taking a drag does not pull MeowTerm in front of System Settings.
     const p = u.cls("NSPanel").msgSend(objc.Object, "alloc", .{})
@@ -360,6 +382,5 @@ pub fn activated() void {
         granted = true;
         stopHint();
         view.msgSend(void, "setNeedsDisplay:", .{true});
-        if (on_granted) |f| f();
     }
 }

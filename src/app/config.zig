@@ -14,6 +14,14 @@ pub const CloseConfirm = enum { ghostty, always, never };
 pub const SidebarTheme = enum { terminal, system };
 pub const WindowBinding = enum { folder, plain };
 pub const AgentLaunch = enum { buttons, menu };
+/// Settings > Customizability (0.9.0). The first value of each is the default. `parseDash` reads `two-lines` as `two_lines`.
+pub const SidebarRows = enum { two_lines, one_line, icons };
+pub const TabState = enum { shape, dot, end };
+pub const TabNeeds = enum { tint, edge, mark };
+pub const TabOpen = enum { pill, underline, joined };
+pub const AgentBarSize = enum { slim, text, roomy };
+/// Which half of a built-in theme pair shows. The first-run flow writes `system`; an install without the key stays dark.
+pub const ThemeMode = enum { system, light, dark };
 pub const PopupStyle = enum { flat, classic };
 pub const AgentRestore = enum { ask, resume_, off };
 pub const HistoryScope = enum { folder, all };
@@ -77,6 +85,17 @@ pub const Config = struct {
     sidebar_compact: bool = true,
     /// A state dot and, while an agent waits for you, a left bar; no pill and no outline (2b-B).
     sidebar_state_bar: bool = true,
+    /// What a sidebar row says. Replaces calm-rows, sidebar-compact and sidebar-state-bar.
+    sidebar_rows: SidebarRows = .two_lines,
+    /// Where and how a tab shows its agent's state.
+    tab_state: TabState = .shape,
+    /// What pulls the eye to a tab that needs you.
+    tab_needs: TabNeeds = .tint,
+    /// How the open tab stands out in the top layout.
+    tab_open: TabOpen = .pill,
+    /// The height and content of the agent bar. Replaces calm-agent-bar.
+    agent_bar_size: AgentBarSize = .slim,
+    theme_mode: ThemeMode = .dark,
     /// A thin bar across the bottom of the window with the working and needs-you counts (2c-B; off: the chip in the title row).
     status_bar: bool = false,
     /// A state dot in the caption of a split pane (2d-A).
@@ -169,9 +188,18 @@ pub const Config = struct {
     notify_finished_bounce: bool = false,
     notify_alert_sound: ?[]const u8 = null,
     notify_alert_bounce: bool = false,
-    notify_approval_sound_set: bool = false,
-    notify_approval_sound: ?[]const u8 = null,
-    notify_approval_bounce: ?bool = null,
+    /// An agent that waits for you is the one event that makes a sound and bounces the Dock by default.
+    notify_approval_sound_set: bool = true,
+    notify_approval_sound: ?[]const u8 = "Ping",
+    notify_approval_bounce: ?bool = true,
+    /// A finished command. Unset, it uses the pair of a finished agent, which was one pair for both before 0.9.0.
+    notify_command_sound_set: bool = false,
+    notify_command_sound: ?[]const u8 = null,
+    notify_command_bounce: ?bool = null,
+    /// The in-app card of a finished agent. Unset, it follows `toasts`.
+    toast_finished: ?bool = null,
+    /// The card of a notification a terminal program sends.
+    notify_terminal_card: bool = true,
     /// R2: File, New Window and the first launch show the Welcome window instead of a shell.
     welcome_at_launch: bool = false,
     /// The app icon shown in the Dock and on the About page.
@@ -367,6 +395,34 @@ fn parseBool(v: []const u8) ?bool {
     return null;
 }
 
+/// An enum value written with dashes in the file.
+pub fn parseDash(comptime E: type, v: []const u8) ?E {
+    for (std.enums.values(E)) |e| if (dashEql(@tagName(e), v)) return e;
+    return null;
+}
+
+fn dashEql(name: []const u8, v: []const u8) bool {
+    if (name.len != v.len) return false;
+    for (name, v) |a, b| if (a != b and !(a == '_' and b == '-')) return false;
+    return true;
+}
+
+/// The file's spelling of an enum value ("two-lines").
+pub fn dashName(v: anytype) []const u8 {
+    switch (v) {
+        inline else => |t| {
+            const text = comptime blk: {
+                const n = @tagName(t);
+                var o: [n.len]u8 = undefined;
+                for (n, 0..) |ch, i| o[i] = if (ch == '_') '-' else ch;
+                const out = o;
+                break :blk out;
+            };
+            return &text;
+        },
+    }
+}
+
 fn unquote(v: []const u8) []const u8 {
     if (v.len >= 2 and v[0] == '"' and v[v.len - 1] == '"') return v[1 .. v.len - 1];
     return v;
@@ -388,6 +444,11 @@ pub fn parse(gpa: std.mem.Allocator, text: []const u8) !Config {
 
     var line_no: usize = 0;
     var area_set: [calm_areas.len]bool = @splat(false);
+    var rows_set = false;
+    var bar_set = false;
+    // [sound, bounce]: whether the file has a line for all alerts, and one for approvals alone.
+    var alert_set: [2]bool = @splat(false);
+    var approval_set: [2]bool = @splat(false);
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
         line_no += 1;
@@ -402,12 +463,27 @@ pub fn parse(gpa: std.mem.Allocator, text: []const u8) !Config {
         for (calm_areas, 0..) |k, ai| if (std.mem.eql(u8, key, k)) {
             area_set[ai] = true;
         };
+        if (std.mem.eql(u8, key, "sidebar-rows")) rows_set = true;
+        if (std.mem.eql(u8, key, "agent-bar-size")) bar_set = true;
+        for ([_][]const u8{ "sound", "bounce" }, 0..) |what, k| if (std.mem.startsWith(u8, key, "notify-") and std.mem.endsWith(u8, key, what)) {
+            if (std.mem.startsWith(u8, key, "notify-approval-")) approval_set[k] = true else if (std.mem.startsWith(u8, key, "notify-alert-") or std.mem.eql(u8, key, "notify-sound") or std.mem.eql(u8, key, "notify-dock-bounce")) alert_set[k] = true;
+        };
         if (applyKey(&cfg, a, &binds, key, value)) |msg| {
             try diags.append(a, .{ .line = line_no, .message = try std.fmt.allocPrint(a, "{s}: {s}", .{ key, msg }) });
         }
     }
     // V: with calm-window off, an area pick the file does not name stays off (an area pick beats V).
     if (!cfg.calm_window) for (calm_areas, 0..) |k, ai| if (!area_set[ai]) setCalmArea(&cfg, k, false);
+    // A file that chose a sound or a bounce for alerts, and nothing for approvals, keeps that choice for approvals too.
+    if (alert_set[0] and !approval_set[0]) cfg.notify_approval_sound_set = false;
+    if (alert_set[1] and !approval_set[1]) cfg.notify_approval_bounce = null;
+    // 0.9.0: the older switches still choose a look when the file has no new key.
+    if (!rows_set and !cfg.calm_rows) cfg.sidebar_rows = .one_line;
+    if (!bar_set and !cfg.calm_agent_bar) cfg.agent_bar_size = .roomy;
+    if (!rows_set and cfg.sidebar_collapsed) cfg.sidebar_rows = .icons;
+    // The older way to follow the system: one theme for light and one for dark.
+    if (cfg.theme_follow and cfg.theme_light.len > 0 and cfg.theme_dark.len > 0)
+        cfg.theme = try std.fmt.allocPrint(a, "light:{s},dark:{s}", .{ cfg.theme_light, cfg.theme_dark });
     cfg.binds = try binds.toOwnedSlice(a);
     cfg.diags = try diags.toOwnedSlice(a);
     return cfg;
@@ -434,6 +510,18 @@ fn applyKey(cfg: *Config, a: std.mem.Allocator, binds: *std.ArrayList(keys.Bind)
         cfg.sidebar_compact = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "sidebar-state-bar")) {
         cfg.sidebar_state_bar = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "sidebar-rows")) {
+        cfg.sidebar_rows = parseDash(SidebarRows, value) orelse return "expected two-lines, one-line or icons";
+    } else if (eql(u8, key, "tab-state")) {
+        cfg.tab_state = parseDash(TabState, value) orelse return "expected shape, dot or end";
+    } else if (eql(u8, key, "tab-needs")) {
+        cfg.tab_needs = parseDash(TabNeeds, value) orelse return "expected tint, edge or mark";
+    } else if (eql(u8, key, "tab-open")) {
+        cfg.tab_open = parseDash(TabOpen, value) orelse return "expected pill, underline or joined";
+    } else if (eql(u8, key, "agent-bar-size")) {
+        cfg.agent_bar_size = parseDash(AgentBarSize, value) orelse return "expected slim, text or roomy";
+    } else if (eql(u8, key, "theme-mode")) {
+        cfg.theme_mode = parseDash(ThemeMode, value) orelse return "expected system, light or dark";
     } else if (eql(u8, key, "status-bar")) {
         cfg.status_bar = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "calm-window")) {
@@ -557,6 +645,15 @@ fn applyKey(cfg: *Config, a: std.mem.Allocator, binds: *std.ArrayList(keys.Bind)
     } else if (eql(u8, key, "notify-approval-sound")) {
         cfg.notify_approval_sound = if (std.ascii.eqlIgnoreCase(value, "none") or value.len == 0) null else a.dupe(u8, value) catch return "out of memory";
         cfg.notify_approval_sound_set = true;
+    } else if (eql(u8, key, "notify-command-sound")) {
+        cfg.notify_command_sound = if (std.ascii.eqlIgnoreCase(value, "none") or value.len == 0) null else a.dupe(u8, value) catch return "out of memory";
+        cfg.notify_command_sound_set = true;
+    } else if (eql(u8, key, "notify-command-bounce")) {
+        cfg.notify_command_bounce = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "toast-finished")) {
+        cfg.toast_finished = parseBool(value) orelse return "expected true or false";
+    } else if (eql(u8, key, "notify-terminal-card")) {
+        cfg.notify_terminal_card = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "notify-approval-bounce")) {
         cfg.notify_approval_bounce = parseBool(value) orelse return "expected true or false";
     } else if (eql(u8, key, "app-icon")) {
@@ -901,7 +998,11 @@ test "defaults are DESIGN section 6" {
     try std.testing.expectEqual(NewTabPosition.after_current, c.new_tab_position);
     try std.testing.expect(c.notify_finished_sound == null and c.notify_alert_sound == null);
     try std.testing.expect(!c.notify_finished_bounce and !c.notify_alert_bounce);
-    try std.testing.expect(!c.notify_approval_sound_set and c.notify_approval_bounce == null);
+    try std.testing.expectEqualStrings("Ping", c.notify_approval_sound.?);
+    try std.testing.expect(c.notify_approval_sound_set and c.notify_approval_bounce.?);
+    var own = try parse(std.testing.allocator, "notify-alert-sound = none\nnotify-alert-bounce = false\n");
+    defer own.deinit();
+    try std.testing.expect(!own.notify_approval_sound_set and own.notify_approval_bounce == null);
     try std.testing.expect(c.restore_session and !c.tab_numbering and !c.sidebar_collapsed and !c.welcome_at_launch);
     try std.testing.expectEqual(@as(usize, 0), c.diags.len);
 }
@@ -1236,4 +1337,41 @@ test "plugins and popup keys: defaults on, flat popups, and explicit values win"
     var bad = try parse(gpa, "popup-style = round");
     defer bad.deinit();
     try std.testing.expectEqual(@as(usize, 1), bad.diags.len);
+}
+
+test "customizability keys: defaults, values, bad values and the older switches" {
+    const gpa = std.testing.allocator;
+    var d = try parse(gpa, "");
+    defer d.deinit();
+    try std.testing.expect(d.sidebar_rows == .two_lines and d.tab_state == .shape and d.tab_needs == .tint and d.tab_open == .pill and d.agent_bar_size == .slim and d.theme_mode == .dark);
+    var c = try parse(gpa, "sidebar-rows = one-line\ntab-state = end\ntab-needs = edge\ntab-open = joined\nagent-bar-size = text\ntheme-mode = system\n");
+    defer c.deinit();
+    try std.testing.expect(c.sidebar_rows == .one_line and c.tab_state == .end and c.tab_needs == .edge and c.tab_open == .joined and c.agent_bar_size == .text and c.theme_mode == .system);
+    var bad = try parse(gpa, "sidebar-rows = three\n");
+    defer bad.deinit();
+    try std.testing.expect(bad.diags.len == 1 and bad.sidebar_rows == .two_lines);
+    var old = try parse(gpa, "calm-rows = false\ncalm-agent-bar = false\n");
+    defer old.deinit();
+    try std.testing.expect(old.sidebar_rows == .one_line and old.agent_bar_size == .roomy);
+    // A new key wins over the older switch, in any order.
+    var both = try parse(gpa, "sidebar-rows = icons\ncalm-rows = false\n");
+    defer both.deinit();
+    try std.testing.expect(both.sidebar_rows == .icons);
+    try std.testing.expectEqualStrings("two-lines", dashName(d.sidebar_rows));
+}
+
+test "a sound for commands does not change the sound for questions" {
+    var c = try parse(std.testing.allocator, "notify-command-sound = Glass\nnotify-command-bounce = true\n");
+    defer c.deinit();
+    try std.testing.expect(c.notify_approval_sound_set and c.notify_approval_bounce.?);
+}
+
+test "the icons-only and follow-the-system keys of 0.8 choose the new look and a light and dark theme" {
+    var c = try parse(std.testing.allocator, "sidebar-collapsed = true\ntheme = Nord\ntheme-follow-system = true\ntheme-light = A\ntheme-dark = B\n");
+    defer c.deinit();
+    try std.testing.expect(c.sidebar_rows == .icons);
+    try std.testing.expectEqualStrings("light:A,dark:B", c.theme.?);
+    var d = try parse(std.testing.allocator, "sidebar-collapsed = true\nsidebar-rows = two-lines\n");
+    defer d.deinit();
+    try std.testing.expect(d.sidebar_rows == .two_lines);
 }

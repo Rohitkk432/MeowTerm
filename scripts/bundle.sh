@@ -10,7 +10,7 @@ BIN=${1:-$ROOT/zig-out/bin/meowterm}
 # MEOWTERM_E2E=1 (a -Dtest-mode build): another folder and another bundle id, so the test app shares
 # no path and no preferences domain with the one in use.
 if [ -n "${MEOWTERM_E2E:-}" ]; then
-  APP=$ROOT/zig-out-e2e/MeowTerm.app
+  APP="$ROOT/zig-out-e2e/MeowTerm E2E.app"
   BUNDLE_ID=dev.rohit.meowterm.e2e
 elif [ -n "${MEOWTERM_DEV:-}" ]; then
   # -Ddev=true: MeowTerm Dev, a normal app that runs beside the main one (own bundle id, folders and web-view store).
@@ -21,6 +21,7 @@ else
   BUNDLE_ID=dev.rohit.meowterm
 fi
 DISPLAY_NAME=MeowTerm
+[ -n "${MEOWTERM_E2E:-}" ] && DISPLAY_NAME="MeowTerm E2E"
 [ -n "${MEOWTERM_DEV:-}" ] && DISPLAY_NAME="MeowTerm Dev"
 STAGE=$(mktemp -d /tmp/meowterm-bundle.XXXXXX)
 S=$STAGE/MeowTerm.app
@@ -75,6 +76,8 @@ fi
 for f in mermaid.min.js mermaid-LICENSE.txt; do
   [ -f "$ROOT/assets/vendor/$f" ] && cp "$ROOT/assets/vendor/$f" "$S/Contents/Resources/$f"
 done
+# The licences of others, shown by Settings > About > Licences.
+cp "$ROOT/THIRD_PARTY_NOTICES.md" "$S/Contents/Resources/"
 # `meow` is the same binary under another name (client mode).
 [ -z "${MEOWTERM_E2E:-}" ] && [ -z "${MEOWTERM_DEV:-}" ] && ln -sf meowterm "$ROOT/zig-out/bin/meow" 2>/dev/null || true
 cat > "$S/Contents/Info.plist" <<PLIST

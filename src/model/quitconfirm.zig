@@ -15,28 +15,13 @@ pub fn needed(f: Facts) bool {
     return f.setting_on and !f.confirmed_by_update and !f.after_prompts;
 }
 
-fn plural(n: usize, one: []const u8, many: []const u8) []const u8 {
-    return if (n == 1) one else many;
-}
-
-/// The body: what quitting ends, or that nothing is running.
-pub fn body(buf: []u8, agent_tabs: usize, live_terminals: usize, unsaved_files: usize) []const u8 {
-    if (agent_tabs == 0 and live_terminals == 0 and unsaved_files == 0) return "Nothing is running. MeowTerm will quit.";
+/// The body: the work that stops (`work`, from model/closewords.zig), the files that are asked about next, or that nothing is
+/// running.
+pub fn body(buf: []u8, work: []const u8, unsaved_files: usize) []const u8 {
+    if (work.len == 0 and unsaved_files == 0) return "Nothing is running. MeowTerm will quit.";
     var w = std.Io.Writer.fixed(buf);
-    w.writeAll("Quitting ends: ") catch return "Quitting ends running work in your tabs.";
-    var first = true;
-    if (agent_tabs > 0) {
-        w.print("{d} agent {s}", .{ agent_tabs, plural(agent_tabs, "tab", "tabs") }) catch {};
-        first = false;
-    }
-    if (live_terminals > 0) {
-        w.print("{s}{d} {s} with a live process", .{ if (first) "" else ", ", live_terminals, plural(live_terminals, "terminal", "terminals") }) catch {};
-        first = false;
-    }
-    if (unsaved_files > 0) {
-        w.print("{s}{d} {s} with unsaved changes (you are asked to save next)", .{ if (first) "" else ", ", unsaved_files, plural(unsaved_files, "file", "files") }) catch {};
-    }
-    w.writeAll(".") catch {};
+    w.writeAll(work) catch {};
+    if (unsaved_files > 0) w.print("{s}{d} {s} unsaved changes. You are asked to save next.", .{ if (work.len > 0) " " else "", unsaved_files, if (unsaved_files == 1) "file has" else "files have" }) catch {};
     return w.buffered();
 }
 
@@ -50,9 +35,9 @@ test "an update restart or the step after the Save prompts is not asked again" {
     try std.testing.expect(!needed(.{ .setting_on = true, .after_prompts = true }));
 }
 
-test "the body names agents, terminals and unsaved files" {
+test "the body names the work and the unsaved files" {
     var b: [300]u8 = undefined;
-    try std.testing.expectEqualStrings("Nothing is running. MeowTerm will quit.", body(&b, 0, 0, 0));
-    try std.testing.expectEqualStrings("Quitting ends: 1 agent tab.", body(&b, 1, 0, 0));
-    try std.testing.expectEqualStrings("Quitting ends: 2 agent tabs, 1 terminal with a live process, 3 files with unsaved changes (you are asked to save next).", body(&b, 2, 1, 3));
+    try std.testing.expectEqualStrings("Nothing is running. MeowTerm will quit.", body(&b, "", 0));
+    try std.testing.expectEqualStrings("Claude is still working on \u{201C}api\u{201D}. Quitting stops it.", body(&b, "Claude is still working on \u{201C}api\u{201D}. Quitting stops it.", 0));
+    try std.testing.expectEqualStrings("Quitting stops it. 3 files have unsaved changes. You are asked to save next.", body(&b, "Quitting stops it.", 3));
 }

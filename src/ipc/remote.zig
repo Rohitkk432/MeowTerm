@@ -25,7 +25,6 @@ pub fn deviceList(out: []DeviceView) usize {
     return core.deviceList(out);
 }
 
-pub const welcomeSeen = core.welcomeSeen;
 pub const revokeDevice = core.revokeDevice;
 pub const setDeviceInput = core.setDeviceInput;
 pub const toggleDeviceInput = core.toggleDeviceInput;
@@ -188,6 +187,7 @@ fn ensureInit() void {
         .wheel = view.wheel,
         .answerApproval = view.answerApproval,
         .accountsJson = accountsJson,
+        .themeJson = view.themeJson,
         .askBang = askBang,
         .uiChanged = uiChanged,
         .newSession = newSession,

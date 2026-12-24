@@ -30,12 +30,12 @@ area_sidebar() {
   expect_el '[.elements[]|select(.name|test("^build, tab 1 of 2"))]|length==1' "a row titled build"
   shot SID-06b-renamed; E
 
-  T SID-07 "Tab menu: Add Tab to Group, New Group makes a group header"
+  T SID-07 "Tab menu: Move to group, New group makes a group header"
   rclick_re "tab 1 of 2"; sleep_ms 300
   shot SID-07a-menu-items
-  click_re "Add Tab to Group"; sleep_ms 400
+  click_re "^Move to group"; sleep_ms 400
   shot SID-07b-group-submenu
-  click_re "New Group"; sleep_ms 700
+  click_re "^New group"; sleep_ms 700
   expect_el '[.elements[]|select(.name|test("[Gg]roup"))]|length>=1' "a group row"
   shot SID-07c-group; E
 
@@ -46,12 +46,30 @@ area_sidebar() {
   key 'cmd+\'; sleep_ms 600
   expect '.sidebar_visible==true' "sidebar back"; E
 
+  T SID-11 "Cmd+B turns the rows into icons and back"
+  key 'cmd+b'; sleep_ms 600
+  expect '.sidebar_w<100 and .sidebar_visible==true' "narrow sidebar"
+  shot SID-11-icons
+  key 'cmd+b'; sleep_ms 600
+  expect '.sidebar_w==220' "wide again"; E
+
+  T SID-12 "View > Show Tabs, Top: no sidebar, tabs in the title row, rename there; and back"
+  click_name title:more; click_re "^Show tabs in"; click_re "^Top"; sleep_ms 900
+  expect '.sidebar_visible==false' "no sidebar"
+  expect_el '[.elements[]|select(.name|test("tab [12] of 2"))]|length==2 and all(.[];.frame.y<40)' "both tabs in the title row"
+  shot SID-12-top
+  key "cmd+shift+r"; sleep_ms 500; key "cmd+a"; typ "on top"; key return; sleep_ms 500
+  expect_el '[.elements[]|select(.name|test("^on top, tab"))]|length==1' "renamed on top"
+  shot SID-12b-top-renamed
+  click_name title:more; click_re "^Show tabs in"; click_re "^Sidebar"; sleep_ms 900
+  expect '.sidebar_visible==true and .sidebar_w==220' "sidebar back"; E
+
   T SID-10 "Close mark on a hovered tab closes it"
   hover_re "tab 2 of 2"
   shot SID-10-hover
   p=$(xy_of_re "tab 2 of 2"); read -r hx hy <<<"$p"
-  # The mark's own frame: 24 wide, centred 15 in from the row's right edge (6 in from the sidebar's).
-  cx=$(state | jq -r '.sidebar_w - 6 - 15')
+  # The mark is centred 18 in from the row's right edge.
+  cx=$(elements | jq -r '[.elements[]|select(.name|test("tab 2 of 2"))][0].frame|.x+.w-18')
   click_xy "$cx" "$hy"; sleep_ms 600
   # A shell that is still busy asks first, as in the reference design; that is the app working, so answer it.
   k=$(state | jq -r '(.window as $w|[.windows[]|select(.number==$w)][0].overlay)')

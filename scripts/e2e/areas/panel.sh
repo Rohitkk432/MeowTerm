@@ -1,5 +1,5 @@
 area_panel() {
-  T PAN-01 "Ctrl+` shows the bottom terminal panel"
+  T PAN-01 "Ctrl+\` shows the bottom terminal panel"
   key 'ctrl+`'; sleep_ms 900
   expect '.panel==true' "panel visible"
   shot PAN-01-panel; E
@@ -13,7 +13,7 @@ area_panel() {
   [ -n "${px:-}" ] && [ "$px" != "null" ] && hover_xy "$(python3 -c "print($px+$pw-40)")" "$(python3 -c "print($py+14)")"
   shot PAN-03-panel-hover; E
 
-  T PAN-04 "Ctrl+` hides the panel"
+  T PAN-04 "Ctrl+\` hides the panel"
   key 'ctrl+`'; sleep_ms 600
   expect '.panel==false' "panel hidden"; E
 }

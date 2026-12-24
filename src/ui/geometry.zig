@@ -1,64 +1,86 @@
-//! Sidebar arithmetic: which row a pointer is over and which part of it. All in the view's own
-//! top-down coordinates, with no stored frames. A group header is 24 high and a tab 30,
-//! with 4 between rows, all at the current zoom (`look.z`).
+//! Sidebar and title row arithmetic: which row a pointer is over and which part of it, and where the buttons of the title row
+//! sit. All in the view's own top-down coordinates, with no stored frames and at the current zoom (`look.z`).
 const std = @import("std");
 
 const look = @import("look.zig");
 const ws = @import("../model/workspace.zig");
+const config = @import("../app/config.zig");
 
 pub const drag_threshold = look.sidebar.drag_threshold;
 pub const dwell_ms = look.timing.dwell_ms;
 
-pub fn stripH() f64 {
-    return look.z(look.sidebar.strip_h);
-}
-
-pub fn rowGap() f64 {
-    return look.z(look.sidebar.row_gap);
-}
-
-/// Tabs whose row has two lines (an agent with a detail line). The sidebar of the window being
-/// drawn or hit-tested sets it first, because tab ids are only unique inside one window.
-pub const max_tall = 256;
-var tall_buf: [max_tall]ws.Id = undefined;
-var tall_len: usize = 0;
-
-pub fn setTall(ids: []const ws.Id) void {
-    tall_len = @min(ids.len, max_tall);
-    @memcpy(tall_buf[0..tall_len], ids[0..tall_len]);
-}
-
-fn isTall(id: ws.Id) bool {
-    return std.mem.indexOfScalar(ws.Id, tall_buf[0..tall_len], id) != null;
-}
-
-// Project headings: a caption above the first tab of a run that shares a git repository. The sidebar names those tabs before it
-// draws or hit-tests (as `setTall` does); a heading adds `heading_h` above its row and belongs to no row.
-var head_buf: [max_tall]ws.Id = undefined;
+/// What the row heights depend on. The sidebar of the window being drawn or hit-tested sets it first, because tab and group ids
+/// are only unique inside one window.
+var kind: config.SidebarRows = .two_lines;
+var find_open = false;
+/// The most tabs that can start a project run, and the most folded groups, that one window lists.
+pub const max_ids = 256;
+var folded_buf: [max_ids]ws.Id = undefined;
+var folded_len: usize = 0;
+var head_buf: [max_ids]ws.Id = undefined;
 var head_len: usize = 0;
 
+/// `find`: the type-to-find field takes a line above the rows.
+pub fn setRows(k: config.SidebarRows, find: bool) void {
+    kind = k;
+    find_open = find;
+}
+
+/// The folded groups: in the icon rail their heading is the group's mark, because no tab of theirs shows.
+pub fn setFolded(ids: []const ws.Id) void {
+    folded_len = @min(ids.len, max_ids);
+    @memcpy(folded_buf[0..folded_len], ids[0..folded_len]);
+}
+
+/// The tabs that start a section of one-line rows (a project, or the pinned tabs). A section's heading belongs to no row.
 pub fn setHeadings(ids: []const ws.Id) void {
-    head_len = @min(ids.len, max_tall);
+    head_len = @min(ids.len, max_ids);
     @memcpy(head_buf[0..head_len], ids[0..head_len]);
 }
 
-pub fn headingH(rows: []const ws.Row, i: usize) f64 {
-    if (head_len == 0 or i >= rows.len or rows[i] != .tab) return 0;
-    return if (std.mem.indexOfScalar(ws.Id, head_buf[0..head_len], rows[i].tab) != null) look.z(look.sidebar.heading_h) else 0;
+fn has(buf: []const ws.Id, id: ws.Id) bool {
+    return std.mem.indexOfScalar(ws.Id, buf, id) != null;
 }
 
-/// R1: every tab row has the calm two-line height. The sidebar of the window being drawn sets it, as it sets `setTall`.
-var calm: bool = false;
+/// Top edge of the first row.
+pub fn listTop() f64 {
+    return look.z(look.tab.list_top + (if (find_open) look.sidebar.find_h + look.space.xs else 0));
+}
 
-pub fn setCalm(on: bool) void {
-    calm = on;
+pub fn rowGap() f64 {
+    return look.z(if (kind == .one_line) look.tab.one_gap else look.sidebar.row_gap);
+}
+
+/// Left edge of a row, and its width in a sidebar `width` wide. The gap between the sidebar and the terminal is outside the
+/// sidebar, so a row runs to the sidebar's right edge and the icon rail centres its tiles over both.
+pub fn rowX(width: f64) f64 {
+    return if (kind == .icons) (width + look.z(look.space.panel_inset) - rowW(width)) / 2 else look.z(look.sidebar.list_pad);
+}
+
+pub fn rowW(width: f64) f64 {
+    return if (kind == .icons) look.z(look.tab.icon_h) else @max(0, width - look.z(look.sidebar.list_pad));
+}
+
+/// Space above row `i` that belongs to no row: a section's heading, or the room above a group.
+pub fn headingH(rows: []const ws.Row, i: usize) f64 {
+    if (i >= rows.len) return 0;
+    const above: f64 = if (i == 0) 0 else if (kind == .icons) look.tab.rail_head_gap else look.tab.head_gap;
+    return look.z(switch (rows[i]) {
+        .header => above,
+        .tab => |id| if (kind == .one_line and has(head_buf[0..head_len], id)) above + look.tab.head_h + look.tab.one_gap else 0,
+    });
 }
 
 pub fn rowHeight(rows: []const ws.Row, i: usize) f64 {
-    if (i >= rows.len) return look.z(look.sidebar.row_h);
+    const tab_h: f64 = switch (kind) {
+        .two_lines => look.tab.two_h,
+        .one_line => look.tab.one_h,
+        .icons => look.tab.icon_h,
+    };
+    if (i >= rows.len) return look.z(tab_h);
     return look.z(switch (rows[i]) {
-        .header => look.sidebar.header_h,
-        .tab => |id| if (calm) look.sidebar.calm_row_h else if (isTall(id)) look.sidebar.agent_row_h else look.sidebar.row_h,
+        .header => |g| if (kind == .icons and !has(folded_buf[0..folded_len], g)) look.tab.rail_head_h else look.tab.head_h,
+        .tab => tab_h,
     });
 }
 
@@ -73,14 +95,14 @@ pub const Target = struct { row: usize, zone: Zone };
 
 /// Top edge of a row, in view coordinates. `row == rows.len` gives the end of the list.
 pub fn rowTop(rows: []const ws.Row, row: usize, scroll: f64) f64 {
-    var y = stripH();
+    var y = listTop();
     for (0..@min(row, rows.len)) |k| y += pitch(rows, k);
     return y + headingH(rows, row) - scroll;
 }
 
 /// The row under `y` and the part of it. A pointer below the last row gives `row == rows.len`.
 pub fn targetAt(y: f64, scroll: f64, rows: []const ws.Row) Target {
-    const rel = y - stripH() + scroll;
+    const rel = y - listTop() + scroll;
     if (rel < 0) return .{ .row = 0, .zone = .before };
     var top: f64 = 0;
     for (rows, 0..) |_, k| {
@@ -98,7 +120,7 @@ pub fn targetAt(y: f64, scroll: f64, rows: []const ws.Row) Target {
 
 /// The row a pointer is on. The gap between two rows belongs to no row.
 pub fn rowAt(y: f64, scroll: f64, rows: []const ws.Row) ?usize {
-    if (y < stripH()) return null;
+    if (y < listTop()) return null;
     const t = targetAt(y, scroll, rows);
     if (t.row >= rows.len) return null;
     const top = rowTop(rows, t.row, scroll);
@@ -110,43 +132,24 @@ pub fn dragStarted(dx: f64, dy: f64) bool {
 }
 
 pub fn maxScroll(rows: []const ws.Row, view_h: f64) f64 {
-    return @max(0, rowTop(rows, rows.len, 0) - view_h);
+    return @max(0, rowTop(rows, rows.len, 0) + look.z(look.space.md) - view_h);
 }
 
-/// The close mark's hit rectangle in a row `w` wide: 24 wide, centred 15 from the right edge.
-pub fn closeHitX(w: f64, x: f64) bool {
-    const c = w - look.z(look.sidebar.list_pad) - look.z(look.sidebar.close_from_right);
+/// The close mark's hit area at the right end of a row, in a sidebar `width` wide.
+pub fn closeHitX(width: f64, x: f64) bool {
+    const c = rowX(width) + rowW(width) - look.z(look.tab.close_from_right);
     return @abs(x - c) <= look.z(look.sidebar.close_hit) / 2;
 }
 
-pub const Part = enum { none, strip, plus, body, close };
+pub const Part = enum { none, body, close };
 pub const Hit = struct { row: usize = 0, part: Part = .none };
 
-/// Left edge of the collapse button in the sidebar's top bar. Collapsed, it is centred in the 52 wide bar.
-pub fn stripButtonX(width: f64, collapsed: bool) f64 {
-    const b = look.z(look.sidebar.strip_button);
-    return if (collapsed) (width - b) / 2 else look.z(look.sidebar.list_pad);
-}
-
-/// Left edge of the + (new tab) button in the sidebar's top bar: the trailing end. A collapsed bar has none.
-pub fn plusButtonX(width: f64) f64 {
-    return width - look.z(look.sidebar.list_pad) - look.z(look.sidebar.strip_button);
-}
-
-/// What is under a point of the sidebar: the collapse button, the + button, a row, a row's close mark, or nothing.
-/// A collapsed sidebar has no close marks.
-pub fn hit(rows: []const ws.Row, width: f64, collapsed: bool, x: f64, y: f64, scroll: f64) Hit {
-    if (y < stripH()) {
-        const b = look.z(look.sidebar.strip_button);
-        const bx = stripButtonX(width, collapsed);
-        const by = look.z(look.sidebar.strip_top);
-        if (x >= bx and x < bx + b and y >= by and y < by + b) return .{ .part = .strip };
-        const px = plusButtonX(width);
-        if (!collapsed and x >= px and x < px + b and y >= by and y < by + b) return .{ .part = .plus };
-        return .{};
-    }
+/// What is under a point of the sidebar: a row, a tab's close mark, or nothing. The icon rail has no close marks, and a
+/// group closes from its menu.
+pub fn hit(rows: []const ws.Row, width: f64, x: f64, y: f64, scroll: f64) Hit {
     const row = rowAt(y, scroll, rows) orelse return .{};
-    if (!collapsed and closeHitX(width, x)) return .{ .row = row, .part = .close };
+    if (x < rowX(width) or x >= rowX(width) + rowW(width)) return .{};
+    if (kind != .icons and rows[row] == .tab and closeHitX(width, x)) return .{ .row = row, .part = .close };
     return .{ .row = row, .part = .body };
 }
 
@@ -163,277 +166,177 @@ test "title bar reach: hidden, half way, fully shown" {
     try std.testing.expectEqual(@as(f64, 28), titleReach(1000, 972.4, 28));
 }
 
-// The title row (M1): 40 points across the window with `plus` and the cog at the trailing end.
+// The title row: 40 points across the window. With the sidebar: the sidebar toggle and + end where the sidebar ends, then the title.
+// With the tabs on top: the strip, then +. At the right end of both: the agent pill, the usage, History, the bell, Keep Mac awake,
+// Settings and the More button.
 
 pub fn titleRowH() f64 {
     return look.z(look.title_row.h);
 }
 
-pub const TitleButton = enum { new_tab, settings, history, awake, waiting, bell, chip0, chip1, chip2, phone, more };
+pub const TitleButton = enum {
+    side,
+    new_tab,
+    waiting,
+    usage,
+    history,
+    bell,
+    awake,
+    settings,
+    more,
+};
 
-/// T1: settings, the bell and the account chips live behind one "..." button left of Stay Awake. Set by `titlerow.sync`.
-var calm_title = false;
+/// Every button of the row, from left to right.
+pub const title_buttons = std.enums.values(TitleButton);
+/// The icons at the right end that a narrow window moves into the More menu, the first one first.
+pub const title_leave = [_]TitleButton{ .awake, .bell, .settings, .history };
 
-pub fn setCalmTitle(on: bool) void {
-    calm_title = on;
+/// What the row looks like now. `titlerow.sync` sets it before the row is drawn or hit.
+pub const Title = struct {
+    /// The sidebar layout, and the sidebar's width (0 while it is hidden).
+    sidebar: bool = true,
+    side_w: f64 = 0,
+    /// Left edge of + in the top layout: it follows the last tab.
+    plus_x: f64 = 0,
+    /// Widths of the pills; 0 is not shown.
+    waiting_w: f64 = 0,
+    usage_w: f64 = 0,
+    /// Which of the icons `title_leave` have their own button; the others are entries of the More menu.
+    icons: std.EnumSet(TitleButton) = .empty,
+    /// No traffic lights, so the row starts 10 in, not 82.
+    full_screen: bool = false,
+};
+var title: Title = .{};
+
+pub fn setTitle(t: Title) void {
+    title = t;
 }
 
-fn moreW() f64 {
-    return if (calm_title) look.z(look.title_row.button) else 0;
-}
-
-/// Where the horizontal tab strip begins: after the traffic lights.
+/// Where the row begins: after the traffic lights.
 pub fn rowInsetX() f64 {
-    return look.z(if (full_screen) look.title_row.lights_inset_full else look.title_row.lights_inset);
+    return look.z(if (title.full_screen) look.title_row.lights_inset_full else look.title_row.lights_inset);
 }
 
-/// The window being drawn or hit-tested is in full screen: no traffic lights, so the row starts 10 in, not 82.
-/// Set by the title row and the tab strip before they use the row's arithmetic, as `setTall` is for the sidebar.
-var full_screen = false;
-
-pub fn setFullScreen(on: bool) void {
-    full_screen = on;
-}
-
-pub fn stripX0() f64 {
-    return rowInsetX();
-}
-
-/// What the title row's layout depends on besides its width: how wide the tab strip is (with the active tab's
-/// name before it and `»N` after), and how wide the folder name is. Set by `titlerow.sync` before the row is
-/// drawn or hit, as `setFullScreen` is.
-var strip_span: f64 = 0;
-var label_w: f64 = 0;
-/// Widths of the Stay Awake and History buttons while they carry a text label (0: the plain square), and of the
-/// "waiting" chip left of Stay Awake (0: not shown). Set by `titlerow.sync`.
-var awake_w: f64 = 0;
-var history_w: f64 = 0;
-var chip_w: f64 = 0;
-/// Width of the bell (the notifications centre) left of the chip, 0 while the setting keeps no history.
-var bell_w: f64 = 0;
-/// How many agent account chips sit left of the cog (one per agent that is switched on).
-var chip_n: usize = 0;
-
-pub fn setAccountChips(n: usize) void {
-    chip_n = @min(n, 3);
-}
-
-/// The phone remote's chip (a square like the account chips, always the last one before the cog); set by `titlerow.sync`.
-var phone_on = false;
-
-pub fn setPhoneChip(on: bool) void {
-    phone_on = on;
-}
-
-/// Room the account chips and the phone chip take left of the cog, with the gap before each.
-fn chipsTotal() f64 {
-    return @as(f64, @floatFromInt(chip_n + @intFromBool(phone_on))) * (look.z(look.title_row.button) + look.z(look.space.xs));
-}
-
-pub fn setBell(on: bool) void {
-    bell_w = if (on) look.z(look.title_row.button) else 0;
-}
-
-pub fn setTitleLabels(awake: f64, history: f64, chip: f64) void {
-    awake_w = awake;
-    history_w = history;
-    chip_w = chip;
-}
-
-/// Width of a title-row button: the square, or wider when it has a label or is the count chip.
 pub fn titleButtonW(b: TitleButton) f64 {
-    const size = look.z(look.title_row.button);
     return switch (b) {
-        .awake => if (awake_w > 0) awake_w else size,
-        .history => if (history_w > 0) history_w else size,
-        .waiting => chip_w,
-        .bell => if (calm_title) 0 else bell_w,
-        .chip0 => if (chip_n > 0 and !calm_title) size else 0,
-        .chip1 => if (chip_n > 1 and !calm_title) size else 0,
-        .chip2 => if (chip_n > 2 and !calm_title) size else 0,
-        .phone => if (phone_on and !calm_title) size else 0,
-        .settings => if (calm_title) 0 else size,
-        .more => moreW(),
-        else => size,
+        .side => if (title.sidebar) look.z(look.title_row.button) else 0,
+        .waiting => title.waiting_w,
+        .usage => title.usage_w,
+        .history, .bell, .awake, .settings => if (title.icons.contains(b)) look.z(look.title_row.button) else 0,
+        .new_tab, .more => look.z(look.title_row.button),
     };
 }
 
-pub fn setTitleLayout(span: f64, label: f64) void {
-    strip_span = span;
-    label_w = label;
-}
-
-/// The row as the reference design's `TabBar` lays it out (WorkspaceView.swift:384-440), left to right, 4 apart: the
-/// strip, `+`, a spacer, Settings, the folder name, Stay Awake, History. Left edge of a title-row button in a
-/// row `width` wide.
+/// Left edge of a button in a row `width` wide.
 pub fn titleButtonX(width: f64, b: TitleButton) f64 {
     const size = look.z(look.title_row.button);
     const gap = look.z(look.space.xs);
-    const history = width - look.z(look.title_row.pad) - titleButtonW(.history);
-    const awake = history - gap - titleButtonW(.awake);
-    const more = awake - gap - moreW();
-    const chip = (if (calm_title) more else awake) - gap - chip_w;
-    const bell = (if (chip_w > 0) chip else awake) - gap - bell_w;
+    // The sidebar's part of the row is never narrower than the lights and its two buttons.
+    const side_end = @max(title.side_w, rowInsetX() + 2 * size + gap);
     return switch (b) {
-        .more => more,
-        .history => history,
-        .awake => awake,
-        .waiting => chip,
-        .bell => bell,
-        .settings => (if (bell_w > 0) bell else if (chip_w > 0) chip else awake) - gap - (if (label_w > 0) label_w + gap else 0) - size,
-        // The account chips sit just left of the cog.
-        .chip0 => titleButtonX(width, .settings) - chipsTotal(),
-        .chip1 => titleButtonX(width, .chip0) + size + gap,
-        .chip2 => titleButtonX(width, .chip0) + 2 * (size + gap),
-        .phone => titleButtonX(width, .settings) - gap - size,
-        .new_tab => stripX0() + (if (strip_span > 0) strip_span + gap else 0),
+        .new_tab => if (title.sidebar) side_end - size else title.plus_x,
+        .side => side_end - 2 * size - gap,
+        // The right end, from More inwards. A button that is not shown stands where the next one begins.
+        else => blk: {
+            var x = width - look.z(look.title_row.pad) - size;
+            var i: usize = @backingInt(TitleButton.more);
+            while (i > @backingInt(b)) {
+                i -= 1;
+                const w = titleButtonW(@fromBackingInt(@intCast(i)));
+                if (w > 0) x -= gap + w;
+            }
+            break :blk x;
+        },
     };
 }
 
-/// Where the strip's room ends: left of the plus, the spacer (at least `Space.xl`) and the cog.
-pub fn stripRoomEnd(width: f64) f64 {
-    const size = look.z(look.title_row.button);
-    const gap = look.z(look.space.xs);
-    const settings_bare = titleButtonX(width, .awake) - (if (calm_title) moreW() + gap else 0) - (if (chip_w > 0) chip_w + gap else 0) - (if (bell_w > 0) bell_w + gap else 0) - gap - size;
-    return settings_bare - look.z(look.space.xl) - size - gap - chipsTotal();
-}
-
-/// The folder name's room: from past the cog to Stay Awake, and the left edge it can use at the least.
-pub fn labelRoom(width: f64) struct { left: f64, right: f64 } {
-    const size = look.z(look.title_row.button);
-    const gap = look.z(look.space.xs);
-    const plus_end = stripX0() + (if (strip_span > 0) strip_span + gap else 0) + size;
-    return .{
-        .left = plus_end + look.z(look.space.xl) + size + gap + chipsTotal(),
-        .right = (if (bell_w > 0) titleButtonX(width, .bell) else if (chip_w > 0) titleButtonX(width, .waiting) else titleButtonX(width, .awake)) - gap,
-    };
-}
-
-/// The sidebar's top bar has its own + while it is wide, so the title row's is not drawn or hit.
-var plus_in_sidebar = false;
-
-pub fn setPlusInSidebar(on: bool) void {
-    plus_in_sidebar = on;
+/// Where the title or the tab strip must end, clear of the pills (and, in the top layout, of + and the gap after it).
+pub fn titleRoomEnd(width: f64) f64 {
+    const pills = titleButtonX(width, .waiting) - look.z(look.space.xl);
+    return if (title.sidebar) pills else pills - look.z(look.title_row.button) - look.z(look.space.xs);
 }
 
 pub fn titleButtonAt(width: f64, x: f64, y: f64) ?TitleButton {
     const size = look.z(look.title_row.button);
     const top = (titleRowH() - size) / 2;
     if (y < top or y >= top + size) return null;
-    inline for (.{ TitleButton.new_tab, TitleButton.settings, TitleButton.history, TitleButton.awake, TitleButton.waiting, TitleButton.bell, TitleButton.chip0, TitleButton.chip1, TitleButton.chip2, TitleButton.phone, TitleButton.more }) |b| {
+    for (title_buttons) |b| {
         const bx = titleButtonX(width, b);
         const bw = titleButtonW(b);
-        if (bw > 0 and x >= bx and x < bx + bw and !(b == .new_tab and plus_in_sidebar)) return b;
+        if (bw > 0 and x >= bx and x < bx + bw) return b;
     }
     return null;
 }
 
 const t_rows = [_]ws.Row{ .{ .header = 1 }, .{ .tab = 2 }, .{ .tab = 3 } };
 
-test "T1: with the calm title only history, awake and the more button remain" {
-    defer setCalmTitle(false);
-    setCalmTitle(true);
-    try std.testing.expectEqual(@as(f64, 0), titleButtonW(.settings));
-    try std.testing.expectEqual(@as(f64, 0), titleButtonW(.bell));
-    setAccountChips(3);
-    defer setAccountChips(0);
-    try std.testing.expectEqual(@as(f64, 0), titleButtonW(.chip0));
-    try std.testing.expectEqual(@as(f64, 0), titleButtonW(.chip2));
-    try std.testing.expect(titleButtonW(.more) > 0);
-    const more = titleButtonX(900, .more);
-    try std.testing.expectEqual(titleButtonX(900, .awake) - 4 - titleButtonW(.more), more);
-    try std.testing.expectEqual(TitleButton.more, titleButtonAt(900, more + 3, 20).?);
+fn resetRows() void {
+    setRows(.two_lines, false);
+    setHeadings(&.{});
+    setFolded(&.{});
+    look.scale = 1;
 }
 
-test "the phone chip sits just left of the cog, after the account chips, and no chip overlaps another" {
-    defer setPhoneChip(false);
-    defer setAccountChips(0);
-    setAccountChips(2);
-    setPhoneChip(true);
-    const size = look.z(look.title_row.button);
-    const gap = look.z(look.space.xs);
-    const settings = titleButtonX(900, .settings);
-    try std.testing.expectEqual(settings - gap - size, titleButtonX(900, .phone));
-    try std.testing.expectEqual(titleButtonX(900, .chip1) + size + gap, titleButtonX(900, .phone));
-    // Left to right: chip0, chip1, phone, settings, with a gap and no overlap.
-    try std.testing.expect(titleButtonX(900, .chip0) + size <= titleButtonX(900, .chip1));
-    try std.testing.expect(titleButtonX(900, .chip1) + size <= titleButtonX(900, .phone));
-    try std.testing.expect(titleButtonX(900, .phone) + size <= settings);
-    try std.testing.expectEqual(TitleButton.phone, titleButtonAt(900, titleButtonX(900, .phone) + 3, 20).?);
-    // The free room for the folder name ends left of the leftmost chip, so the phone chip adds its width to the cluster.
-    const room_with = stripRoomEnd(900);
-    setPhoneChip(false);
-    try std.testing.expectEqual(room_with + size + gap, stripRoomEnd(900));
-    // The calm title hides it, like the account chips.
-    setPhoneChip(true);
-    setCalmTitle(true);
-    defer setCalmTitle(false);
-    try std.testing.expectEqual(@as(f64, 0), titleButtonW(.phone));
+test "row heights of the three looks" {
+    defer resetRows();
+    const e = std.testing.expectEqual;
+    try e(@as(f64, 49), pitch(&t_rows, 1));
+    try e(@as(f64, 29), pitch(&t_rows, 0));
+    try e(@as(f64, 4 + 29 + 49), rowTop(&t_rows, 2, 0));
+    setRows(.one_line, false);
+    try e(@as(f64, 34), pitch(&t_rows, 1));
+    // A project heading takes its own line above the tab that starts the section.
+    setHeadings(&.{3});
+    try e(@as(f64, 5 + 26 + 2 + 32 + 2), pitch(&t_rows, 2));
+    try std.testing.expect(rowAt(rowTop(&t_rows, 2, 0) - 10, 0, &t_rows) == null);
+    // The rail draws a hairline for an open group and the group's mark for a folded one.
+    setRows(.icons, false);
+    try e(@as(f64, 40), rowHeight(&t_rows, 1));
+    try e(look.tab.rail_head_h, rowHeight(&t_rows, 0));
+    setFolded(&.{1});
+    try e(@as(f64, 26), rowHeight(&t_rows, 0));
+    look.scale = 1.4;
+    try std.testing.expectApproxEqAbs(@as(f64, 56), rowHeight(&t_rows, 1), 1e-9);
 }
 
-test "an agent row is taller and moves the rows below it" {
-    defer setTall(&.{});
-    setTall(&.{2});
-    try std.testing.expectEqual(@as(f64, 57), pitch(&t_rows, 1));
-    try std.testing.expectEqual(@as(f64, 35), pitch(&t_rows, 2));
-    try std.testing.expectEqual(@as(f64, 32 + 27 + 57), rowTop(&t_rows, 2, 0));
-    // The tall row is 54 high: a point 50 down is still its body.
-    try std.testing.expectEqual(@as(?usize, 1), rowAt(32 + 27 + 50, 0, &t_rows));
-    setTall(&.{});
-    try std.testing.expectEqual(@as(f64, 35), pitch(&t_rows, 1));
-}
-
-test "row pitch is 35 for a tab and 27 for a header" {
-    defer look.scale = 1;
-    try std.testing.expectEqual(@as(f64, 35), pitch(&t_rows, 1));
-    try std.testing.expectEqual(@as(f64, 27), pitch(&t_rows, 0));
-    try std.testing.expectEqual(@as(f64, 32), rowTop(&t_rows, 0, 0));
-    try std.testing.expectEqual(@as(f64, 59), rowTop(&t_rows, 1, 0));
-    try std.testing.expectEqual(@as(f64, 94), rowTop(&t_rows, 2, 0));
-    try std.testing.expectEqual(@as(f64, 129), rowTop(&t_rows, 3, 0));
-    look.scale = 2;
-    try std.testing.expectEqual(@as(f64, 54), pitch(&t_rows, 0));
-    try std.testing.expectEqual(@as(f64, 64), stripH());
+test "the find field pushes the rows down" {
+    defer resetRows();
+    const plain = listTop();
+    setRows(.two_lines, true);
+    try std.testing.expectEqual(plain + 32, listTop());
 }
 
 test "row and zone come from arithmetic, with a scrolled list" {
     const rows = [_]ws.Row{ .{ .tab = 1 }, .{ .tab = 2 }, .{ .tab = 3 }, .{ .tab = 4 }, .{ .tab = 5 } };
-    const top = stripH();
-    var t = targetAt(top + 2, 0, &rows);
-    try std.testing.expectEqual(Target{ .row = 0, .zone = .before }, t);
-    t = targetAt(top + 35 + 15, 0, &rows);
-    try std.testing.expectEqual(Target{ .row = 1, .zone = .onto }, t);
-    t = targetAt(top + 2 * 35 - 3, 0, &rows);
-    try std.testing.expectEqual(Target{ .row = 1, .zone = .after }, t);
+    const top = listTop();
+    const e = std.testing.expectEqual;
+    try e(Target{ .row = 0, .zone = .before }, targetAt(top + 2, 0, &rows));
+    try e(Target{ .row = 1, .zone = .onto }, targetAt(top + 49 + 20, 0, &rows));
+    try e(Target{ .row = 1, .zone = .after }, targetAt(top + 2 * 49 - 3, 0, &rows));
     // Scrolled by two and a half pitches, the same pointer lands on a later row.
-    t = targetAt(top + 30, 2.5 * 35, &rows);
-    try std.testing.expectEqual(Target{ .row = 3, .zone = .onto }, t);
-    t = targetAt(top + 5 * 35 + 10, 0, &rows);
-    try std.testing.expectEqual(Target{ .row = 5, .zone = .before }, t);
-    try std.testing.expect(rowAt(10, 0, &rows) == null);
+    try e(Target{ .row = 3, .zone = .onto }, targetAt(top + 45, 2.5 * 49, &rows));
+    try e(Target{ .row = 5, .zone = .before }, targetAt(top + 5 * 49 + 10, 0, &rows));
     // Inside the 3 point gap under row 0 no row is hit; inside the row one is.
-    try std.testing.expect(rowAt(top + 33, 0, &rows) == null);
-    try std.testing.expectEqual(@as(?usize, 0), rowAt(top + 29, 0, &rows));
+    try std.testing.expect(rowAt(top + 47, 0, &rows) == null);
+    try e(@as(?usize, 0), rowAt(top + 44, 0, &rows));
 }
 
-test "a header row is shorter than a tab row in hit testing" {
-    // Header occupies 32..56, gap to 59, the tab starts at 59.
-    try std.testing.expectEqual(@as(?usize, 0), rowAt(55, 0, &t_rows));
-    try std.testing.expect(rowAt(58, 0, &t_rows) == null);
-    try std.testing.expectEqual(@as(?usize, 1), rowAt(61, 0, &t_rows));
-}
-
-test "close mark hit area is 24 wide, 15 from the right edge of the row" {
-    // Row 220 wide: the row ends at 212 (8 inset), the mark centre is at 197.
-    try std.testing.expect(closeHitX(220, 197));
-    try std.testing.expect(closeHitX(220, 186));
-    try std.testing.expect(!closeHitX(220, 184));
-    try std.testing.expect(!closeHitX(220, 212));
+test "hit: row body, close mark, no close mark on a group or in the rail" {
+    defer resetRows();
+    const e = std.testing.expectEqual;
+    const y = rowTop(&t_rows, 1, 0) + 10;
+    try e(Hit{ .row = 1, .part = .body }, hit(&t_rows, 220, 50, y, 0));
+    try e(Hit{ .row = 1, .part = .close }, hit(&t_rows, 220, 204, y, 0));
+    try e(Part.none, hit(&t_rows, 220, 4, y, 0).part);
+    try e(Hit{ .row = 0, .part = .body }, hit(&t_rows, 220, 204, listTop() + 5, 0));
+    setRows(.icons, false);
+    try e(@as(f64, 10), rowX(52));
+    try e(Part.body, hit(&t_rows, 52, 45, rowTop(&t_rows, 1, 0) + 10, 0).part);
 }
 
 test "scroll limit is the end of the list minus the view" {
     try std.testing.expectEqual(@as(f64, 0), maxScroll(&t_rows, 500));
-    try std.testing.expectEqual(@as(f64, 29), maxScroll(&t_rows, 100));
+    try std.testing.expectEqual(@as(f64, 4 + 29 + 2 * 49 + 8 - 100), maxScroll(&t_rows, 100));
 }
 
 test "drag starts at 4 points" {
@@ -441,6 +344,43 @@ test "drag starts at 4 points" {
     try std.testing.expect(!dragStarted(2, 2));
     try std.testing.expect(dragStarted(0, 4));
     try std.testing.expect(dragStarted(3, 3));
+}
+
+test "the title row: sidebar layout, top layout, pills and full screen" {
+    defer setTitle(.{});
+    const e = std.testing.expectEqual;
+    setTitle(.{ .side_w = 220 });
+    // The toggle and + end where the sidebar ends; More is last, 8 from the edge.
+    try e(@as(f64, 190), titleButtonX(900, .new_tab));
+    try e(@as(f64, 156), titleButtonX(900, .side));
+    try e(@as(f64, 862), titleButtonX(900, .more));
+    try e(@as(?TitleButton, .side), titleButtonAt(900, 160, 20));
+    try e(@as(?TitleButton, null), titleButtonAt(900, 160, 2));
+    // The icon rail is narrower than the lights and the buttons.
+    setTitle(.{ .side_w = 52 });
+    try e(@as(f64, 82), titleButtonX(900, .side));
+    setTitle(.{ .side_w = 52, .full_screen = true });
+    try e(@as(f64, 10), titleButtonX(900, .side));
+    // Pills push left, and a hidden one takes no room and answers nothing.
+    setTitle(.{ .waiting_w = 90, .usage_w = 56 });
+    try e(@as(f64, 862 - 4 - 56), titleButtonX(900, .usage));
+    try e(@as(f64, 862 - 4 - 56 - 4 - 90), titleButtonX(900, .waiting));
+    setTitle(.{ .waiting_w = 90 });
+    try e(@as(f64, 862 - 4 - 90), titleButtonX(900, .waiting));
+    // On top the strip ends before + and its gap; there is no sidebar toggle.
+    setTitle(.{ .sidebar = false, .plus_x = 400 });
+    try e(@as(f64, 862 - 12 - 34), titleRoomEnd(900));
+    try e(@as(?TitleButton, .new_tab), titleButtonAt(900, 410, 20));
+    try e(@as(f64, 0), titleButtonW(.side));
+    // The icons stand between the pills and More; one that left takes no room.
+    setTitle(.{ .waiting_w = 90, .icons = .initMany(&.{ .history, .bell, .awake, .settings }) });
+    try e(@as(f64, 862 - 34), titleButtonX(900, .settings));
+    try e(@as(f64, 862 - 4 * 34), titleButtonX(900, .history));
+    try e(@as(f64, 862 - 4 * 34 - 94), titleButtonX(900, .waiting));
+    try e(@as(?TitleButton, .bell), titleButtonAt(900, 862 - 3 * 34 + 5, 20));
+    setTitle(.{ .icons = .initMany(&.{ .history, .settings }) });
+    try e(@as(f64, 862 - 2 * 34), titleButtonX(900, .history));
+    try e(@as(f64, 0), titleButtonW(.bell));
 }
 
 /// Height of the bottom panel for a content column `avail` points tall (R3). `configured` 0 is
@@ -620,112 +560,4 @@ test "panel list rows by arithmetic, and none under two shells" {
     try std.testing.expectEqual(@as(f64, 16), t.x);
     try std.testing.expectEqual(@as(f64, 600 - 32), t.w);
     try std.testing.expectEqual(@as(f64, 240 - 32 - 6 - 4), t.h);
-}
-
-test "hit: collapse button, row body and close mark" {
-    const w: f64 = 220;
-    try std.testing.expectEqual(Part.strip, hit(&t_rows, w, false, 10, 10, 0).part);
-    try std.testing.expectEqual(Part.none, hit(&t_rows, w, false, 100, 10, 0).part);
-    try std.testing.expectEqual(Part.plus, hit(&t_rows, w, false, 190, 10, 0).part);
-    try std.testing.expectEqual(Part.none, hit(&t_rows, 52, true, 46, 10, 0).part);
-    // The first tab row is the second row (index 1), at y 60 to 90.
-    const body = hit(&t_rows, w, false, 50, 70, 0);
-    try std.testing.expectEqual(@as(usize, 1), body.row);
-    try std.testing.expectEqual(Part.body, body.part);
-    try std.testing.expectEqual(Part.close, hit(&t_rows, w, false, 199, 70, 0).part);
-    // A collapsed bar has no close mark and centres its button.
-    try std.testing.expectEqual(Part.body, hit(&t_rows, 52, true, 40, 70, 0).part);
-    try std.testing.expectEqual(@as(f64, 11), stripButtonX(52, true));
-    try std.testing.expectEqual(Part.strip, hit(&t_rows, 52, true, 20, 10, 0).part);
-}
-
-test "labelled buttons and the waiting chip push the row's buttons left" {
-    defer setTitleLabels(0, 0, 0);
-    defer setTitleLayout(0, 0);
-    setTitleLayout(0, 0);
-    setTitleLabels(70, 80, 60);
-    // History is 80 wide at the end (892 - 80), Stay Awake 70 before it, the chip 60 before that, 4 apart.
-    try std.testing.expectEqual(@as(f64, 812), titleButtonX(900, .history));
-    try std.testing.expectEqual(@as(f64, 738), titleButtonX(900, .awake));
-    try std.testing.expectEqual(@as(f64, 674), titleButtonX(900, .waiting));
-    try std.testing.expectEqual(TitleButton.waiting, titleButtonAt(900, 700, 20).?);
-    try std.testing.expectEqual(TitleButton.awake, titleButtonAt(900, 800, 20).?);
-    // The folder name's room ends before the chip.
-    try std.testing.expectEqual(@as(f64, 670), labelRoom(900).right);
-    // No chip: its place answers nothing.
-    setTitleLabels(70, 80, 0);
-    try std.testing.expect(titleButtonAt(900, 700, 20) == null);
-}
-
-test "the bell sits left of the chip and pushes the cog and the folder name left" {
-    defer setBell(false);
-    defer setTitleLabels(0, 0, 0);
-    defer setTitleLayout(0, 0);
-    setTitleLayout(0, 0);
-    setTitleLabels(0, 0, 0);
-    setBell(true);
-    // Stay Awake 828 to 858 as before; the bell is 30 wide, 4 before it.
-    try std.testing.expectEqual(@as(f64, 794), titleButtonX(900, .bell));
-    try std.testing.expectEqual(TitleButton.bell, titleButtonAt(900, 800, 20).?);
-    try std.testing.expectEqual(@as(f64, 794 - 4 - 30), titleButtonX(900, .settings));
-    try std.testing.expectEqual(@as(f64, 790), labelRoom(900).right);
-    // With a chip the bell moves left of it.
-    setTitleLabels(0, 0, 60);
-    try std.testing.expectEqual(@as(f64, 828 - 4 - 60 - 4 - 30), titleButtonX(900, .bell));
-    // Off: nothing answers at its place.
-    setBell(false);
-    setTitleLabels(0, 0, 0);
-    try std.testing.expectEqual(TitleButton.settings, titleButtonAt(900, 800, 20).?);
-}
-
-test "title row buttons are in order: strip, plus, cog, name, cup, clock" {
-    defer look.scale = 1;
-    defer setTitleLayout(0, 0);
-    setTitleLayout(0, 0);
-    try std.testing.expectEqual(@as(f64, 40), titleRowH());
-    // 900 wide: buttons are the reference design's tab height (30), the row pads 8 at the end: the clock spans 862 to 892, the
-    // cup 828 to 858 (4 apart), the cog 794 to 824 while there is no folder name.
-    try std.testing.expectEqual(@as(f64, 862), titleButtonX(900, .history));
-    try std.testing.expectEqual(@as(f64, 828), titleButtonX(900, .awake));
-    try std.testing.expectEqual(@as(f64, 794), titleButtonX(900, .settings));
-    try std.testing.expectEqual(TitleButton.history, titleButtonAt(900, 870, 20).?);
-    try std.testing.expectEqual(TitleButton.awake, titleButtonAt(900, 840, 20).?);
-    try std.testing.expectEqual(TitleButton.settings, titleButtonAt(900, 800, 20).?);
-    try std.testing.expect(titleButtonAt(900, 859, 20) == null);
-    try std.testing.expect(titleButtonAt(900, 870, 3) == null);
-    // The strip starts after the traffic lights; with no strip the plus comes right after them.
-    try std.testing.expectEqual(@as(f64, 82), stripX0());
-    try std.testing.expectEqual(@as(f64, 82), titleButtonX(900, .new_tab));
-    try std.testing.expectEqual(TitleButton.new_tab, titleButtonAt(900, 90, 20).?);
-    // A strip 300 wide: the plus follows it, 4 after.
-    setTitleLayout(300, 0);
-    try std.testing.expectEqual(@as(f64, 82 + 304), titleButtonX(900, .new_tab));
-    // The folder name (60 wide) sits between the cog and the cup, 4 each side.
-    setTitleLayout(300, 60);
-    try std.testing.expectEqual(@as(f64, 828 - 4 - 60 - 4 - 30), titleButtonX(900, .settings));
-    const room = labelRoom(900);
-    try std.testing.expectEqual(@as(f64, 82 + 304 + 30 + 12 + 30 + 4), room.left);
-    try std.testing.expectEqual(@as(f64, 824), room.right);
-    // The strip may run to the plus, a spacer of 12 and the cog without a name.
-    try std.testing.expectEqual(@as(f64, 794 - 12 - 30 - 4), stripRoomEnd(900));
-    // Full screen hides the traffic lights: the row starts 10 in.
-    setTitleLayout(0, 0);
-    setFullScreen(true);
-    try std.testing.expectEqual(@as(f64, 10), stripX0());
-    setFullScreen(false);
-    look.scale = 1.5;
-    try std.testing.expectEqual(@as(f64, 60), titleRowH());
-    try std.testing.expectEqual(@as(f64, 900 - 12 - 45), titleButtonX(900, .history));
-}
-
-test "R1: a calm row has the calm height, whatever the agent state" {
-    defer setCalm(false);
-    defer setTall(&.{});
-    setTall(&.{2});
-    setCalm(true);
-    try std.testing.expectEqual(look.z(look.sidebar.calm_row_h), rowHeight(&t_rows, 1));
-    try std.testing.expectEqual(look.z(look.sidebar.calm_row_h), rowHeight(&t_rows, 2));
-    setCalm(false);
-    try std.testing.expectEqual(look.z(look.sidebar.agent_row_h), rowHeight(&t_rows, 1));
-    try std.testing.expectEqual(look.z(look.sidebar.row_h), rowHeight(&t_rows, 2));
 }

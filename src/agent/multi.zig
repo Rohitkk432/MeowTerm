@@ -12,7 +12,7 @@ pub const Account = struct {
     name_len: u8 = 0,
     dir: [256]u8 = undefined,
     dir_len: u16 = 0,
-    /// Masked ("ro***@gmail.com"). The full address is never kept.
+    /// Masked ("ro••••@gmail.com"). The full address is never kept.
     email: [48]u8 = undefined,
     email_len: u8 = 0,
     /// Unix seconds, 0 when claude-multi gave none.
@@ -48,13 +48,27 @@ pub fn validName(s: []const u8) bool {
     return true;
 }
 
-/// "rohit@gmail.com" reads "ro***@gmail.com". Without an `@` the text is cut to two characters and stars.
+/// Why `name` cannot be given to a new login, "" when it can. `taken` are the names in use.
+pub fn nameProblem(name_in: []const u8, taken: []const []const u8) []const u8 {
+    const name = std.mem.trim(u8, name_in, " ");
+    for (taken) |t| if (std.ascii.eqlIgnoreCase(t, name)) return "You already use this name.";
+    return if (validName(name)) "" else "Use 1 to 24 letters, digits, - or _.";
+}
+
+test "the name of a new login" {
+    const taken = [_][]const u8{"work"};
+    try std.testing.expectEqualStrings("", nameProblem(" client-1 ", &taken));
+    try std.testing.expectEqualStrings("You already use this name.", nameProblem("Work", &taken));
+    for ([_][]const u8{ "", "a b", "-x", "a/b", "abcdefghijklmnopqrstuvwxy" }) |bad| try std.testing.expect(nameProblem(bad, &taken).len > 0);
+}
+
+/// "rohit@gmail.com" reads "ro••••@gmail.com". Without an `@` the text is cut to two characters and stars.
 pub fn maskEmail(buf: []u8, email: []const u8) []const u8 {
     const at = std.mem.indexOfScalar(u8, email, '@') orelse {
-        return std.fmt.bufPrint(buf, "{s}***", .{email[0..@min(2, email.len)]}) catch "***";
+        return std.fmt.bufPrint(buf, "{s}\u{2022}\u{2022}\u{2022}\u{2022}", .{email[0..@min(2, email.len)]}) catch "\u{2022}\u{2022}\u{2022}\u{2022}";
     };
     const keep = @min(2, at);
-    return std.fmt.bufPrint(buf, "{s}***{s}", .{ email[0..keep], email[at..] }) catch "***";
+    return std.fmt.bufPrint(buf, "{s}\u{2022}\u{2022}\u{2022}\u{2022}{s}", .{ email[0..keep], email[at..] }) catch "\u{2022}\u{2022}\u{2022}\u{2022}";
 }
 
 /// Parses `claude-multi list --json`. Null for anything that is not schema 1. Accounts with an invalid name or an
@@ -131,9 +145,9 @@ test "validName accepts safe names only" {
 
 test "maskEmail keeps two characters and the domain" {
     var b: [64]u8 = undefined;
-    try std.testing.expectEqualStrings("ro***@example.com", maskEmail(&b, "rohit@example.com"));
-    try std.testing.expectEqualStrings("a***@x.io", maskEmail(&b, "a@x.io"));
-    try std.testing.expectEqualStrings("ab***", maskEmail(&b, "abcdef"));
+    try std.testing.expectEqualStrings("ro\u{2022}\u{2022}\u{2022}\u{2022}@example.com", maskEmail(&b, "rohit@example.com"));
+    try std.testing.expectEqualStrings("a\u{2022}\u{2022}\u{2022}\u{2022}@x.io", maskEmail(&b, "a@x.io"));
+    try std.testing.expectEqualStrings("ab\u{2022}\u{2022}\u{2022}\u{2022}", maskEmail(&b, "abcdef"));
 }
 
 test "parse reads schema 1 and masks emails" {
@@ -145,7 +159,7 @@ test "parse reads schema 1 and masks emails" {
     const l = parse(gpa, text).?;
     try std.testing.expectEqual(@as(u8, 2), l.n);
     try std.testing.expectEqualStrings("friend", l.items[0].nameText());
-    try std.testing.expectEqualStrings("so***@example.com", l.items[0].emailText());
+    try std.testing.expectEqualStrings("so\u{2022}\u{2022}\u{2022}\u{2022}@example.com", l.items[0].emailText());
     try std.testing.expectEqual(@as(?bool, null), l.items[0].signed_in);
     try std.testing.expectEqual(@as(?bool, true), l.items[1].signed_in);
     try std.testing.expectEqual(@as(usize, 0), l.items[1].emailText().len);

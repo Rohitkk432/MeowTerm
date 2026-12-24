@@ -35,23 +35,28 @@ test {
     _ = @import("model/webhook.zig");
     _ = @import("model/mute.zig");
     _ = @import("model/toastq.zig");
+    _ = @import("model/usageview.zig");
     _ = @import("model/ports.zig");
     _ = @import("model/statusseg.zig");
     _ = @import("model/cmdchip.zig");
     _ = @import("model/calmrow.zig");
     _ = @import("ui/tiles.zig");
+    _ = @import("ui/tabdraw.zig");
     _ = @import("model/titlefollow.zig");
     _ = @import("model/checklist.zig");
     _ = @import("model/health.zig");
     _ = @import("model/skillinstall.zig");
     _ = @import("model/inbox.zig");
-    _ = @import("model/historychips.zig");
     _ = @import("model/historyview.zig");
     _ = @import("model/agentgroups.zig");
     _ = @import("model/gitroot.zig");
     _ = @import("agent/program.zig");
     _ = @import("agent/reported.zig");
     _ = @import("ui/look.zig");
+    _ = @import("ui/setpages.zig");
+    _ = @import("ui/lookspage.zig");
+    _ = @import("ui/themes.zig");
+    _ = @import("ui/panelkeys.zig");
     _ = @import("ipc/protocol.zig");
     _ = @import("ipc/ops.zig");
     _ = @import("ipc/events.zig");
@@ -71,7 +76,6 @@ test {
     _ = @import("agent/acctswitch.zig");
     _ = @import("agent/multiresume.zig");
     _ = @import("agent/onboard.zig");
-    _ = @import("agent/tally.zig");
     _ = @import("agent/control.zig");
     _ = @import("agent/state.zig");
     _ = @import("agent/listing.zig");
@@ -82,7 +86,6 @@ test {
     _ = @import("ui/customicon.zig");
     _ = @import("agent/chattext.zig");
     _ = @import("agent/bar_layout.zig");
-    _ = @import("agent/launch_layout.zig");
     _ = @import("agent/usage.zig");
     _ = @import("agent/procinfo.zig");
     _ = @import("agent/fsutil.zig");
@@ -90,6 +93,7 @@ test {
     _ = @import("agent/subagents.zig");
     _ = @import("agent/tailrules.zig");
     _ = @import("ui/overlay_layout.zig");
+    _ = @import("model/closewords.zig");
     _ = @import("ui/rowanim.zig");
     _ = @import("ui/a11y_text.zig");
     _ = @import("ui/history_layout.zig");
@@ -114,6 +118,7 @@ test {
     _ = @import("model/boardhist.zig");
     _ = @import("model/editbuf.zig");
     _ = @import("ui/strip_layout.zig");
+    _ = @import("ui/rename.zig");
     _ = @import("ui/title_layout.zig");
     // Fix round B
     _ = @import("model/regex.zig");

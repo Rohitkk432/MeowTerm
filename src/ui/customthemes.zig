@@ -18,7 +18,8 @@ const theme = @import("theme.zig");
 const wnd = @import("window.zig");
 const setctl = @import("setctl.zig");
 const themes = @import("themes.zig");
-const lay = @import("overlay_layout.zig");
+const a11y = @import("a11y.zig");
+const pk = @import("panelkeys.zig");
 const gpa = std.heap.c_allocator;
 
 const W: f64 = 640;
@@ -38,6 +39,8 @@ var list: std.ArrayList([]u8) = .empty;
 var scroll_y: f64 = 0;
 var armed_delete: ?usize = null;
 var hot: i32 = -1;
+/// The button that has the keyboard (`stops`).
+var at: i32 = pk.none;
 
 var draft = ct.Draft{};
 var sel: usize = 0;
@@ -204,9 +207,8 @@ fn mount(ns: objc.Object) void {
     area.msgSend(void, "release", .{}); // the view keeps its own reference
     view = v;
     fields_made = false;
-    const hb = overlay.hostFor(ns) orelse return;
-    const r = lay.centered(W, H, overlay.hostBounds(hb));
-    if (!overlay.showPopover(ns, v, r, true, v.value, closed)) closed(v.value);
+    at = pk.none;
+    if (!pk.show(ns, v, W, H, closed)) closed(v.value);
 }
 
 fn yes(_: u.Id, _: u.Sel) callconv(.c) bool {
@@ -233,7 +235,13 @@ fn ensureClasses() void {
         .{ "keyDown:", keyDown },
         .{ "acceptsFirstResponder", yes },
         .{ "acceptsFirstMouse:", yesArg },
+        .{ "cancelOperation:", onCancel },
+        .{ "isAccessibilityElement", yes },
+        .{ "accessibilityRole", a11y.roleGroup },
+        .{ "accessibilityLabel", axLabel },
+        .{ "accessibilityChildren", axChildren },
     }, null);
+    a11y.registerPress("ctheme:", axPressed);
     action_class = u.defineClass("NSObject", "MTCustomThemeActions", null, .{
         .{ "mtHex:", onHex },
         .{ "mtName:", onName },
@@ -332,6 +340,9 @@ fn pointOf(self: u.Id, ev: u.Id) u.Point {
 fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     _ = self;
     if (mode == .list) drawList() else drawEdit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    pk.ring(stops(arena.allocator()), at);
 }
 
 fn drawBtn(r: u.Rect, label: []const u8, kind: draw.ButtonKind, id: i32) void {
@@ -387,14 +398,14 @@ fn drawEdit() void {
     draw.textFace("TERMINAL COLOURS", pad, 174, 200, look.font.caption, p.secondary, .medium);
     for (0..ct.role_count) |i| {
         const r = roleRect(i);
-        const role: ct.Role = @enumFromInt(i);
+        const role: ct.Role = @fromBackingInt(@intCast(i));
         draw.fillRound(r, 7, col(draft.get(role)), 1);
         const picked = sel == i;
         if (picked) draw.strokeRound(.{ .x = r.x - 2, .y = r.y - 2, .w = r.w + 4, .h = r.h + 4 }, 9, p.accent, 1, look.stroke.emphasis) else draw.strokeRound(r, 7, p.text, if (hot == @as(i32, @intCast(i))) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
         if (i < 6) draw.textFace(ct.roleLabel(role), r.x, r.y + r.h + 4, r.w + 8, look.font.caption, if (picked) p.text else p.secondary, .regular);
     }
     // The selected role: its name, where it is used, and the hex field (a view) at the right.
-    const role: ct.Role = @enumFromInt(sel);
+    const role: ct.Role = @fromBackingInt(@intCast(sel));
     draw.textFace(ct.roleLabel(role), pad, 290, 300, look.font.body, p.text, .semibold);
     draw.textFace(ct.roleNote(role), pad, 310, 330, look.font.caption, p.secondary, .regular);
     if (err_len > 0) draw.textFace(err_buf[0..err_len], pad, 334, W - 2 * pad, look.font.caption, p.danger, .regular);
@@ -461,8 +472,66 @@ fn scrollWheel(_: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     refresh();
 }
 
-fn keyDown(_: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
-    if (u.obj(ev).getProperty(u16, "keyCode") == 53) cancel();
+/// The buttons of the mode in front, in reading order. The names live in `a`.
+fn stops(a: std.mem.Allocator) []const pk.Stop {
+    var out: std.ArrayList(pk.Stop) = .empty;
+    if (mode == .list) {
+        out.append(a, .{ .id = id_primary, .label = "New theme", .rect = primaryRect() }) catch {};
+        for (list.items, 0..) |name, i| for ([_][]const u8{ "Use", "Edit", "Duplicate", if (armed_delete != null and armed_delete.? == i) "Delete for good" else "Delete" }, 0..) |verb, k| {
+            out.append(a, .{ .id = id_row + @as(i32, @intCast(i * 4 + k)), .label = std.fmt.allocPrint(a, "{s} {s}", .{ verb, name }) catch verb, .rect = rowBtnRect(i, k) }) catch {};
+        };
+        out.append(a, .{ .id = id_cancel, .label = "Done", .rect = doneRect() }) catch {};
+        return out.items;
+    }
+    out.append(a, .{ .id = id_from, .label = "Start from\u{2026}", .rect = fromRect() }) catch {};
+    for (0..ct.role_count) |i| {
+        const role: ct.Role = @fromBackingInt(@intCast(i));
+        const hex = ct.hexOf(draft.get(role));
+        out.append(a, .{ .id = @intCast(i), .label = std.fmt.allocPrint(a, "{s}, {s}", .{ ct.roleLabel(role), hex }) catch "", .rect = roleRect(i), .role = a11y.roles.radio, .selected = sel == i }) catch {};
+    }
+    out.append(a, .{ .id = id_cancel, .label = "Cancel", .rect = cancelRect() }) catch {};
+    out.append(a, .{ .id = id_primary, .label = "Save theme", .rect = primaryRect() }) catch {};
+    return out.items;
+}
+
+fn axLabel(_: u.Id, _: u.Sel) callconv(.c) u.Id {
+    return u.str(if (mode == .list) "Custom themes" else if (orig_len == 0) "New theme" else "Edit theme").value;
+}
+
+fn axChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const all = pk.children(self, "ctheme:", stops(arena.allocator()));
+    if (all != null and mode == .edit and fields_made) for ([_]objc.Object{ name_inner, hex_inner }) |f| u.obj(all).msgSend(void, "addObject:", .{f.value});
+    return all;
+}
+
+fn axPressed(rest: []const u8) void {
+    if (view) |v| click(v.value, pk.idOf(rest));
+}
+
+fn onCancel(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
+    cancel();
+}
+
+fn keyDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    if (u.obj(ev).getProperty(u16, "keyCode") == 53) return cancel();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const all = stops(arena.allocator());
+    switch (pk.key(ev, all, &at)) {
+        .ignored => return,
+        .press => return click(self, at),
+        .leave => if (mode == .edit) {
+            _ = u.obj(u.obj(self).getProperty(u.Id, "window")).msgSend(bool, "makeFirstResponder:", .{name_inner.value});
+        },
+        .moved => if (mode == .list and at >= id_row) {
+            // The row of the button comes into view.
+            const r = rowRect(@intCast(@divTrunc(at - id_row, 4)));
+            if (r.y < list_top) scroll_y -= list_top - r.y else if (r.y + r.h > H - 70) scroll_y += r.y + r.h - (H - 70);
+        },
+    }
+    refresh();
 }
 
 fn cancel() void {
@@ -475,13 +544,23 @@ fn cancel() void {
 fn showList() void {
     hideFields();
     mode = .list;
+    at = pk.none;
     armed_delete = null;
     listCustom();
+    if (view) |v| if (host_ns) |ns| {
+        _ = ns.msgSend(bool, "makeFirstResponder:", .{v.value});
+    };
     refresh();
 }
 
 fn mouseDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const h = hitAt(pointOf(self, ev));
+    if (h < 0) return;
+    at = pk.none;
+    click(self, h);
+}
+
+fn click(self: u.Id, h: i32) void {
     if (h < 0) return;
     if (mode == .list) return listClick(h);
     if (h < @as(i32, ct.role_count)) return selectRole(@intCast(h));
@@ -530,14 +609,16 @@ fn listClick(h: i32) void {
 fn makeFields() void {
     if (fields_made) return;
     const v = view orelse return;
-    name_wrap = setctl.field(.{ .x = pad + 56, .y = 56, .w = 250, .h = 28 }, "", "Theme name", &name_inner);
+    name_wrap = setctl.field(.{ .x = pad + 56, .y = 56, .w = 250, .h = 28 }, "Theme name", "", "Theme name", &name_inner);
     name_inner.msgSend(void, "setTarget:", .{actions.value});
     name_inner.msgSend(void, "setAction:", .{objc.sel("mtName:").value});
     v.msgSend(void, "addSubview:", .{name_wrap.value});
-    hex_wrap = setctl.field(.{ .x = W - pad - 130, .y = 290, .w = 130, .h = 28 }, "", "#rrggbb", &hex_inner);
+    hex_wrap = setctl.field(.{ .x = W - pad - 130, .y = 290, .w = 130, .h = 28 }, "Colour", "", "#rrggbb", &hex_inner);
     hex_inner.msgSend(void, "setTarget:", .{actions.value});
     hex_inner.msgSend(void, "setAction:", .{objc.sel("mtHex:").value});
     v.msgSend(void, "addSubview:", .{hex_wrap.value});
+    name_inner.msgSend(void, "setNextKeyView:", .{hex_inner.value});
+    hex_inner.msgSend(void, "setNextKeyView:", .{v.value});
     fields_made = true;
 }
 
@@ -572,7 +653,9 @@ fn beginEdit(d: ct.Draft, name: []const u8, orig: []const u8) void {
     setText(name_inner, name);
     syncHex();
     applyPreview();
-    if (view) |v| _ = v.msgSend(bool, "becomeFirstResponder", .{});
+    at = pk.none;
+    const w = name_inner.getProperty(u.Id, "window");
+    if (w != null) _ = u.obj(w).msgSend(bool, "makeFirstResponder:", .{name_inner.value});
 }
 
 fn newTheme() void {
@@ -600,7 +683,7 @@ fn duplicate(name: []const u8) void {
 }
 
 fn syncHex() void {
-    const role: ct.Role = @enumFromInt(sel);
+    const role: ct.Role = @fromBackingInt(@intCast(sel));
     const h = ct.hexOf(draft.get(role));
     setText(hex_inner, &h);
     err_len = 0;
@@ -617,7 +700,7 @@ fn selectRole(i: usize) void {
 fn commitHex() void {
     if (!fields_made or mode != .edit) return;
     const t = readText(hex_inner);
-    const role: ct.Role = @enumFromInt(sel);
+    const role: ct.Role = @fromBackingInt(@intCast(sel));
     if (ct.parseHexInput(t)) |c| {
         const changed = !std.meta.eql(draft.get(role), c);
         draft.set(role, c);
@@ -686,6 +769,7 @@ fn save() void {
     const name = readText(name_inner);
     if (!ct.validName(name)) return setErr("Name the theme with letters, digits, spaces, - _ . (at most {d}).", .{ct.max_name});
     if (std.mem.eql(u8, name, tl.default_theme)) return setErr("{s} is the built-in theme. Pick another name.", .{tl.default_theme});
+    if (builtin.pairNamed(name) != null or builtin.halfNamed(name) != null) return setErr("{s} is a built-in theme. Pick another name.", .{name});
     const orig = orig_buf[0..orig_len];
     const same = std.mem.eql(u8, name, orig);
     if (!same and isCustom(name)) return setErr("A custom theme called {s} already exists.", .{name});

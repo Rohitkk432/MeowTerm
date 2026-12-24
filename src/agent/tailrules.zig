@@ -13,6 +13,18 @@ pub fn nextTailGen() u32 {
     return tail_gen_counter;
 }
 
+/// Whether this poll copies the pane's screen, which holds the mode line and the approval prompt. The open tab is read on every
+/// second poll, and on every poll while its agent works or waits. A hidden tab is read every second poll (2 s) while its agent
+/// works or waits, at once on the poll that sees the work stop, and every tenth poll in any case: work that began and ended
+/// between two polls can also leave a question.
+pub fn wantScreen(visible: bool, tick: u32, watching: bool, just_stopped: bool) bool {
+    if (visible) return tick % 2 == 0 or watching;
+    return just_stopped or (watching and tick % 2 == 0) or tick % 10 == 0;
+}
+
+/// Seconds after work was last seen in which a question is still looked for.
+pub const watch_secs: i64 = 6;
+
 pub const Verdict = struct {
     /// The result belongs to the job the entry started: the entry is no longer busy.
     clear_busy: bool,
@@ -196,4 +208,12 @@ test "a transcript job is skipped only for an unchanged file and an agent that i
     try std.testing.expect(skipTail(true, false));
     try std.testing.expect(!skipTail(true, true));
     try std.testing.expect(!skipTail(false, false));
+}
+
+test "a hidden agent is read while it works or waits, and when it stops" {
+    const e = std.testing.expect;
+    try e(wantScreen(true, 1, true, false) and wantScreen(true, 2, false, false) and !wantScreen(true, 1, false, false));
+    try e(wantScreen(false, 2, true, false) and !wantScreen(false, 1, true, false));
+    try e(wantScreen(false, 1, true, true));
+    try e(!wantScreen(false, 2, false, false) and wantScreen(false, 10, false, false));
 }

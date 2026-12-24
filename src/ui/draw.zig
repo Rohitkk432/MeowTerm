@@ -11,9 +11,13 @@ pub fn col(c: theme.Color, a: f64) objc.Object {
     return u.nsColor(c.r, c.g, c.b, a);
 }
 
+extern fn NSRectFillUsingOperation(r: u.Rect, op: u64) void;
+
 pub fn fillRect(r: u.Rect, c: theme.Color, a: f64) void {
     col(c, a).msgSend(void, "setFill", .{});
-    u.rectFill(r);
+    // Source over (2). Plain NSRectFill copies: a hairline or a scrim with an alpha cut a hole in the ground under it, and the
+    // terminal showed through.
+    NSRectFillUsingOperation(r, 2);
 }
 
 pub fn fillRound(r: u.Rect, radius: f64, c: theme.Color, a: f64) void {
@@ -25,12 +29,6 @@ pub fn fillRound(r: u.Rect, radius: f64, c: theme.Color, a: f64) void {
 pub fn fillDot(cx: f64, cy: f64, d: f64, c: theme.Color) void {
     const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithOvalInRect:", .{u.Rect{ .x = cx - d / 2, .y = cy - d / 2, .w = d, .h = d }});
     col(c, 1).msgSend(void, "setFill", .{});
-    path.msgSend(void, "fill", .{});
-}
-
-pub fn fillDotAlpha(cx: f64, cy: f64, d: f64, c: theme.Color, a: f64) void {
-    const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithOvalInRect:", .{u.Rect{ .x = cx - d / 2, .y = cy - d / 2, .w = d, .h = d }});
-    col(c, a).msgSend(void, "setFill", .{});
     path.msgSend(void, "fill", .{});
 }
 
@@ -122,6 +120,17 @@ fn insetCell(field: objc.Object) void {
     _ = objc.c.object_setClass(cell.value, inset_class.?.value);
 }
 
+/// The hint of an empty text field in the theme's own tertiary colour. The system's hint follows the appearance of macOS, so on
+/// a light theme under a dark macOS it could not be seen.
+pub fn placeholder(field: objc.Object, words: []const u8, p: theme.Palette) void {
+    const look_of = u.cls("NSMutableDictionary").msgSend(objc.Object, "dictionary", .{});
+    look_of.msgSend(void, "setObject:forKey:", .{ col(p.tertiary, 1).value, u.str("NSColor").value });
+    look_of.msgSend(void, "setObject:forKey:", .{ field.getProperty(objc.Object, "font").value, u.str("NSFont").value });
+    const s = u.cls("NSAttributedString").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithString:attributes:", .{ u.strn(words).value, look_of.value });
+    field.msgSend(void, "setPlaceholderAttributedString:", .{s.value});
+    s.msgSend(void, "release", .{});
+}
+
 /// N1: a rename field in the theme's own look: a rounded raised ground, the rounded face, no bezel. The caller turns it
 /// on with the `inline-rename` setting; the native look stays when it is off.
 pub fn styleInlineField(field: objc.Object, p: theme.Palette, size: f64, inset: bool) void {
@@ -132,7 +141,7 @@ pub fn styleInlineField(field: objc.Object, p: theme.Palette, size: f64, inset: 
     field.msgSend(void, "setFont:", .{roundedFont(size, 0.3).value});
     field.msgSend(void, "setWantsLayer:", .{true});
     const l = field.getProperty(objc.Object, "layer");
-    l.msgSend(void, "setCornerRadius:", .{if (look.popup.flat) look.popup.ctlR() else @as(f64, 6)});
+    l.msgSend(void, "setCornerRadius:", .{look.popup.ctlR()});
     l.msgSend(void, "setBackgroundColor:", .{col(p.surface_raised, 1).getProperty(?*anyopaque, "CGColor")});
 }
 
@@ -216,20 +225,6 @@ pub fn activityBand(r: u.Rect, tint: theme.Color, phase: f64) void {
     grad.msgSend(void, "drawInRect:angle:", .{ band_rect, @as(f64, 0) });
 }
 
-/// A ring with a soft glow around it: the shadow of the stroke, in the ring's own colour, `blur` points wide. Used only
-/// by the needs-you cue; nothing else glows.
-pub fn glowRing(r: u.Rect, radius: f64, c: theme.Color, glow_alpha: f64, width: f64, blur: f64) void {
-    saveState();
-    defer restoreState();
-    const sh = u.cls("NSShadow").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "init", .{});
-    defer sh.msgSend(void, "release", .{});
-    sh.msgSend(void, "setShadowBlurRadius:", .{blur});
-    sh.msgSend(void, "setShadowOffset:", .{u.Size{ .w = 0, .h = 0 }});
-    sh.msgSend(void, "setShadowColor:", .{col(c, glow_alpha).value});
-    sh.msgSend(void, "set", .{});
-    strokeRound(r, radius, c, 1, width);
-}
-
 /// A small filled pill with centred text: the "needs you" tag and the count chips. Returns nothing; the caller measures
 /// with `pillWidth` first.
 pub fn pill(r: u.Rect, label: []const u8, size: f64, bg: theme.Color, bg_alpha: f64, fg: theme.Color) void {
@@ -240,38 +235,6 @@ pub fn pill(r: u.Rect, label: []const u8, size: f64, bg: theme.Color, bg_alpha: 
 
 pub fn pillWidth(label: []const u8, size: f64, pad: f64) f64 {
     return textWidth(label, size, .medium) + 2 * pad;
-}
-
-/// The working cue: three dots of `d` points, `gap` apart, starting at x, centred on cy. Each dot's opacity rises and falls
-/// once per loop, staggered; `phase_ms` is the clock. `still` draws all three at one opacity (Reduce Motion).
-pub fn pawDots(x: f64, cy: f64, d: f64, gap: f64, c: theme.Color, phase_ms: i64, still: bool) void {
-    var k: usize = 0;
-    while (k < 3) : (k += 1) {
-        const a = if (still) look.sidebar.paw_still_alpha else @import("rowanim.zig").pawAlpha(phase_ms, k);
-        col(c, a).msgSend(void, "setFill", .{});
-        const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithOvalInRect:", .{u.Rect{ .x = x + @as(f64, @floatFromInt(k)) * (d + gap), .y = cy - d / 2, .w = d, .h = d }});
-        path.msgSend(void, "fill", .{});
-    }
-}
-
-/// The paw mark of the empty states: a pad and four toes in a square `size` across, centred on (cx, cy).
-pub fn pawMark(cx: f64, cy: f64, size: f64, c: theme.Color, alpha: f64) void {
-    col(c, alpha).msgSend(void, "setFill", .{});
-    const ovals = [_][4]f64{
-        .{ -0.26, 0.12, 0.50, 0.38 }, // pad: x offset, y offset, w, h (fractions of size, from the centre)
-        .{ -0.46, -0.10, 0.17, 0.22 },
-        .{ -0.24, -0.34, 0.17, 0.24 },
-        .{ 0.07, -0.34, 0.17, 0.24 },
-        .{ 0.29, -0.10, 0.17, 0.22 },
-    };
-    for (ovals) |o| {
-        const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPathWithOvalInRect:", .{u.Rect{ .x = cx + o[0] * size, .y = cy + o[1] * size, .w = o[2] * size, .h = o[3] * size }});
-        path.msgSend(void, "fill", .{});
-    }
-}
-
-pub fn pawWidth(d: f64, gap: f64) f64 {
-    return 3 * d + 2 * gap;
 }
 
 /// The reference design's working spinner (the small system `ProgressView`, tinted with the CLI's colour): twelve rounded spokes in a
@@ -421,23 +384,26 @@ pub fn textMid(s: []const u8, x: f64, cy: f64, w: f64, size: f64, c: theme.Color
     textFace(s, x, cy - (size + 5) / 2 + 1, w, size, c, face);
 }
 
-/// Buttons, full size: the one default (`primary`) is the teal accent with the accent foreground on it; the rest are the surface fill with a hairline; a `danger` one has red words.
+/// Buttons, full size: the one default (`primary`) is filled with the accent, a `danger` one with the danger colour, the rest
+/// have the hover surface with a hairline.
 pub const ButtonKind = enum { primary, normal, danger };
 
 pub fn button(r: u.Rect, label: []const u8, size: f64, radius: f64, kind: ButtonKind, hot: bool, p: theme.Palette) void {
-    if (kind == .primary) {
-        fillRound(r, radius, p.accent, if (hot) 0.85 else 1);
-    } else {
-        fillRound(r, radius, if (hot) p.surface_hover else p.surface, 1);
-        strokeRound(r, radius, p.text, if (hot) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
+    switch (kind) {
+        .primary => fillRound(r, radius, p.accent, if (hot) 0.85 else 1),
+        .danger => fillRound(r, radius, p.danger, if (hot) 0.85 else 1),
+        .normal => {
+            fillRound(r, radius, p.surface_hover, 1);
+            strokeRound(r, radius, p.text, if (hot) look.alpha.border_focused else look.alpha.border, look.stroke.hairline);
+        },
     }
     const color = switch (kind) {
         .primary => p.accent_fg,
         .normal => p.text,
-        .danger => p.danger,
+        .danger => p.backdrop,
     };
-    const tw = @min(textWidth(label, size, .medium), r.w);
-    textMid(label, r.x + (r.w - tw) / 2, r.y + r.h / 2, tw + 4, size, color, .medium);
+    const tw = @min(textWidth(label, size, .semibold), r.w);
+    textMid(label, r.x + (r.w - tw) / 2, r.y + r.h / 2, tw + 4, size, color, .semibold);
 }
 
 /// An image file drawn into `r` (the logo), keeping the aspect ratio. False when it cannot load.
@@ -513,11 +479,6 @@ pub fn textHeight(s: []const u8, w: f64, size: f64, face: Face) f64 {
     return @ceil(r.h);
 }
 
-/// Draws `s` clipped to the width and cut with an ellipsis at the end.
-pub fn textClipped(s: []const u8, x: f64, cy: f64, w: f64, size: f64, c: theme.Color, face: Face) void {
-    textMid(s, x, cy, w, size, c, face);
-}
-
 // Provider logos
 
 const LogoSlot = struct { provider: logos.Provider, rgb: u32, img: u.Id };
@@ -574,22 +535,64 @@ pub fn providerLogo(p: logos.Provider, cx: f64, cy: f64, size: f64, tint: theme.
 
 /// The logo, or a dot in the provider's colour when there is none.
 pub fn providerMark(p: anytype, cx: f64, cy: f64, size: f64, tint: theme.Color, fallback: theme.Color) void {
-    if (!providerLogo(@as(logos.Provider, @enumFromInt(@intFromEnum(p))), cx, cy, size, tint)) fillDot(cx, cy, size * 0.7, fallback);
+    if (!providerLogo(@as(logos.Provider, @fromBackingInt(@intCast(@backingInt(p)))), cx, cy, size, tint)) fillDot(cx, cy, size * 0.7, fallback);
 }
 
-/// The reference design's corner marks (M8) over a panel of `r`, in `c`, grown to `progress`.
-pub fn cornerMarks(r: u.Rect, radius: f64, c: theme.Color, progress: f64) void {
-    const lay = @import("overlay_layout.zig");
-    var pts: [lay.max_mark_points]lay.Point = undefined;
-    inline for (.{ lay.Corner.top_leading, lay.Corner.top_trailing, lay.Corner.bottom_leading, lay.Corner.bottom_trailing }) |corner| {
-        const n = lay.cornerMark(corner, r.w, r.h, radius, progress, &pts);
-        if (n >= 2) {
+/// What an agent's tab says without words. The shape differs, not only the colour.
+pub const Mark = enum { working, needs_you, done };
+
+/// A state mark `d` across, centred on (cx, cy): an open arc for working, a filled disc with an exclamation mark for needs you,
+/// a filled disc with a check for done. `ground` is what it sits on: it rings the mark so it reads on a brand tile. `turn` (0 to 1)
+/// rotates the arc; pass 0 under Reduce Motion. `ring` 0 draws no ring (a mark that stands alone).
+pub fn stateMark(kind: Mark, cx: f64, cy: f64, d: f64, ring: f64, p: theme.Palette, ground: theme.Color, turn: f64) void {
+    if (ring > 0) fillDot(cx, cy, d + 2 * ring, ground);
+    switch (kind) {
+        .working => {
+            const w = @max(1.5, d * 0.17);
+            const r = (d - w) / 2;
             const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPath", .{});
-            path.msgSend(void, "moveToPoint:", .{u.Point{ .x = r.x + pts[0].x, .y = r.y + pts[0].y }});
-            for (pts[1..n]) |p| path.msgSend(void, "lineToPoint:", .{u.Point{ .x = r.x + p.x, .y = r.y + p.y }});
-            path.msgSend(void, "setLineWidth:", .{lay.mark_width});
-            col(c, 1).msgSend(void, "setStroke", .{});
-            path.msgSend(void, "stroke", .{});
-        }
+            var k: usize = 0;
+            while (k <= 30) : (k += 1) {
+                const a = (turn + 0.72 * @as(f64, @floatFromInt(k)) / 30.0) * std.math.pi * 2.0;
+                const pt = u.Point{ .x = cx + @sin(a) * r, .y = cy - @cos(a) * r };
+                if (k == 0) path.msgSend(void, "moveToPoint:", .{pt}) else path.msgSend(void, "lineToPoint:", .{pt});
+            }
+            strokePath(path, w, p.working);
+        },
+        .needs_you => {
+            fillDot(cx, cy, d, p.warning);
+            const ink = onMark(p);
+            const w = d * 0.16;
+            fillRound(.{ .x = cx - w / 2, .y = cy - d * 0.28, .w = w, .h = d * 0.32 }, w / 2, ink, 1);
+            fillDot(cx, cy + d * 0.23, d * 0.17, ink);
+        },
+        .done => {
+            fillDot(cx, cy, d, p.success);
+            const path = u.cls("NSBezierPath").msgSend(objc.Object, "bezierPath", .{});
+            path.msgSend(void, "moveToPoint:", .{u.Point{ .x = cx - d * 0.22, .y = cy + d * 0.02 }});
+            path.msgSend(void, "lineToPoint:", .{u.Point{ .x = cx - d * 0.05, .y = cy + d * 0.18 }});
+            path.msgSend(void, "lineToPoint:", .{u.Point{ .x = cx + d * 0.23, .y = cy - d * 0.17 }});
+            strokePath(path, @max(1.2, d * 0.13), onMark(p));
+        },
     }
+}
+
+/// The glyph colour on a filled mark: the ground of a dark theme, white on a light one.
+fn onMark(p: theme.Palette) theme.Color {
+    return if (p.is_light) theme.Color.rgb(0xff, 0xff, 0xff) else p.backdrop;
+}
+
+fn strokePath(path: objc.Object, w: f64, c: theme.Color) void {
+    path.msgSend(void, "setLineWidth:", .{w});
+    path.msgSend(void, "setLineCapStyle:", .{@as(u64, 1)});
+    path.msgSend(void, "setLineJoinStyle:", .{@as(u64, 1)});
+    col(c, 1).msgSend(void, "setStroke", .{});
+    path.msgSend(void, "stroke", .{});
+}
+
+/// The keyboard focus ring around `r`, whose own corner radius is `radius`.
+pub fn focusRing(r: u.Rect, radius: f64, p: theme.Palette) void {
+    // `strokeRound` draws its line inside the rectangle it gets, so that rectangle is the ring's outer edge.
+    const o = look.focus_gap + look.stroke.outline;
+    strokeRound(.{ .x = r.x - o, .y = r.y - o, .w = r.w + 2 * o, .h = r.h + 2 * o }, radius + look.focus_gap + look.stroke.outline / 2, p.accent, 1, look.stroke.outline);
 }

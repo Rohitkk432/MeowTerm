@@ -30,6 +30,8 @@ pub fn agent(k: Kind, cx: f64, cy: f64, size: f64, marks: bool) void {
     const r = u.Rect{ .x = cx - size / 2, .y = cy - size / 2, .w = size, .h = size };
     if (marks and k == .claude) {
         draw.fillRound(r, size * 0.27, claude_cream, 1);
+        // The cream tile needs an edge on a light sidebar.
+        if (@import("window.zig").palette.is_light) draw.strokeRound(r, size * 0.27, theme.Color.rgb(90, 50, 20), 0.13, 1);
         // The Claude mark is not a template: it keeps its own orange, so the colour argument has no effect here.
         if (draw.providerLogo(.claude, cx, cy, size * 0.6, claude_cream)) return;
     }
@@ -84,9 +86,15 @@ pub fn program(symbol_name: [:0]const u8, cx: f64, cy: f64, size: f64, pal: them
 }
 
 /// The shell tile: a fixed dark tile with a mint ">" and a drawn cursor bar, a prompt that stays crisp at any size.
-pub fn shell(cx: f64, cy: f64, size: f64) void {
+/// With "Number the first nine tabs" it shows the number instead.
+pub fn shell(cx: f64, cy: f64, size: f64, number: u8) void {
     draw.fillRound(.{ .x = cx - size / 2, .y = cy - size / 2, .w = size, .h = size }, size * 0.27, theme.Color.rgb(0x1d, 0x24, 0x33), 1);
     const mint = theme.Color.rgb(0x7e, 0xe0, 0xb5);
+    if (number > 0 and number < 10) {
+        const s = [1]u8{'0' + number};
+        const w = draw.textWidth(&s, size * 0.55, .semibold);
+        return draw.textMid(&s, cx - w / 2, cy, w + 2, size * 0.55, mint, .semibold);
+    }
     draw.symbolAt("chevron.right", cx - size * 0.11, cy - size * 0.02, size * 0.34, look.weight.bold, mint, 1);
     draw.fillCapsule(.{ .x = cx + size * 0.04, .y = cy + size * 0.11, .w = size * 0.22, .h = @max(1.5, size * 0.07) }, mint, 1);
 }

@@ -2,6 +2,7 @@
 //! actions. Each command changes the model, then calls `window.changed`, which makes the
 //! surfaces, the layout, the sidebar, the focus and the session file follow the model.
 const std = @import("std");
+const gc = @import("ghostty_c");
 const u = @import("../app/objc_util.zig");
 const objc = u.objc;
 const ws = @import("../model/workspace.zig");
@@ -28,7 +29,10 @@ const sendsel = @import("sendsel.zig");
 const presets = @import("presets.zig");
 const boardui = @import("boardui.zig");
 const state_mod = @import("../agent/state.zig");
-const confirm_flag = @import("confirm.zig");
+const closewords = @import("../model/closewords.zig");
+const procinfo = @import("../agent/procinfo.zig");
+const fsutil = @import("../agent/fsutil.zig");
+const tabtip = @import("../model/tabtip.zig");
 const bridge = @import("../ipc/app_host.zig");
 const Surface = surface_view.Surface;
 const cmdchip = @import("../model/cmdchip.zig");
@@ -68,7 +72,7 @@ fn runReq(ctx: ?*anyopaque) callconv(.c) void {
 }
 
 pub fn code(a: keys.Action) usize {
-    const tag: usize = @intFromEnum(std.meta.activeTag(a));
+    const tag: usize = @backingInt(std.meta.activeTag(a));
     const arg: usize = switch (a) {
         .goto_tab => |n| n,
         else => 0,
@@ -84,6 +88,28 @@ pub fn fromCode(c: usize) ?keys.Action {
         }
     }
     return null;
+}
+
+/// The shortcut of an action as menus and the palette show it, "" for none. Ghostty owns the split keys, so theirs come from
+/// its configuration and follow the user's own `keybind` lines.
+pub fn shortcutOf(a: keys.Action, buf: []u8) []const u8 {
+    if (keys.triggerFor(a)) |t| return keys.formatTrigger(t, buf);
+    const name: []const u8 = switch (a) {
+        .split_right => "new_split:right",
+        .split_down => "new_split:down",
+        else => return "",
+    };
+    const t = gc.ghostty_config_trigger(runtime.config, name.ptr, name.len);
+    if (t.tag != gc.GHOSTTY_TRIGGER_UNICODE or t.key.unicode == 0) return "";
+    var kb: [4]u8 = undefined;
+    const n = std.unicode.utf8Encode(std.math.cast(u21, t.key.unicode) orelse return "", &kb) catch return "";
+    var mods: u64 = 0;
+    const m: c_uint = @intCast(t.mods);
+    if (m & gc.GHOSTTY_MODS_SHIFT != 0) mods |= keys.MOD_SHIFT;
+    if (m & gc.GHOSTTY_MODS_CTRL != 0) mods |= keys.MOD_CTRL;
+    if (m & gc.GHOSTTY_MODS_ALT != 0) mods |= keys.MOD_ALT;
+    if (m & gc.GHOSTTY_MODS_SUPER != 0) mods |= keys.MOD_CMD;
+    return keys.formatTrigger(keys.Trigger.make(mods, kb[0..n]), buf);
 }
 
 pub fn postReload() void {
@@ -103,7 +129,8 @@ pub fn run(a: keys.Action) void {
     const w = window.current() orelse return;
     switch (a) {
         .quit => u.app().msgSend(void, "terminate:", .{@as(?*anyopaque, null)}),
-        .copy, .paste => {},
+        // From the palette; a terminal takes these keys itself. The view with the keyboard answers.
+        .copy, .paste => _ = u.app().msgSend(bool, "sendAction:to:from:", .{ objc.sel(if (a == .copy) "copy:" else "paste:").value, @as(?*anyopaque, null), @as(?*anyopaque, null) }),
         .new_tab => newTab(w),
         .close_pane => if (w.activePane()) |p| closePaneUser(w, p),
         .reopen_tab => reopen(w),
@@ -150,7 +177,7 @@ pub fn run(a: keys.Action) void {
             _ = notifications.toggleMute(w, w.model.active);
         },
         .install_agent_skill => @import("skillui.zig").show(w),
-        .focus_sidebar => if (runtime.settings.vertical_tabs) sidebar.focusSidebar(w),
+        .focus_sidebar => sidebar.focusSidebar(w),
         .focus_pane => window.focusPane(w),
         .open_folder => openFolderDialog(),
         .toggle_panel => panel.toggle(w),
@@ -163,6 +190,7 @@ pub fn run(a: keys.Action) void {
         .toggle_auto_save => files.toggleAutoSave(),
         .toggle_comment => files.toggleComment(w),
         .toggle_source => files.toggleSource(w),
+        .split_right, .split_down => if (w.activePane()) |pn| if (w.surfaces.get(pn)) |s| splitPane(w, s, if (a == .split_right) .horizontal else .vertical, false),
         .new_board => boardui.newBoard(w),
         .split_tile_right => boardui.splitActive(w, .horizontal),
         .split_tile_down => boardui.splitActive(w, .vertical),
@@ -266,123 +294,152 @@ pub fn selectTab(w: *Win, id: ws.Id) void {
     window.changed(w);
 }
 
-fn paneBusy(w: *Win, pane: ws.Id) bool {
-    const s = w.surfaces.get(pane) orelse return false;
-    return s.needsConfirm();
-}
-
-fn tabBusy(w: *Win, id: ws.Id) bool {
-    const t = w.model.tab(id) orelse return false;
-    var leaves: std.ArrayList(ws.Id) = .empty;
-    defer leaves.deinit(gpa);
-    t.panes.leaves(&leaves) catch return true;
-    for (leaves.items) |p| if (paneBusy(w, p)) return true;
-    return false;
-}
-
 fn afterClose(w: *Win, r: ws.CloseResult) void {
     if (r.window_empty) window.closeEmpty(w) else window.changed(w);
 }
 
-const CloseKind = enum { pane, tab, group };
-const CloseReq = struct { uid: u64, kind: CloseKind, id: ws.Id };
+/// What closes: one pane, or a list of tabs (one tab, a group, or every tab but one).
+const CloseReq = struct {
+    uid: u64,
+    pane: ws.Id = 0,
+    tabs: []ws.Id = &.{},
+    /// The group the tabs came from, for the title of the question; 0 is none.
+    group: ws.Id = 0,
 
-/// The question is drawn inside the window (overlay kit), so the close finishes in `closeConfirmed`.
-fn askClose(w: *Win, kind: CloseKind, id: ws.Id, title: []const u8, body: []const u8, action: []const u8) void {
+    fn free(req: *CloseReq) void {
+        gpa.free(req.tabs);
+        gpa.destroy(req);
+    }
+};
+
+fn leavesOf(w: *Win, req: *const CloseReq, out: *std.ArrayList(ws.Id)) void {
+    if (req.pane != 0) out.append(gpa, req.pane) catch {};
+    for (req.tabs) |id| if (w.model.tab(id)) |t| t.panes.leaves(out) catch {};
+}
+
+/// What closing `panes_` would interrupt. The texts live in `a`. An idle agent has nothing to lose, so it is not listed.
+pub fn workIn(w: *Win, panes_: []const ws.Id, a: std.mem.Allocator, out: *std.ArrayList(closewords.Work)) void {
+    for (panes_) |pane| {
+        const title = a.dupe(u8, if (w.model.tabOfPane(pane)) |t| w.model.displayTitle(t) else "Terminal") catch return;
+        if (agents.closeInfoPane(w, pane)) |ci| {
+            if (ci.state == .idle) continue;
+            if (state_mod.closeNeedsAsk(ci.state)) {
+                out.append(a, .{ .kind = if (ci.state == .working) .working else .waiting, .who = state_mod.nameOf(ci.provider), .secs = ci.secs, .title = title, .reopens = ci.resumable }) catch {};
+                continue;
+            }
+        }
+        const s = w.surfaces.get(pane) orelse continue;
+        if (!s.needsConfirm()) continue;
+        const line = a.alloc(u8, 60) catch return;
+        const cmd = procinfo.commandLine(s.foregroundPid(), line);
+        const cwd = if (w.model.paneRef(pane)) |p| p.cwd orelse "" else "";
+        const fb = a.alloc(u8, cwd.len + 1) catch return;
+        out.append(a, .{ .kind = if (cmd == null) .shell else .command, .who = cmd orelse "", .title = title, .folder = tabtip.tildePath(fb, cwd, fsutil.home()) }) catch {};
+    }
+}
+
+/// What quitting, or closing the whole window, would interrupt; "" when nothing runs. `only` limits it to one window.
+pub fn workBody(buf: []u8, only: ?*Win, quit: bool) []const u8 {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var work: std.ArrayList(closewords.Work) = .empty;
+    for (window.wins.items) |w| {
+        if (only) |o| if (o != w) continue;
+        var ids: std.ArrayList(ws.Id) = .empty;
+        var it = w.surfaces.keyIterator();
+        while (it.next()) |k| ids.append(arena.allocator(), k.*) catch {};
+        workIn(w, ids.items, arena.allocator(), &work);
+    }
+    return closewords.body(buf, work.items, quit);
+}
+
+/// Cmd+W: the focused pane, or the tab when it is the last pane. Asks first when work runs or a file has edits that are not
+/// saved.
+pub fn closePaneUser(w: *Win, pane: ws.Id) void {
     const req = gpa.create(CloseReq) catch return;
-    req.* = .{ .uid = w.uid, .kind = kind, .id = id };
-    overlay.confirm(w.ns, title, body, action, true, req, closeConfirmed, closeDeclined);
+    req.* = .{ .uid = w.uid, .pane = pane };
+    startClose(w, req);
+}
+
+pub fn closeTabUser(w: *Win, id: ws.Id) void {
+    closeTabsUser(w, &.{id});
+}
+
+/// Closes a list of tabs with one question for all of them: first about files that are not saved, then about the agents and
+/// commands that would stop. "Close others" and "Close group" use it.
+pub fn closeTabsUser(w: *Win, ids: []const ws.Id) void {
+    closeList(w, ids, 0);
+}
+
+pub fn closeGroupUser(w: *Win, gid: ws.Id) void {
+    var tabs: std.ArrayList(ws.Id) = .empty;
+    defer tabs.deinit(gpa);
+    w.model.groupTabIds(gid, &tabs) catch return;
+    closeList(w, tabs.items, gid);
+}
+
+fn closeList(w: *Win, ids: []const ws.Id, group: ws.Id) void {
+    if (ids.len == 0) return;
+    const req = gpa.create(CloseReq) catch return;
+    req.* = .{ .uid = w.uid, .group = group, .tabs = gpa.dupe(ws.Id, ids) catch return gpa.destroy(req) };
+    startClose(w, req);
+}
+
+/// Files with edits not saved are asked about first (Save, Don't Save, Cancel); `askWork` goes on after the answer.
+fn startClose(w: *Win, req: *CloseReq) void {
+    var leaves: std.ArrayList(ws.Id) = .empty;
+    defer leaves.deinit(gpa);
+    leavesOf(w, req, &leaves);
+    if (!files.guard(w, leaves.items, req, askWork, closeDeclined)) askWork(req);
+}
+
+fn askWork(ctx: ?*anyopaque) void {
+    const req: *CloseReq = @ptrCast(@alignCast(ctx.?));
+    const w = window.byUid(req.uid) orelse return req.free();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var leaves: std.ArrayList(ws.Id) = .empty;
+    defer leaves.deinit(gpa);
+    leavesOf(w, req, &leaves);
+    var work: std.ArrayList(closewords.Work) = .empty;
+    workIn(w, leaves.items, a, &work);
+    if (work.items.len == 0) return closeConfirmed(req);
+    const plain = work.items.len == 1 and work.items[0].kind != .working and work.items[0].kind != .waiting;
+    const title = (if (req.group != 0)
+        std.fmt.allocPrint(a, "Close the group \u{201C}{s}\u{201D}?", .{if (w.model.group(req.group)) |g| g.name else ""})
+    else if (req.tabs.len > 1)
+        std.fmt.allocPrint(a, "Close {d} tabs?", .{req.tabs.len})
+    else if (plain)
+        a.dupe(u8, "Close this terminal?")
+    else
+        std.fmt.allocPrint(a, "Close \u{201C}{s}\u{201D}?", .{work.items[0].title})) catch "Close?";
+    var bb: [900]u8 = undefined;
+    // One terminal of a list is still named by its tab, because the title does not say which one it is.
+    const one = req.group == 0 and req.tabs.len <= 1;
+    const body = closewords.body(&bb, work.items, false);
+    const text = if (one or work.items.len > 1) body else std.fmt.allocPrint(a, "\u{201C}{s}\u{201D}: {s}", .{ work.items[0].title, body }) catch body;
+    overlay.ask(w.ns, .{ .title = title, .body = text, .buttons = &.{} }, "Keep open", closewords.action(work.items), true, req, closeConfirmed, closeDeclined);
 }
 
 fn closeDeclined(ctx: ?*anyopaque) void {
-    gpa.destroy(@as(*CloseReq, @ptrCast(@alignCast(ctx.?))));
+    @as(*CloseReq, @ptrCast(@alignCast(ctx.?))).free();
 }
 
 fn closeConfirmed(ctx: ?*anyopaque) void {
     const req: *CloseReq = @ptrCast(@alignCast(ctx.?));
-    defer gpa.destroy(req);
+    defer req.free();
     const w = window.byUid(req.uid) orelse return;
-    switch (req.kind) {
-        .pane => doClosePane(w, req.id),
-        .tab => doClosePane2(w, req.id),
-        .group => doCloseGroup(w, req.id),
-    }
-}
-
-/// Files among `panes_` with edits not saved: asks first (Save, Don't Save, Cancel), and `kind` and `id`
-/// go on after the answer. False when there is nothing to ask.
-fn askFiles(w: *Win, kind: CloseKind, id: ws.Id, panes_: []const ws.Id) bool {
-    const req = gpa.create(CloseReq) catch return false;
-    req.* = .{ .uid = w.uid, .kind = kind, .id = id };
-    if (files.guard(w, panes_, req, filesAnswered, closeDeclined)) return true;
-    gpa.destroy(req);
-    return false;
-}
-
-fn filesAnswered(ctx: ?*anyopaque) void {
-    const req: *CloseReq = @ptrCast(@alignCast(ctx.?));
-    defer gpa.destroy(req);
-    const w = window.byUid(req.uid) orelse return;
-    switch (req.kind) {
-        .pane => closePaneChecked(w, req.id),
-        .tab => closeTabChecked(w, req.id),
-        .group => closeGroupChecked(w, req.id),
-    }
-}
-
-/// Cmd+W: the focused pane, or the tab when it is the last pane. Asks first when a process runs or a file has
-/// edits that are not saved.
-pub fn closePaneUser(w: *Win, pane: ws.Id) void {
-    const one = [1]ws.Id{pane};
-    if (askFiles(w, .pane, pane, &one)) return;
-    closePaneChecked(w, pane);
-}
-
-fn closePaneChecked(w: *Win, pane: ws.Id) void {
-    if (paneBusy(w, pane)) return askClose(w, .pane, pane, "Close this terminal?", "A process is still running in it. Closing it ends the process.", "Close");
-    doClosePane(w, pane);
-}
-
-fn doClosePane(w: *Win, pane: ws.Id) void {
-    afterClose(w, w.model.closePane(pane, true) catch |e| return fail("close pane", e));
-}
-
-pub fn closeTabUser(w: *Win, id: ws.Id) void {
-    var leaves: std.ArrayList(ws.Id) = .empty;
-    defer leaves.deinit(gpa);
-    if (w.model.tab(id)) |t| t.panes.leaves(&leaves) catch {};
-    if (askFiles(w, .tab, id, leaves.items)) return;
-    closeTabChecked(w, id);
-}
-
-fn closeTabChecked(w: *Win, id: ws.Id) void {
-    if (agents.closeInfo(w, id)) |ci| {
-        // An idle agent with nothing running has nothing to lose: no question.
-        if (ci.state == .idle) return doClosePane2(w, id);
-        if (state_mod.closeNeedsAsk(ci.state)) return askAgentClose(w, id, ci);
-    }
-    if (tabBusy(w, id) or agentWorking(w, id)) return askClose(w, .tab, id, "Close this tab?", if (agentWorking(w, id)) "An agent is working in it. Closing the tab ends it." else "A process is still running in it. Closing it ends the process.", "Close");
-    doClosePane2(w, id);
-}
-
-/// The question for a tab whose agent works or waits: it names the tab and the agent, says what closing does, and keeps Keep
-/// as the default button.
-fn askAgentClose(w: *Win, id: ws.Id, ci: agents.CloseInfo) void {
-    const req = gpa.create(CloseReq) catch return;
-    req.* = .{ .uid = w.uid, .kind = .tab, .id = id };
-    var tb: [160]u8 = undefined;
-    const title = std.fmt.bufPrint(&tb, "Close \"{s}\"?", .{w.model.displayTitle(id)}) catch "Close this tab?";
-    var bb: [200]u8 = undefined;
-    const body = state_mod.closeBody(&bb, ci.provider, ci.state, ci.secs, ci.resumable);
-    if (confirm_flag.auto_answer) |answer| {
-        if (answer) closeConfirmed(req) else closeDeclined(req);
-        return;
-    }
-    overlay.dialog(w.ns, .{ .title = title, .body = body, .buttons = &.{ .{ .label = "Close", .role = .danger }, .{ .label = "Keep", .role = .default } } }, req, agentCloseAnswer);
-}
-
-fn agentCloseAnswer(ctx: ?*anyopaque, button: usize, _: []const u8) void {
-    if (button == 0) closeConfirmed(ctx) else closeDeclined(ctx);
+    var last: ?ws.CloseResult = null;
+    if (req.pane != 0) last = w.model.closePane(req.pane, true) catch |e| return fail("close pane", e);
+    // A tab that went by itself while the question was open is skipped.
+    for (req.tabs) |id| if (w.model.tab(id) != null) {
+        last = w.model.closeTab(id, true) catch |e| {
+            fail("close tab", e);
+            break;
+        };
+    };
+    if (last) |r| afterClose(w, r);
 }
 
 /// Pins the tab, or unpins it when it is pinned (⌥⌘P and the tab menu).
@@ -424,7 +481,7 @@ pub fn closeIdleAgents(w: *Win) void {
     }
     var bb: [200]u8 = undefined;
     const body = std.fmt.bufPrint(&bb, "{d} agent{s} {s}. Tick Keep on any you want to leave open.", .{ n, if (n == 1) "" else "s", over }) catch "";
-    overlay.dialog(w.ns, .{ .title = "Close idle agents", .body = body, .list = lines[0..n], .keep_list = true, .buttons = &.{ .{ .label = "Keep all" }, .{ .label = "Close", .role = .danger } } }, req, idleAnswer);
+    overlay.dialog(w.ns, .{ .title = "Close idle agents", .body = body, .list = lines[0..n], .keep_list = true, .buttons = &.{ .{ .label = "Keep all" }, .{ .label = "Close agents", .role = .danger } } }, req, idleAnswer);
 }
 
 fn idleAnswer(ctx: ?*anyopaque, button: usize, kept: []const u8) void {
@@ -456,45 +513,6 @@ test "kept line numbers match whole numbers" {
     try std.testing.expect(!keptHas("", "0,"));
 }
 
-fn doClosePane2(w: *Win, id: ws.Id) void {
-    afterClose(w, w.model.closeTab(id, true) catch |e| return fail("close tab", e));
-}
-
-/// A working agent counts as busy even when Ghostty sees only a shell.
-fn agentWorking(w: *Win, id: ws.Id) bool {
-    return agents.tabWorking(w, id);
-}
-
-pub fn closeGroupUser(w: *Win, gid: ws.Id) void {
-    var tabs: std.ArrayList(ws.Id) = .empty;
-    defer tabs.deinit(gpa);
-    w.model.groupTabIds(gid, &tabs) catch return;
-    var leaves: std.ArrayList(ws.Id) = .empty;
-    defer leaves.deinit(gpa);
-    for (tabs.items) |t| if (w.model.tab(t)) |tb| tb.panes.leaves(&leaves) catch {};
-    if (askFiles(w, .group, gid, leaves.items)) return;
-    closeGroupChecked(w, gid);
-}
-
-fn closeGroupChecked(w: *Win, gid: ws.Id) void {
-    var tabs: std.ArrayList(ws.Id) = .empty;
-    defer tabs.deinit(gpa);
-    w.model.groupTabIds(gid, &tabs) catch return;
-    var busy = false;
-    for (tabs.items) |t| busy = busy or tabBusy(w, t) or agentWorking(w, t);
-    if (busy) return askClose(w, .group, gid, "Close this group?", "A process is still running in one of its tabs. Closing the group ends it.", "Close Group");
-    doCloseGroup(w, gid);
-}
-
-fn doCloseGroup(w: *Win, gid: ws.Id) void {
-    var tabs: std.ArrayList(ws.Id) = .empty;
-    defer tabs.deinit(gpa);
-    w.model.groupTabIds(gid, &tabs) catch return;
-    var last: ws.CloseResult = .{ .tab_closed = false, .window_empty = false };
-    for (tabs.items) |t| last = w.model.closeTab(t, true) catch |e| return fail("close group", e);
-    afterClose(w, last);
-}
-
 /// The shell exited by itself: the tab closes and is not remembered (X2).
 fn closeExited(w: *Win, s: *Surface) void {
     if (w.model.panelShell(s.pane) != null) return panel.removeShell(w, s.pane);
@@ -523,11 +541,12 @@ pub fn openFolderDialog() void {
 }
 
 pub fn cycle(w: *Win, step: i32) void {
+    if (sidebar.arranged(w)) return sidebar.stepRow(w, step);
     if (w.model.cycle(step) catch null) |id| selectTab(w, id);
 }
 
 pub fn gotoNumber(w: *Win, n: u8) void {
-    if (w.model.gotoNumber(n) catch null) |id| selectTab(w, id);
+    if (if (sidebar.arranged(w)) sidebar.shownTab(w, n) else w.model.gotoNumber(n) catch null) |id| selectTab(w, id);
 }
 
 pub fn moveBy(w: *Win, step: i32) void {
@@ -568,7 +587,7 @@ pub fn activity(s: *Surface, kind: notify.Kind) void {
     switch (kind) {
         .bell => bridge.bell(w, s),
         .notification => bridge.notification(w, s),
-        .finished, .approval => {},
+        .finished, .command, .approval => {},
     }
     if (w.model.noteActivity(s.pane)) {
         u.log("badge: tab {d} has activity", .{s.tab});
@@ -577,7 +596,8 @@ pub fn activity(s: *Surface, kind: notify.Kind) void {
     // A command that ended in a tab you were not looking at is an event for the bell.
     if (kind == .finished and background_tab and !in_panel) if (w.model.tabOfPane(s.pane)) |tab| notifications.record(.finished, w, tab, "Command finished");
     const muted_tab = if (w.model.tabOfPane(s.pane)) |t| notifications.isMuted(w, t) else false;
-    if (!muted_tab) notify.alert(kind, background_tab);
+    // Agents report their own end (agent/manager.zig); this one is always a shell command.
+    if (!muted_tab) notify.alert(if (kind == .finished) .command else kind, background_tab);
 }
 
 /// A command ended in a pane (Ghostty's COMMAND_FINISHED, from shell integration).
@@ -589,10 +609,12 @@ pub fn finished(s: *Surface, exit_code: i64, duration_ns: u64) void {
     if (w.model.tabOfPane(s.pane) == w.model.active) @import("../agent/ports.zig").refresh(w);
     // Round 2, 3s-A: the exit chip on the row of a tab you are not looking at, and a banner after a long run.
     const tab = w.model.tabOfPane(s.pane) orelse return;
-    if (tab == w.model.active or w.model.panelShell(s.pane) != null or !runtime.settings.command_chip) return;
+    if (tab == w.model.active or w.model.panelShell(s.pane) != null) return;
     const secs = duration_ns / std.time.ns_per_s;
-    notifications.chips.put(.{ .win = w.uid, .tab = tab, .exit = exit_code, .secs = secs });
-    sidebar.redraw(w);
+    if (runtime.settings.command_chip) {
+        notifications.chips.put(.{ .win = w.uid, .tab = tab, .exit = exit_code, .secs = secs });
+        sidebar.redraw(w);
+    }
     if (cmdchip.wantsBanner(secs, runtime.settings.command_banner_secs) and !notifications.isMuted(w, tab)) {
         var tb: [48]u8 = undefined;
         notify.post(w.model.displayTitle(tab), cmdchip.text(&tb, exit_code, secs), .{ .win = w.uid, .tab = tab, .pane = s.pane });

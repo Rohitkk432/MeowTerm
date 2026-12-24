@@ -1,9 +1,7 @@
-//! The group editing popover (M6, after the reference design's TabGroupViews.swift `TabGroupPopup`): 250 points wide, a name
-//! field ("Name this group"), the eight colour dots (each with its colour's name as a tooltip), the icon row
-//! (an emoji field, 😀, Image…, None), an image link with Fetch, then New tab in group, Ungroup and Close
-//! group with its tab count. Every well, chip and row is drawn here in MeowTerm's look; only the text fields
-//! are system views, with no bezel, so the text can be typed. The name is applied as it is typed. Return and
-//! Escape close it. It hangs by the group's header in the sidebar.
+//! The group editing popover: a name field, the eight colour dots, the icon row (an emoji field, the emoji picker, Image,
+//! None), an image link with Fetch, then New tab in group, Ungroup and Close group with its tab count. Everything is drawn
+//! here; only the text fields are system views, with no bezel, so the text can be typed. The name is applied as it is typed.
+//! Tab walks every control, the arrow keys pick a colour, Return and Escape close it. It hangs by the group's header.
 const std = @import("std");
 const u = @import("../app/objc_util.zig");
 const objc = u.objc;
@@ -16,17 +14,15 @@ const overlay = @import("overlay.zig");
 const lay = @import("overlay_layout.zig");
 const groupimage = @import("groupimage.zig");
 const groupicon = @import("../model/groupicon.zig");
+const a11y = @import("a11y.zig");
 const Win = wnd.Win;
 const G = look.group_popup;
 const gpa = std.heap.c_allocator;
 
-const gap: f64 = look.space.md;
-const chip_gap: f64 = look.space.sm;
-/// The icon row: 😀, Image…, None and the emoji field take what is left.
-const emoji_chip_w: f64 = look.group_popup.emoji_chip_w;
-const image_chip_w: f64 = look.group_popup.image_chip_w;
-const none_chip_w: f64 = look.group_popup.none_chip_w;
-const fetch_chip_w: f64 = look.group_popup.fetch_chip_w;
+const z = look.z;
+
+/// Where Tab stops, in order. The colours are one stop; Left and Right pick inside it.
+const Stop = enum { name, colors, icon, emoji, image, none, link, fetch, new, ungroup, close };
 
 /// What the pointer can be over.
 const Hit = enum(u8) { none, swatch0, swatch1, swatch2, swatch3, swatch4, swatch5, swatch6, swatch7, emoji_chip, image_chip, none_chip, fetch_chip, row_new, row_ungroup, row_close };
@@ -44,6 +40,8 @@ var view_class: ?objc.Class = null;
 var hot: Hit = .none;
 /// The field being edited, for the accent ring (null when none).
 var focus: ?objc.Object = null;
+/// The control the keyboard is on; null after a click.
+var stop: ?Stop = null;
 
 /// Where everything sits, in the popover's own (flipped) coordinates.
 const Layout = struct {
@@ -61,38 +59,46 @@ const Layout = struct {
 };
 
 fn layout() Layout {
-    const x = look.space.xl;
-    const inner = G.w - 2 * x;
+    const x = z(look.space.xl);
+    const field_h = z(G.field_h);
+    const row_h = z(G.row_h);
+    const gap = z(look.space.md);
+    const chip_gap = z(look.space.sm);
+    const emoji_chip_w = z(G.emoji_chip_w);
+    const image_chip_w = z(G.image_chip_w);
+    const none_chip_w = z(G.none_chip_w);
+    const fetch_chip_w = z(G.fetch_chip_w);
+    const inner = z(G.w) - 2 * x;
     var l: Layout = undefined;
-    var y: f64 = look.space.xl;
-    l.name = .{ .x = x, .y = y, .w = inner, .h = G.field_h };
-    y += G.field_h + gap;
+    var y: f64 = x;
+    l.name = .{ .x = x, .y = y, .w = inner, .h = field_h };
+    y += field_h + gap;
     l.swatch_y = y;
-    y += G.row_h + gap;
+    y += row_h + gap;
     const chips = emoji_chip_w + image_chip_w + none_chip_w + 3 * chip_gap;
-    l.emoji_well = .{ .x = x, .y = y, .w = inner - chips, .h = G.field_h };
+    l.emoji_well = .{ .x = x, .y = y, .w = inner - chips, .h = field_h };
     var cx = x + l.emoji_well.w + chip_gap;
-    l.emoji_chip = .{ .x = cx, .y = y, .w = emoji_chip_w, .h = G.field_h };
+    l.emoji_chip = .{ .x = cx, .y = y, .w = emoji_chip_w, .h = field_h };
     cx += emoji_chip_w + chip_gap;
-    l.image_chip = .{ .x = cx, .y = y, .w = image_chip_w, .h = G.field_h };
+    l.image_chip = .{ .x = cx, .y = y, .w = image_chip_w, .h = field_h };
     cx += image_chip_w + chip_gap;
-    l.none_chip = .{ .x = cx, .y = y, .w = none_chip_w, .h = G.field_h };
-    y += G.field_h + gap;
-    l.link_well = .{ .x = x, .y = y, .w = inner - fetch_chip_w - chip_gap, .h = G.field_h };
-    l.fetch_chip = .{ .x = x + inner - fetch_chip_w, .y = y, .w = fetch_chip_w, .h = G.field_h };
-    y += G.field_h + gap;
+    l.none_chip = .{ .x = cx, .y = y, .w = none_chip_w, .h = field_h };
+    y += field_h + gap;
+    l.link_well = .{ .x = x, .y = y, .w = inner - fetch_chip_w - chip_gap, .h = field_h };
+    l.fetch_chip = .{ .x = x + inner - fetch_chip_w, .y = y, .w = fetch_chip_w, .h = field_h };
+    y += field_h + gap;
     l.rule_y = y;
     y += 1 + gap;
     for (&l.rows) |*r| {
-        r.* = .{ .x = x, .y = y, .w = inner, .h = G.row_h };
-        y += G.row_h;
+        r.* = .{ .x = x, .y = y, .w = inner, .h = row_h };
+        y += row_h;
     }
-    l.h = y + look.space.xl - gap;
+    l.h = y + x - gap;
     return l;
 }
 
 fn swatchX(i: usize) f64 {
-    return look.space.xl + @as(f64, @floatFromInt(i)) * (G.swatch + look.space.md + look.space.xxs);
+    return z(look.space.xl) + @as(f64, @floatFromInt(i)) * z(G.swatch + look.space.md + look.space.xxs);
 }
 
 fn inRect(r: u.Rect, p: u.Point) bool {
@@ -101,8 +107,8 @@ fn inRect(r: u.Rect, p: u.Point) bool {
 
 fn hitAt(p: u.Point) Hit {
     const l = layout();
-    if (p.y >= l.swatch_y and p.y < l.swatch_y + G.row_h) {
-        for (0..8) |i| if (p.x >= swatchX(i) - 2 and p.x < swatchX(i) + G.swatch + 2) return @enumFromInt(@intFromEnum(Hit.swatch0) + i);
+    if (p.y >= l.swatch_y and p.y < l.swatch_y + z(G.row_h)) {
+        for (0..8) |i| if (p.x >= swatchX(i) - 2 and p.x < swatchX(i) + z(G.swatch) + 2) return @fromBackingInt(@intCast(@backingInt(Hit.swatch0) + i));
     }
     if (inRect(l.emoji_chip, p)) return .emoji_chip;
     if (inRect(l.image_chip, p)) return .image_chip;
@@ -125,15 +131,15 @@ fn tabCount(w: *Win, gid: ws.Id) usize {
 
 fn well(r: u.Rect, focused: bool) void {
     const p = wnd.palette;
-    draw.fillRound(r, look.radius.control, p.background, 1);
-    if (focused) draw.strokeRound(r, look.radius.control, p.accent, 0.6, look.stroke.hairline) else draw.strokeRound(r, look.radius.control, p.text, look.alpha.border, look.stroke.hairline);
+    draw.fillRound(r, z(look.radius.control), p.background, 1);
+    if (focused) draw.strokeRound(r, z(look.radius.control), p.accent, 0.6, look.stroke.hairline) else draw.strokeRound(r, z(look.radius.control), p.text, look.alpha.border, look.stroke.hairline);
 }
 
 fn chip(r: u.Rect, title: []const u8, on: bool, enabled: bool) void {
     const p = wnd.palette;
-    draw.fillRound(r, look.radius.control, if (on and enabled) p.surface_hover else p.surface, 1);
-    const tw = draw.textWidth(title, look.z(look.font.label), .regular);
-    draw.textMid(title, r.x + @max(0, (r.w - tw) / 2), r.y + r.h / 2, @min(tw + 2, r.w), look.z(look.font.label), if (enabled) p.text else p.tertiary, .regular);
+    draw.fillRound(r, z(look.radius.control), if (on and enabled) p.surface_hover else p.surface, 1);
+    const tw = draw.textWidth(title, z(look.font.label), .regular);
+    draw.textMid(title, r.x + @max(0, (r.w - tw) / 2), r.y + r.h / 2, @min(tw + 2, r.w), z(look.font.label), if (enabled) p.text else p.tertiary, .regular);
 }
 
 fn isFocus(f: objc.Object) bool {
@@ -147,9 +153,9 @@ fn viewDraw(_: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const l = layout();
     well(l.name, isFocus(name_field));
     for (0..8) |i| {
-        const cx = swatchX(i) + G.swatch / 2;
-        draw.fillDot(cx, l.swatch_y + G.row_h / 2, G.swatch, p.group[i]);
-        if (g.color == i) draw.strokeDot(cx, l.swatch_y + G.row_h / 2, G.swatch + 2 * G.ring, p.group[i], 1, look.stroke.emphasis);
+        const cx = swatchX(i) + z(G.swatch) / 2;
+        draw.fillDot(cx, l.swatch_y + z(G.row_h) / 2, z(G.swatch), p.group[i]);
+        if (g.color == i) draw.strokeDot(cx, l.swatch_y + z(G.row_h) / 2, z(G.swatch) + 2 * z(G.ring), p.group[i], 1, look.stroke.emphasis);
     }
     well(l.emoji_well, isFocus(icon_field));
     chip(l.emoji_chip, "\u{1F600}", hot == .emoji_chip, true);
@@ -158,21 +164,139 @@ fn viewDraw(_: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     well(l.link_well, isFocus(link_field));
     const link_empty = u.utf8(link_field.msgSend(objc.Object, "stringValue", .{})).len == 0;
     chip(l.fetch_chip, "Fetch", hot == .fetch_chip, !link_empty);
-    draw.fillRect(.{ .x = look.space.xl, .y = l.rule_y, .w = G.w - 2 * look.space.xl, .h = 1 }, p.text, look.alpha.border);
+    draw.fillRect(.{ .x = z(look.space.xl), .y = l.rule_y, .w = z(G.w) - 2 * z(look.space.xl), .h = 1 }, p.text, look.alpha.border);
     const titles = [3][]const u8{ "New tab in group", "Ungroup", "Close group" };
     const hots = [3]Hit{ .row_new, .row_ungroup, .row_close };
     var nb: [24]u8 = undefined;
     const n = tabCount(w, pop_gid);
     const detail = std.fmt.bufPrint(&nb, "{d} {s}", .{ n, if (n == 1) "tab" else "tabs" }) catch "";
     for (l.rows, 0..) |r, i| {
-        if (hot == hots[i]) draw.fillRound(r, look.radius.chip, p.surface_hover, 1);
+        if (hot == hots[i]) draw.fillRound(r, z(look.radius.chip), p.surface_hover, 1);
         const col = if (i == 2) p.danger else p.text;
-        draw.textMid(titles[i], r.x + look.space.md, r.y + r.h / 2, r.w / 2, look.z(look.font.body), col, .regular);
+        draw.textMid(titles[i], r.x + z(look.space.md), r.y + r.h / 2, r.w / 2, z(look.font.body), col, .regular);
         if (i == 2) {
-            const dw = draw.textWidth(detail, look.z(look.font.label), .regular);
-            draw.textMid(detail, r.x + r.w - look.space.md - dw, r.y + r.h / 2, dw + 2, look.z(look.font.label), p.tertiary, .regular);
+            const dw = draw.textWidth(detail, z(look.font.label), .regular);
+            draw.textMid(detail, r.x + r.w - z(look.space.md) - dw, r.y + r.h / 2, dw + 2, z(look.font.label), p.tertiary, .regular);
         }
     }
+    if (stop) |st| if (fieldOf(st) == null) draw.focusRing(stopRect(l, st), z(look.radius.control), p);
+}
+
+/// The box of a stop, for the ring and VoiceOver.
+fn stopRect(l: Layout, st: Stop) u.Rect {
+    return switch (st) {
+        .name => l.name,
+        .colors => .{ .x = swatchX(0) - z(4), .y = l.swatch_y, .w = swatchX(7) + z(G.swatch) - swatchX(0) + z(8), .h = z(G.row_h) },
+        .icon => l.emoji_well,
+        .emoji => l.emoji_chip,
+        .image => l.image_chip,
+        .none => l.none_chip,
+        .link => l.link_well,
+        .fetch => l.fetch_chip,
+        .new => l.rows[0],
+        .ungroup => l.rows[1],
+        .close => l.rows[2],
+    };
+}
+
+fn stopHit(st: Stop) Hit {
+    return switch (st) {
+        .name, .colors, .icon, .link => .none,
+        .emoji => .emoji_chip,
+        .image => .image_chip,
+        .none => .none_chip,
+        .fetch => .fetch_chip,
+        .new => .row_new,
+        .ungroup => .row_ungroup,
+        .close => .row_close,
+    };
+}
+
+fn stopLabel(st: Stop) []const u8 {
+    return switch (st) {
+        .name => "Group name",
+        .colors => "Colour",
+        .icon => "Icon",
+        .emoji => "Pick an emoji",
+        .image => "Choose an image",
+        .none => "No icon",
+        .link => "Image link",
+        .fetch => "Fetch the image",
+        .new => "New tab in group",
+        .ungroup => "Ungroup",
+        .close => "Close group",
+    };
+}
+
+fn usable(st: Stop) bool {
+    const w = pop_win orelse return false;
+    const g = w.model.group(pop_gid) orelse return false;
+    return switch (st) {
+        .none => g.icon != null,
+        .fetch => u.utf8(link_field.msgSend(objc.Object, "stringValue", .{})).len > 0,
+        else => true,
+    };
+}
+
+fn fieldOf(st: Stop) ?objc.Object {
+    return switch (st) {
+        .name => name_field,
+        .icon => icon_field,
+        .link => link_field,
+        else => null,
+    };
+}
+
+/// Moves the keyboard to the next control, or the one before.
+fn moveStop(from: Stop, back: bool) void {
+    const w = pop_win orelse return;
+    const n = @typeInfo(Stop).@"enum".field_names.len;
+    var i: usize = @backingInt(from);
+    while (true) {
+        i = if (back) (i + n - 1) % n else (i + 1) % n;
+        if (usable(@fromBackingInt(@intCast(i)))) break;
+    }
+    const st: Stop = @fromBackingInt(@intCast(i));
+    stop = st;
+    _ = w.ns.msgSend(bool, "makeFirstResponder:", .{(fieldOf(st) orelse view).value});
+    if (fieldOf(st) == null) a11y.announce(w.ns, if (st == .colors) colorWords() else stopLabel(st), true);
+    redraw();
+}
+
+var color_buf: [40]u8 = undefined;
+
+fn colorWords() []const u8 {
+    const g = (pop_win orelse return "").model.group(pop_gid) orelse return "";
+    return std.fmt.bufPrint(&color_buf, "Colour, {s}", .{color_names[@min(g.color, 7)]}) catch "Colour";
+}
+
+fn axLabel(_: u.Id, _: u.Sel) callconv(.c) u.Id {
+    return u.str("Edit group").value;
+}
+
+fn axChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    const g = (pop_win orelse return null).model.group(pop_gid) orelse return null;
+    const l = layout();
+    var specs: [16]a11y.Spec = undefined;
+    var ids: [16][16]u8 = undefined;
+    var n: usize = 0;
+    for (color_names, 0..) |name, i| {
+        specs[n] = .{ .role = a11y.roles.radio, .label = name, .rect = .{ .x = swatchX(i), .y = l.swatch_y, .w = z(G.swatch), .h = z(G.row_h) }, .checked = g.color == i, .ident = std.fmt.bufPrint(&ids[n], "group:{d}", .{@backingInt(Hit.swatch0) + i}) catch "" };
+        n += 1;
+    }
+    for ([_]Stop{ .emoji, .image, .none, .fetch, .new, .ungroup, .close }) |st| {
+        specs[n] = .{ .role = a11y.roles.button, .label = stopLabel(st), .rect = stopRect(l, st), .enabled = usable(st), .selected = stop == st, .ident = std.fmt.bufPrint(&ids[n], "group:{d}", .{@backingInt(stopHit(st))}) catch "" };
+        n += 1;
+    }
+    const arr = a11y.elements(u.obj(self), specs[0..n]);
+    // The fields are real views; without them here VoiceOver could not reach them.
+    for ([_]objc.Object{ name_field, icon_field, link_field }, 0..) |f, i| u.obj(arr).msgSend(void, "insertObject:atIndex:", .{ f.value, @as(u64, i) });
+    return arr;
+}
+
+fn axPress(rest: []const u8) void {
+    const h = std.enums.fromInt(Hit, std.fmt.parseInt(u8, rest, 10) catch return) orelse return;
+    if (pop_win != null) act(h);
 }
 
 fn redraw() void {
@@ -200,8 +324,8 @@ fn viewExited(_: u.Id, _: u.Sel, _: u.Id) callconv(.c) void {
 
 fn viewTip(_: u.Id, p: u.Point) ?[]const u8 {
     const h = hitAt(p);
-    const n = @intFromEnum(h);
-    if (n >= @intFromEnum(Hit.swatch0) and n <= @intFromEnum(Hit.swatch7)) return color_names[n - @intFromEnum(Hit.swatch0)];
+    const n = @backingInt(h);
+    if (n >= @backingInt(Hit.swatch0) and n <= @backingInt(Hit.swatch7)) return color_names[n - @backingInt(Hit.swatch0)];
     return if (h == .emoji_chip) "Emoji & Symbols" else null;
 }
 
@@ -248,11 +372,15 @@ fn onEmoji() void {
 }
 
 fn viewDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    stop = null;
+    act(hitAt(point(self, ev)));
+}
+
+fn act(h: Hit) void {
     const w = pop_win orelse return;
-    const h = hitAt(point(self, ev));
-    const n = @intFromEnum(h);
-    if (n >= @intFromEnum(Hit.swatch0) and n <= @intFromEnum(Hit.swatch7)) {
-        w.model.setGroupColor(pop_gid, @intCast(n - @intFromEnum(Hit.swatch0)));
+    const n = @backingInt(h);
+    if (n >= @backingInt(Hit.swatch0) and n <= @backingInt(Hit.swatch7)) {
+        w.model.setGroupColor(pop_gid, @intCast(n - @backingInt(Hit.swatch0)));
         wnd.changed(w);
         return redraw();
     }
@@ -287,9 +415,25 @@ fn viewDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     }
 }
 
-/// Escape closes it (the fields send their own Escape through `fieldCommand`).
+/// The keys while the keyboard is on a drawn control (the fields send theirs through `fieldCommand`).
 fn viewKey(_: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
-    if (u.obj(ev).getProperty(u16, "keyCode") == 53) close();
+    const w = pop_win orelse return;
+    const code = u.obj(ev).getProperty(u16, "keyCode");
+    const st = stop orelse Stop.close;
+    switch (code) {
+        53 => close(),
+        48 => moveStop(st, u.obj(ev).getProperty(u64, "modifierFlags") & (1 << 17) != 0),
+        125, 126 => moveStop(st, code == 126),
+        123, 124 => if (st == .colors) {
+            const g = w.model.group(pop_gid) orelse return;
+            act(@fromBackingInt(@intCast(@backingInt(Hit.swatch0) + (@as(usize, g.color) + (if (code == 124) @as(usize, 1) else 7)) % 8)));
+            a11y.announce(w.ns, colorWords(), true);
+        },
+        36, 49, 76 => if (stop != null) {
+            if (stopHit(st) == .none) close() else act(stopHit(st));
+        },
+        else => {},
+    }
 }
 
 // The text fields
@@ -299,6 +443,11 @@ fn fieldCommand(_: u.Id, _: u.Sel, control: u.Id, _: u.Id, sel: u.Sel) callconv(
     const enter = std.mem.eql(u8, name, "insertNewline:");
     if (std.mem.eql(u8, name, "cancelOperation:")) {
         close();
+        return true;
+    }
+    const back = std.mem.eql(u8, name, "insertBacktab:");
+    if (back or std.mem.eql(u8, name, "insertTab:")) {
+        moveStop(if (control == name_field.value) .name else if (control == icon_field.value) .icon else .link, back);
         return true;
     }
     if (!enter) return false;
@@ -340,23 +489,21 @@ fn fieldChanged(_: u.Id, _: u.Sel, note: u.Id) callconv(.c) void {
     } else redraw();
 }
 
-fn makeField(text: []const u8, prompt: [:0]const u8, well_rect: u.Rect) objc.Object {
+fn makeField(text: []const u8, ax: [:0]const u8, prompt: [:0]const u8, well_rect: u.Rect) objc.Object {
     const p = wnd.palette;
-    const pad = look.space.md;
-    const fh: f64 = 18;
+    const pad = z(look.space.md);
+    const fh = z(look.font.body) + 5;
     const f = u.cls("NSTextField").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = well_rect.x + pad, .y = well_rect.y + (well_rect.h - fh) / 2, .w = well_rect.w - 2 * pad, .h = fh }});
     f.msgSend(void, "setStringValue:", .{u.strn(text).value});
     f.msgSend(void, "setBordered:", .{false});
     f.msgSend(void, "setBezeled:", .{false});
     f.msgSend(void, "setDrawsBackground:", .{false});
     f.msgSend(void, "setFocusRingType:", .{@as(u64, 1)});
-    f.msgSend(void, "setFont:", .{u.cls("NSFont").msgSend(objc.Object, "systemFontOfSize:", .{look.z(look.font.body)}).value});
+    f.msgSend(void, "setFont:", .{u.cls("NSFont").msgSend(objc.Object, "systemFontOfSize:", .{z(look.font.body)}).value});
     f.msgSend(void, "setTextColor:", .{draw.col(p.text, 1).value});
     f.msgSend(void, "setDelegate:", .{delegate.?.value});
-    // The prompt in the tertiary colour, as the reference design's (`prompt: Text(...).foregroundStyle(Theme.tertiary)`).
-    const attrs = u.cls("NSDictionary").msgSend(objc.Object, "dictionaryWithObject:forKey:", .{ draw.col(p.tertiary, 1).value, u.str("NSColor").value });
-    const ph = u.cls("NSAttributedString").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithString:attributes:", .{ u.str(prompt).value, attrs.value });
-    f.getProperty(objc.Object, "cell").msgSend(void, "setPlaceholderAttributedString:", .{ph.value});
+    f.msgSend(void, "setAccessibilityLabel:", .{u.str(ax).value});
+    draw.placeholder(f, prompt, p);
     return f;
 }
 
@@ -368,6 +515,7 @@ pub fn show(w: *Win, gid: ws.Id, rect: u.Rect) void {
     pop_gid = gid;
     hot = .none;
     focus = null;
+    stop = null;
     if (delegate == null) {
         delegate = u.defineClass("NSObject", "MTGroupPop", null, .{
             .{ "control:textView:doCommandBySelector:", fieldCommand },
@@ -384,15 +532,20 @@ pub fn show(w: *Win, gid: ws.Id, rect: u.Rect) void {
             .{ "keyDown:", viewKey },
             .{ "acceptsFirstResponder", yes },
             .{ "acceptsFirstMouse:", yesArg },
+            .{ "isAccessibilityElement", a11y.yes },
+            .{ "accessibilityRole", a11y.roleGroup },
+            .{ "accessibilityLabel", axLabel },
+            .{ "accessibilityChildren", axChildren },
         }, null);
+        a11y.registerPress("group:", axPress);
     }
     const l = layout();
-    const content = view_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = G.w, .h = l.h }});
+    const content = view_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = z(G.w), .h = l.h }});
     view = content;
-    name_field = makeField(g.name, "Name this group", l.name);
+    name_field = makeField(g.name, "Group name", "Name this group", l.name);
     const emoji: []const u8 = if (g.icon) |ic| (if (groupicon.isImage(ic)) "" else ic) else "";
-    icon_field = makeField(emoji, "Emoji", l.emoji_well);
-    link_field = makeField("", "Image link (https://\u{2026})", l.link_well);
+    icon_field = makeField(emoji, "Icon", "Emoji", l.emoji_well);
+    link_field = makeField("", "Image link", "Image link (https://\u{2026})", l.link_well);
     content.msgSend(void, "addSubview:", .{name_field.value});
     content.msgSend(void, "addSubview:", .{icon_field.value});
     content.msgSend(void, "addSubview:", .{link_field.value});
@@ -412,7 +565,10 @@ pub fn show(w: *Win, gid: ws.Id, rect: u.Rect) void {
     overlay.registerUndoableTooltip(content, viewTip);
     // The kit draws the panel.
     const anchor = overlay.rectToHost(hh, w.side, rect);
-    const r = lay.popoverRect(.{ .x = anchor.x, .y = anchor.y, .w = anchor.w, .h = anchor.h }, G.w, l.h, overlay.hostBounds(hh), false);
+    const r = lay.popoverRect(.{ .x = anchor.x, .y = anchor.y, .w = anchor.w, .h = anchor.h }, z(G.w), l.h, overlay.hostBounds(hh), false);
     // The content is the context: a popover replaced by the next `show` closes this one first, and its callback runs while `view` still is the old content (`show` calls `close` first), so it works on `ctx`, not on `view`.
-    if (!overlay.showPopover(w.ns, content, r, false, content.value, closed)) closed(content.value);
+    if (!overlay.showPopover(w.ns, content, r, false, content.value, closed)) return closed(content.value);
+    _ = w.ns.msgSend(bool, "makeFirstResponder:", .{name_field.value});
+    var b: [120]u8 = undefined;
+    a11y.announce(w.ns, std.fmt.bufPrint(&b, "Edit group. Group name, {s}", .{g.name}) catch "Edit group", false);
 }

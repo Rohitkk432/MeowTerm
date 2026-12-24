@@ -252,57 +252,6 @@ pub fn clear() void {
 
 // Message counts
 
-/// The message count of a chat when it has been counted (a count of an older version of the chat is
-/// still returned until the new one arrives).
-pub fn countOf(p: Provider, id: []const u8) ?u32 {
-    var kb: [160]u8 = undefined;
-    const key = history.keyOf(&kb, p, id) orelse return null;
-    return (counts.get(key) orelse return null).n;
-}
-
-/// Counts the chats in `targets` that have no count for their `updated` time yet. Main thread, cheap
-/// to call on every draw: a chat is asked for once per `updated` value.
-pub fn requestCounts(targets: []const Target) void {
-    var need: [64]Target = undefined;
-    var n: usize = 0;
-    var kb: [160]u8 = undefined;
-    for (targets) |t| {
-        if (n >= need.len or t.path.len == 0) continue;
-        const key = history.keyOf(&kb, t.provider, t.id) orelse continue;
-        if (asked.get(key)) |up| if (up == t.updated) continue;
-        need[n] = t;
-        n += 1;
-        const owned = gpa.dupe(u8, key) catch continue;
-        const gop = asked.getOrPut(gpa, owned) catch {
-            gpa.free(owned);
-            continue;
-        };
-        if (gop.found_existing) gpa.free(owned);
-        gop.value_ptr.* = t.updated;
-    }
-    if (n == 0) return;
-    const r = Request.make("", need[0..n], 0) orelse return;
-    lk.lock();
-    var placed = false;
-    for (&count_queue) |*slot| if (slot.* == null) {
-        slot.* = r;
-        placed = true;
-        break;
-    };
-    const spawn = placed and !running;
-    if (spawn) running = true;
-    lk.unlock();
-    if (!placed) {
-        // Queue full: forget that these were asked, so a later draw asks again.
-        r.free();
-        for (need[0..n]) |t| if (history.keyOf(&kb, t.provider, t.id)) |key| {
-            _ = asked.remove(key);
-        };
-        return;
-    }
-    if (spawn) startWorker();
-}
-
 fn runCount(r: *Request, blk: []u8) void {
     var out = std.heap.ArenaAllocator.init(gpa);
     const oa = out.allocator();

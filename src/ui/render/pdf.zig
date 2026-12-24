@@ -232,11 +232,11 @@ fn placeField(p: *Pdf, b: *bar.Bar, i: usize, field: ?objc.Object, boxed: bool) 
 fn makeField(p: *Pdf, placeholder: []const u8, align_right: bool) objc.Object {
     const f = field_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = 60, .h = 16 }});
     f.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(p))));
-    f.msgSend(void, "setPlaceholderString:", .{u.strn(placeholder).value});
     f.msgSend(void, "setBezeled:", .{false});
     f.msgSend(void, "setDrawsBackground:", .{false});
     f.msgSend(void, "setFocusRingType:", .{@as(u64, 1)});
     f.msgSend(void, "setFont:", .{c.sysFont(z(if (align_right) look.font.label else look.font.body), false, false).value});
+    draw.placeholder(f, placeholder, c.pal());
     f.msgSend(void, "setTextColor:", .{draw.col(c.pal().text, 1).value});
     if (align_right) f.msgSend(void, "setAlignment:", .{@as(i64, 1)});
     f.msgSend(void, "setDelegate:", .{field_delegate.?.value});

@@ -8,7 +8,7 @@ area_dialogs() {
   T DLG-02 "Escape cancels the dialog; the tab stays"
   key escape; sleep_ms 400
   expect '(.window as $w|[.windows[]|select(.number==$w)][0].overlay)=="none"' "no overlay"; E
-  dismiss_dialog Cancel
+  dismiss_dialog 'Keep.*'
   key "ctrl+c"
 
   T DLG-03 "Rename Tab (Cmd+Shift+R) edits the name in the sidebar row, no dialog"

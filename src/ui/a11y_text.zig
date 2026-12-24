@@ -31,17 +31,20 @@ pub fn groupLabel(buf: []u8, name: []const u8, tabs: usize, folded: bool, workin
     return w.buffered();
 }
 
-pub fn menuItemLabel(buf: []u8, title: []const u8, checked: bool, has_children: bool, key: []const u8) []const u8 {
+pub fn menuItemLabel(buf: []u8, title: []const u8, checked: bool, has_children: bool, key: []const u8, note: []const u8) []const u8 {
     var w = std.Io.Writer.fixed(buf);
     w.writeAll(title) catch return w.buffered();
     if (checked) w.writeAll(", checked") catch {};
     if (has_children) w.writeAll(", submenu") catch {};
+    if (note.len > 0) w.print(", {s}", .{note}) catch {};
     if (key.len > 0) w.print(", {s}", .{key}) catch {};
     return w.buffered();
 }
 
 pub fn dialogLabel(buf: []u8, title: []const u8, body: []const u8) []const u8 {
-    return std.fmt.bufPrint(buf, "{s}. {s}", .{ title, body }) catch title;
+    // A title that is a question ends its own sentence.
+    const stop = if (std.mem.endsWith(u8, title, "?")) "" else ".";
+    return std.fmt.bufPrint(buf, "{s}{s} {s}", .{ title, stop, body }) catch title;
 }
 
 test "a tab says its place, state and agent" {
@@ -59,8 +62,9 @@ test "a group says its size and state" {
 
 test "menu items and dialogs" {
     var b: [200]u8 = undefined;
-    try std.testing.expectEqualStrings("Tab Colour, submenu", menuItemLabel(&b, "Tab Colour", false, true, ""));
-    try std.testing.expectEqualStrings("Blue, checked", menuItemLabel(&b, "Blue", true, false, ""));
-    try std.testing.expectEqualStrings("Close, ⌘W", menuItemLabel(&b, "Close", false, false, "⌘W"));
-    try std.testing.expectEqualStrings("Quit MeowTerm?. A process is still running.", dialogLabel(&b, "Quit MeowTerm?", "A process is still running."));
+    try std.testing.expectEqualStrings("Tab Colour, submenu", menuItemLabel(&b, "Tab Colour", false, true, "", ""));
+    try std.testing.expectEqualStrings("Blue, checked", menuItemLabel(&b, "Blue", true, false, "", ""));
+    try std.testing.expectEqualStrings("Close, ⌘W", menuItemLabel(&b, "Close", false, false, "⌘W", ""));
+    try std.testing.expectEqualStrings("Keep Mac awake, While agents work", menuItemLabel(&b, "Keep Mac awake", false, false, "", "While agents work"));
+    try std.testing.expectEqualStrings("Quit MeowTerm? A process is still running.", dialogLabel(&b, "Quit MeowTerm?", "A process is still running."));
 }

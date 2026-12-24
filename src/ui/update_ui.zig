@@ -11,7 +11,8 @@ const draw = @import("draw.zig");
 const wnd = @import("window.zig");
 const geometry = @import("geometry.zig");
 const overlay = @import("overlay.zig");
-const lay = @import("overlay_layout.zig");
+const a11y = @import("a11y.zig");
+const pk = @import("panelkeys.zig");
 const downloads_ui = @import("downloads_ui.zig");
 const settings_ui = @import("settings.zig");
 const updater = @import("../app/updater.zig");
@@ -90,7 +91,7 @@ fn layoutButtons(list: []const Btn, right: f64, y: f64, h: f64) Row {
     while (i > 0) {
         i -= 1;
         const label = btnLabel(list[i]);
-        const w = @max(70.0, draw.textWidth(label, look.z(look.font.label), .medium) + 28);
+        const w = @max(70.0, draw.textWidth(label, look.font.label, .medium) + 28);
         x -= w;
         r.btn[i] = list[i];
         r.rect[i] = .{ .x = x, .y = y, .w = w, .h = h };
@@ -104,8 +105,18 @@ fn drawButtons(r: Row, hot: ?Btn, pal: theme.Palette) void {
     for (0..r.n) |i| {
         const primary = i + 1 == r.n and r.n > 0 and r.btn[i] != .close and r.btn[i] != .ok and r.btn[i] != .later and r.btn[i] != .details;
         const is_hot = if (hot) |h| h == r.btn[i] else false;
-        draw.button(r.rect[i], btnLabel(r.btn[i]), look.z(look.font.label), look.radius.chip, if (primary) .primary else .normal, is_hot, pal);
+        draw.button(r.rect[i], btnLabel(r.btn[i]), look.font.label, look.radius.chip, if (primary) .primary else .normal, is_hot, pal);
     }
+}
+
+/// The buttons of a row as stops for the keyboard and VoiceOver.
+fn rowStops(r: Row, out: *[max_btns]pk.Stop) []const pk.Stop {
+    for (0..r.n) |i| out[i] = .{ .id = @backingInt(r.btn[i]), .label = btnLabel(r.btn[i]), .rect = r.rect[i], .radius = look.radius.chip };
+    return out[0..r.n];
+}
+
+fn btnOf(rest: []const u8) ?Btn {
+    return std.enums.fromInt(Btn, pk.idOf(rest));
 }
 
 fn btnAt(r: Row, p: u.Point) ?Btn {
@@ -163,8 +174,8 @@ fn bannerDraw(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const row = bannerRow(b);
     const text_w = row.rect[0].x - 16 - 8;
     draw.fillDot(20, banner_h / 2, 8, if (b.kind == .problem) pal.warning else pal.accent);
-    draw.textMid(b.title[0..b.title_len], 34, banner_h / 2 - 10, text_w - 18, look.z(look.font.body), pal.text, .semibold);
-    draw.textMid(b.sub[0..b.sub_len], 34, banner_h / 2 + 10, text_w - 18, look.z(look.font.caption), pal.secondary, .regular);
+    draw.textMid(b.title[0..b.title_len], 34, banner_h / 2 - 10, text_w - 18, look.font.body, pal.text, .semibold);
+    draw.textMid(b.sub[0..b.sub_len], 34, banner_h / 2 + 10, text_w - 18, look.font.caption, pal.secondary, .regular);
     drawButtons(row, b.hot, pal);
 }
 
@@ -177,9 +188,27 @@ fn bannerMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     }
 }
 
+fn bannerLabel(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    const b = bannerOf(self) orelse return null;
+    var t: [340]u8 = undefined;
+    return u.strn(std.fmt.bufPrint(&t, "{s}. {s}", .{ b.title[0..b.title_len], b.sub[0..b.sub_len] }) catch "Update").value;
+}
+
+fn bannerChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    var sb: [max_btns]pk.Stop = undefined;
+    return pk.children(self, "upbanner:", rowStops(bannerRow(bannerOf(self) orelse return null), &sb));
+}
+
+fn bannerPressed(rest: []const u8) void {
+    bannerClick(banner orelse return, btnOf(rest) orelse return);
+}
+
 fn bannerDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const b = bannerOf(self) orelse return;
-    const hit = btnAt(bannerRow(b), point(self, ev)) orelse return;
+    bannerClick(b, btnAt(bannerRow(b), point(self, ev)) orelse return);
+}
+
+fn bannerClick(b: *Banner, hit: Btn) void {
     const w = b.win;
     switch (hit) {
         .later => {
@@ -221,15 +250,22 @@ fn showBanner(w: *Win, kind: BannerKind, comptime tfmt: []const u8, targs: anyty
             .{ "mouseDown:", bannerDown },
             .{ "mouseMoved:", bannerMoved },
             .{ "acceptsFirstMouse:", yesArg },
+            .{ "isAccessibilityElement", yes },
+            .{ "accessibilityRole", a11y.roleGroup },
+            .{ "accessibilityLabel", bannerLabel },
+            .{ "accessibilityChildren", bannerChildren },
         }, null);
+        a11y.registerPress("upbanner:", bannerPressed);
         break :blk banner_class.?;
     };
     const b = gpa.create(Banner) catch return;
     const rb = w.root.getProperty(u.Rect, "bounds");
     const inset = look.z(look.space.panel_inset);
-    const x = rb.w - banner_w - inset - 12;
-    const y = rb.h - geometry.titleRowH() - w.reveal - banner_h - 10;
-    const view = cls.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = @max(8, x), .y = @max(8, y), .w = banner_w, .h = banner_h }});
+    const s = look.scale;
+    const x = rb.w - banner_w * s - inset - 12;
+    const y = rb.h - geometry.titleRowH() - w.reveal - banner_h * s - 10;
+    const view = cls.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = @max(8, x), .y = @max(8, y), .w = banner_w * s, .h = banner_h * s }});
+    view.msgSend(void, "setBoundsSize:", .{u.Size{ .w = banner_w, .h = banner_h }});
     b.* = .{ .win = w, .view = view, .kind = kind };
     const t = std.fmt.bufPrint(&b.title, tfmt, targs) catch b.title[0..0];
     b.title_len = t.len;
@@ -298,6 +334,7 @@ var modal_view: ?objc.Object = null;
 var modal_win: ?*Win = null;
 var modal_class: ?objc.Class = null;
 var modal_hot: ?Btn = null;
+var modal_at: i32 = pk.none;
 var notes: ?[]u8 = null;
 var notes_scroll: f64 = 0;
 
@@ -358,7 +395,7 @@ fn modalDraw(_: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const rel = if (updater.release) |*r| r else null;
     var tb: [96]u8 = undefined;
     const title: []const u8 = if (rel) |r| (std.fmt.bufPrint(&tb, "MeowTerm {s}", .{r.version}) catch "MeowTerm") else if (updater.phase == .ready) (std.fmt.bufPrint(&tb, "MeowTerm {s}", .{updater.readyVersion()}) catch "MeowTerm") else "Software Update";
-    draw.textMid(title, mpad, 30, modal_w - 2 * mpad, look.z(look.font.title2), pal.text, .rounded_semibold);
+    draw.textMid(title, mpad, 30, modal_w - 2 * mpad, look.font.title2, pal.text, .rounded_semibold);
     var sb: [160]u8 = undefined;
     var s1: [24]u8 = undefined;
     const sub: []const u8 = if (rel) |r| (std.fmt.bufPrint(&sb, "You have {s}{s}{s}{s}", .{
@@ -367,26 +404,28 @@ fn modalDraw(_: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         if (r.dmg_size > 0) dl.fmtBytes(&s1, r.dmg_size) else "",
         if (r.prerelease) " \u{00B7} pre-release" else "",
     }) catch "") else (std.fmt.bufPrint(&sb, "You have {s}", .{updater.currentVersion()}) catch "");
-    draw.textMid(sub, mpad, 52, modal_w - 2 * mpad, look.z(look.font.caption), pal.secondary, .regular);
+    draw.textMid(sub, mpad, 52, modal_w - 2 * mpad, look.font.caption, pal.secondary, .regular);
     draw.fillRect(.{ .x = mpad, .y = head_h, .w = modal_w - 2 * mpad, .h = 1 }, pal.text, look.alpha.border);
     drawStatus(pal);
     // Release notes.
-    draw.textMid("What's new", mpad, notes_top - 12, 200, look.z(look.font.label), pal.secondary, .medium);
+    draw.textMid("What's new", mpad, notes_top - 12, 200, look.font.label, pal.secondary, .medium);
     const nr = notesRect();
     draw.fillRound(nr, look.radius.control, pal.background, 1);
     draw.strokeRound(nr, look.radius.control, pal.text, look.alpha.border, look.stroke.hairline);
     const text: []const u8 = notes orelse "";
     if (text.len == 0) {
-        draw.textMid("No release notes.", nr.x + 12, nr.y + 20, nr.w - 24, look.z(look.font.label), pal.tertiary, .regular);
+        draw.textMid("No release notes.", nr.x + 12, nr.y + 20, nr.w - 24, look.font.label, pal.tertiary, .regular);
     } else {
         draw.saveState();
         draw.clipRound(nr, look.radius.control);
         const inner_w = nr.w - 24;
-        const th = draw.textHeight(text, inner_w, look.z(look.font.label), .regular);
-        draw.textWrapped(text, .{ .x = nr.x + 12, .y = nr.y + 10 - notes_scroll, .w = inner_w, .h = th }, look.z(look.font.label), pal.text, .regular);
+        const th = draw.textHeight(text, inner_w, look.font.label, .regular);
+        draw.textWrapped(text, .{ .x = nr.x + 12, .y = nr.y + 10 - notes_scroll, .w = inner_w, .h = th }, look.font.label, pal.text, .regular);
         draw.restoreState();
     }
     drawButtons(modalRow(), modal_hot, pal);
+    var stops: [max_btns]pk.Stop = undefined;
+    pk.ring(rowStops(modalRow(), &stops), modal_at);
 }
 
 fn drawStatus(pal: theme.Palette) void {
@@ -399,33 +438,33 @@ fn drawStatus(pal: theme.Palette) void {
             const it = updateItem();
             var db: [160]u8 = undefined;
             const detail: []const u8 = if (it) |i| dl.detail(&db, i) else "Starting\u{2026}";
-            draw.textMid("Downloading the update\u{2026}", x, top + 14, w, look.z(look.font.body), pal.text, .medium);
-            draw.textMid(detail, x, top + 34, w, look.z(look.font.caption), pal.secondary, .regular);
+            draw.textMid("Downloading the update\u{2026}", x, top + 14, w, look.font.body, pal.text, .medium);
+            draw.textMid(detail, x, top + 34, w, look.font.caption, pal.secondary, .regular);
             drawBar(.{ .x = x, .y = top + 46, .w = w, .h = 4 }, if (it) |i| i.fraction() else null, pal.accent, pal);
         },
         .verifying, .staging, .checking => {
-            draw.textMid(updater.statusLine(&sb), x, top + 14, w, look.z(look.font.body), pal.text, .medium);
-            draw.textMid("The checksum and the signature are checked before anything is installed.", x, top + 34, w, look.z(look.font.caption), pal.secondary, .regular);
+            draw.textMid(updater.statusLine(&sb), x, top + 14, w, look.font.body, pal.text, .medium);
+            draw.textMid("The checksum and the signature are checked before anything is installed.", x, top + 34, w, look.font.caption, pal.secondary, .regular);
             drawBar(.{ .x = x, .y = top + 46, .w = w, .h = 4 }, null, pal.accent, pal);
         },
         .ready => {
-            draw.textMid(updater.statusLine(&sb), x, top + 14, w, look.z(look.font.body), pal.success, .medium);
-            draw.textMid("Later installs it when you quit MeowTerm.", x, top + 34, w, look.z(look.font.caption), pal.secondary, .regular);
+            draw.textMid(updater.statusLine(&sb), x, top + 14, w, look.font.body, pal.success, .medium);
+            draw.textMid("Later installs it when you quit MeowTerm.", x, top + 34, w, look.font.caption, pal.secondary, .regular);
         },
         .available => {
             if (updater.release) |*r| if (!r.installable()) {
-                draw.textWrapped(r.problem, .{ .x = x, .y = top + 4, .w = w, .h = 44 }, look.z(look.font.label), pal.danger, .regular);
+                draw.textWrapped(r.problem, .{ .x = x, .y = top + 4, .w = w, .h = 44 }, look.font.label, pal.danger, .regular);
                 return;
             };
-            draw.textMid("A new version is available.", x, top + 14, w, look.z(look.font.body), pal.text, .medium);
-            draw.textMid("It is checked against its signature before it installs.", x, top + 34, w, look.z(look.font.caption), pal.secondary, .regular);
+            draw.textMid("A new version is available.", x, top + 14, w, look.font.body, pal.text, .medium);
+            draw.textMid("It is checked against its signature before it installs.", x, top + 34, w, look.font.caption, pal.secondary, .regular);
         },
-        .failed => draw.textWrapped(updater.statusLine(&sb), .{ .x = x, .y = top + 4, .w = w, .h = 48 }, look.z(look.font.label), pal.danger, .regular),
+        .failed => draw.textWrapped(updater.statusLine(&sb), .{ .x = x, .y = top + 4, .w = w, .h = 48 }, look.font.label, pal.danger, .regular),
         .idle => {
-            draw.textMid(updater.statusLine(&sb), x, top + 14, w, look.z(look.font.body), pal.text, .medium);
+            draw.textMid(updater.statusLine(&sb), x, top + 14, w, look.font.body, pal.text, .medium);
             var tb: [40]u8 = undefined;
             var lb: [80]u8 = undefined;
-            draw.textMid(std.fmt.bufPrint(&lb, "Last checked: {s}", .{updater.lastCheckText(&tb)}) catch "", x, top + 34, w, look.z(look.font.caption), pal.secondary, .regular);
+            draw.textMid(std.fmt.bufPrint(&lb, "Last checked: {s}", .{updater.lastCheckText(&tb)}) catch "", x, top + 34, w, look.font.caption, pal.secondary, .regular);
         },
     }
 }
@@ -451,15 +490,37 @@ fn modalScroll(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const nr = notesRect();
     const text: []const u8 = notes orelse "";
     if (text.len == 0) return;
-    const th = draw.textHeight(text, nr.w - 24, look.z(look.font.label), .regular);
+    const th = draw.textHeight(text, nr.w - 24, look.font.label, .regular);
     const room = @max(0, th + 20 - nr.h);
     notes_scroll = std.math.clamp(notes_scroll - u.obj(ev).getProperty(f64, "scrollingDeltaY"), 0, room);
     u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
 }
 
 fn modalDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    modal_at = pk.none;
+    modalClick(btnAt(modalRow(), point(self, ev)) orelse return);
+}
+
+fn modalLabel(_: u.Id, _: u.Sel) callconv(.c) u.Id {
+    var b: [240]u8 = undefined;
+    var t: [280]u8 = undefined;
+    return u.strn(std.fmt.bufPrint(&t, "Software Update. {s}", .{updater.statusLine(&b)}) catch "Software Update").value;
+}
+
+fn modalChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    var sb: [max_btns]pk.Stop = undefined;
+    const all = pk.children(self, "update:", rowStops(modalRow(), &sb));
+    // The release notes are text, read before the buttons.
+    if (all != null) if (notes) |n| u.obj(all).msgSend(void, "insertObject:atIndex:", .{ u.obj(a11y.elements(u.obj(self), &.{.{ .role = a11y.roles.text, .label = n, .rect = notesRect() }})).msgSend(u.Id, "firstObject", .{}), @as(u64, 0) });
+    return all;
+}
+
+fn modalPressed(rest: []const u8) void {
+    modalClick(btnOf(rest) orelse return);
+}
+
+fn modalClick(hit: Btn) void {
     const w = modal_win orelse return;
-    const hit = btnAt(modalRow(), point(self, ev)) orelse return;
     switch (hit) {
         .close, .ok, .details => overlay.closePopover(w.ns),
         .later => {
@@ -477,11 +538,19 @@ fn modalDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
         .check => updater.checkNow(true),
     }
     modal_hot = null;
-    u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
+    if (modal_view) |v| v.msgSend(void, "setNeedsDisplay:", .{true});
 }
 
-fn modalKey(_: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
-    if (u.obj(ev).getProperty(u16, "keyCode") == 53) if (modal_win) |w| overlay.closePopover(w.ns);
+fn modalKey(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
+    if (u.obj(ev).getProperty(u16, "keyCode") == 53) {
+        if (modal_win) |w| overlay.closePopover(w.ns);
+        return;
+    }
+    var sb: [max_btns]pk.Stop = undefined;
+    switch (pk.key(ev, rowStops(modalRow(), &sb), &modal_at)) {
+        .press => if (std.enums.fromInt(Btn, modal_at)) |b| modalClick(b),
+        else => u.obj(self).msgSend(void, "setNeedsDisplay:", .{true}),
+    }
 }
 
 fn modalClosed(ctx: ?*anyopaque) void {
@@ -510,7 +579,12 @@ pub fn showModal(w: *Win) void {
             .{ "keyDown:", modalKey },
             .{ "acceptsFirstResponder", yes },
             .{ "acceptsFirstMouse:", yesArg },
+            .{ "isAccessibilityElement", yes },
+            .{ "accessibilityRole", a11y.roleGroup },
+            .{ "accessibilityLabel", modalLabel },
+            .{ "accessibilityChildren", modalChildren },
         }, null);
+        a11y.registerPress("update:", modalPressed);
         break :blk modal_class.?;
     };
     if (notes) |n| gpa.free(n);
@@ -524,10 +598,9 @@ pub fn showModal(w: *Win) void {
         .msgSend(objc.Object, "initWithRect:options:owner:userInfo:", .{ u.Rect{ .x = 0, .y = 0, .w = 0, .h = 0 }, @as(u64, 0x01 | 0x02 | 0x80 | 0x200), view.value, @as(?*anyopaque, null) });
     view.msgSend(void, "addTrackingArea:", .{area.value});
     area.msgSend(void, "release", .{}); // the view keeps its own reference
-    const hb = overlay.hostFor(w.ns) orelse return;
-    const r = lay.centered(modal_w, modal_h, overlay.hostBounds(hb));
     modal_view = view;
-    if (!overlay.showPopover(w.ns, view, r, true, view.value, modalClosed)) modalClosed(view.value);
+    modal_at = pk.none;
+    if (!pk.show(w.ns, view, modal_w, modal_h, modalClosed)) modalClosed(view.value);
 }
 
 /// Help, MeowTerm menu and palette: "Check for Updates".

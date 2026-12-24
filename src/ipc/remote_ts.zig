@@ -1,6 +1,6 @@
 //! Runs one command with an argument list (never a shell), reads what it prints, and ends it when its time is up or when
 //! `kill_pid` is set by the person pressing Cancel. Blocking: call it from a worker thread only. Used for the Tailscale CLI
-//! (docs: remote-phone-ux/v2/spec.md section 5.5 and 6) and nothing else.
+//! (docs: remote-phone-ux/v2/spec.md section 5.5 and 6) and for an agent's own list of chats.
 const std = @import("std");
 
 const FileActions = ?*anyopaque;
@@ -8,11 +8,16 @@ extern "c" fn posix_spawn_file_actions_init(fa: *FileActions) c_int;
 extern "c" fn posix_spawn_file_actions_destroy(fa: *FileActions) c_int;
 extern "c" fn posix_spawn_file_actions_adddup2(fa: *FileActions, fd: c_int, to: c_int) c_int;
 extern "c" fn posix_spawn_file_actions_addopen(fa: *FileActions, fd: c_int, path: [*:0]const u8, oflag: c_int, mode: u16) c_int;
-extern "c" fn posix_spawn(pid: *c_int, path: [*:0]const u8, fa: *const FileActions, attr: ?*const anyopaque, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) c_int;
+extern "c" fn posix_spawn(pid: *c_int, path: [*:0]const u8, fa: *const FileActions, attr: ?*const ?*anyopaque, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) c_int;
+extern "c" fn posix_spawnattr_init(a: *?*anyopaque) c_int;
+extern "c" fn posix_spawnattr_destroy(a: *?*anyopaque) c_int;
+extern "c" fn posix_spawnattr_setflags(a: *?*anyopaque, flags: c_short) c_int;
+extern "c" fn posix_spawnattr_setpgroup(a: *?*anyopaque, pgroup: c_int) c_int;
 extern "c" fn _NSGetEnviron() *[*:null]?[*:0]u8;
 extern "c" fn pipe(fds: *[2]c_int) c_int;
 extern "c" fn fcntl(fd: c_int, cmd: c_int, ...) c_int;
-extern "c" fn poll(fds: [*]Pollfd, n: c_uint, timeout: c_int) c_int;
+extern "c" fn poll(fds: ?[*]Pollfd, n: c_uint, timeout: c_int) c_int;
+const WNOHANG: c_int = 1;
 extern "c" fn waitpid(pid: c_int, status: ?*c_int, options: c_int) c_int;
 extern "c" fn kill(pid: c_int, sig: c_int) c_int;
 extern "c" fn read(fd: c_int, buf: [*]u8, n: usize) isize;
@@ -27,6 +32,7 @@ const O_WRONLY: c_int = 1;
 const SIGTERM: c_int = 15;
 const SIGKILL: c_int = 9;
 const CLOCK_MONOTONIC_RAW: c_int = 4;
+const POSIX_SPAWN_SETPGROUP: c_short = 2;
 
 /// Gets each chunk as it is read (the sign-in link of `up --json` shows up while the command still runs).
 pub const Sink = struct { ctx: ?*anyopaque, f: *const fn (?*anyopaque, []const u8) void };
@@ -61,7 +67,7 @@ pub fn run(
 ) Result {
     var res = Result{};
     // The argument list, zero terminated, in one stack buffer.
-    var sb: [1024]u8 = undefined;
+    var sb: [16 * 1024]u8 = undefined;
     var ptrs: [12:null]?[*:0]const u8 = @splat(null);
     var used: usize = 0;
     const all_len = args.len + 1;
@@ -104,7 +110,17 @@ pub fn run(
     _ = posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
     if (merge_err) _ = posix_spawn_file_actions_adddup2(&fa, fds[1], 2) else _ = posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
     var pid: c_int = 0;
-    const rc = posix_spawn(&pid, ptrs[0].?, &fa, null, &ptrs, &envp);
+    // A process group of its own, so the time limit also ends what the command started.
+    var attr: ?*anyopaque = null;
+    const grouped = posix_spawnattr_init(&attr) == 0;
+    defer if (grouped) {
+        _ = posix_spawnattr_destroy(&attr);
+    };
+    if (grouped) {
+        _ = posix_spawnattr_setpgroup(&attr, 0);
+        _ = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+    }
+    const rc = posix_spawn(&pid, ptrs[0].?, &fa, if (grouped) &attr else null, &ptrs, &envp);
     _ = close(fds[1]);
     if (rc != 0) {
         _ = close(fds[0]);
@@ -114,16 +130,20 @@ pub fn run(
     if (pid_slot) |s| s.store(pid, .release);
     const deadline = nowMs() + timeout_ms;
     var killed = false;
+    // After a cancel the command has a second to end by itself.
+    var grace: i64 = std.math.maxInt(i64);
     while (true) {
+        if (nowMs() > grace) break;
         if (cancel) |c| if (c.load(.acquire) and !killed) {
             res.cancelled = true;
-            _ = kill(pid, SIGTERM);
+            _ = kill(if (grouped) -pid else pid, SIGTERM);
             killed = true;
+            grace = nowMs() + 1000;
         };
         const left = deadline - nowMs();
         if (left <= 0 and !killed) {
             res.timed_out = true;
-            _ = kill(pid, SIGKILL);
+            _ = kill(if (grouped) -pid else pid, SIGKILL);
             killed = true;
         }
         var pf = [1]Pollfd{.{ .fd = fds[0], .events = POLLIN, .revents = 0 }};
@@ -139,12 +159,21 @@ pub fn run(
             @memcpy(out[res.len .. res.len + take], tmp[0..take]);
             res.len += take;
             if (sink) |sk| sk.f(sk.ctx, tmp[0..un]);
-        } else if (pr < 0) break;
+        } else if (pr < 0 or (killed and res.timed_out)) break;
     }
     _ = close(fds[0]);
     var status: c_int = 0;
-    if (killed) _ = kill(pid, SIGKILL);
-    _ = waitpid(pid, &status, 0);
+    if (killed) _ = kill(if (grouped) -pid else pid, SIGKILL);
+    // Its output can end while it still runs: the time limit holds for that too.
+    while (!killed and waitpid(pid, &status, WNOHANG) == 0) {
+        if (nowMs() >= deadline or (if (cancel) |c| c.load(.acquire) else false)) {
+            res.timed_out = nowMs() >= deadline;
+            res.cancelled = !res.timed_out;
+            _ = kill(if (grouped) -pid else pid, SIGKILL);
+            killed = true;
+        } else _ = poll(null, 0, 20);
+    }
+    if (killed) _ = waitpid(pid, &status, 0);
     if (pid_slot) |s| s.store(0, .release);
     // WIFEXITED: low 7 bits zero; the code is the next byte.
     if (status & 0x7f == 0) res.exit = (status >> 8) & 0xff;
@@ -163,6 +192,13 @@ test "run reads the output of a command and its exit status" {
     try std.testing.expect(r.started and !r.timed_out);
     try std.testing.expectEqual(@as(i32, 0), r.exit);
     try std.testing.expectEqualStrings("hello world\n", out[0..r.len]);
+}
+
+test "the time limit holds for a command that closes its output and stays" {
+    var out: [16]u8 = undefined;
+    const t0 = nowMs();
+    const r = run("/bin/sh", &.{ "-c", "exec >&-; sleep 20" }, false, false, 300, &out, null, null, null);
+    try std.testing.expect(r.started and r.timed_out and nowMs() - t0 < 5000);
 }
 
 test "run gives the environment variable only when asked, and hides stderr unless merged" {
@@ -190,4 +226,12 @@ test "run reports a program that does not exist" {
     var out: [16]u8 = undefined;
     const r = run("/nonexistent/tailscale", &.{"status"}, false, false, 1000, &out, null, null, null);
     try std.testing.expect(!r.started);
+}
+
+test "the time limit also ends what the command started" {
+    var out: [16]u8 = undefined;
+    const t0 = nowMs();
+    const r = run("/bin/sh", &.{ "-c", "/bin/sleep 7 & /bin/sleep 7; echo late" }, false, false, 300, &out, null, null, null);
+    try std.testing.expect(r.timed_out and r.len == 0);
+    try std.testing.expect(nowMs() - t0 < 3000);
 }

@@ -242,9 +242,8 @@ fn drawCentred(s: []const u8, y: f64, size: f64, c: @import("theme.zig").Color, 
 fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const pal = wnd.palette;
     const b = u.obj(self).getProperty(u.Rect, "bounds");
-    // The reference design's WelcomeView sets no background: the window's own (`windowBackgroundColor`), near black in dark mode.
-    u.cls("NSColor").msgSend(objc.Object, "windowBackgroundColor", .{}).msgSend(void, "setFill", .{});
-    u.rectFill(b);
+    // The ground of every MeowTerm window, so this one follows the theme too.
+    draw.fillRect(b, pal.backdrop, 1);
     const L = recents.welcomeLayout();
     drawMark(L.mark_y);
     drawCentred("MeowTerm", L.title_y, look.font.display, pal.text, .rounded_semibold);
@@ -254,8 +253,8 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     draw.button(br, "", look.font.body, look.radius.control, .primary, hover_btn, pal);
     const tw = draw.textWidth(button_label, look.font.body, .medium);
     const sx = br.x + W.button_pad_x;
-    draw.symbolAt("folder", sx + W.button_icon_box / 2, br.y + br.h / 2, W.button_icon, look.weight.medium, pal.background, 1);
-    draw.textMid(button_label, sx + W.button_icon_box + W.button_icon_gap, br.y + br.h / 2, tw + 4, look.font.body, pal.background, .medium);
+    draw.symbolAt("folder", sx + W.button_icon_box / 2, br.y + br.h / 2, W.button_icon, look.weight.medium, pal.accent_fg, 1);
+    draw.textMid(button_label, sx + W.button_icon_box + W.button_icon_gap, br.y + br.h / 2, tw + 4, look.font.body, pal.accent_fg, .medium);
     drawPresets(pal);
     drawCard(pal);
     if (list.len == 0) return;
@@ -322,7 +321,7 @@ fn drawMark(y: f64) void {
 }
 
 /// the reference design `URL.abbreviatedPath`: the home folder as "~".
-fn abbreviated(buf: []u8, path: []const u8) []const u8 {
+pub fn abbreviated(buf: []u8, path: []const u8) []const u8 {
     const home = std.mem.span(std.c.getenv("HOME") orelse return path);
     if (home.len == 0 or !std.mem.startsWith(u8, path, home)) return path;
     return std.fmt.bufPrint(buf, "~{s}", .{path[home.len..]}) catch path;

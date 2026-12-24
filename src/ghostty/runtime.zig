@@ -59,7 +59,6 @@ pub fn loadSettings() void {
     if (settings_ready) settings.deinit();
     settings = fresh;
     u.overlay_scrollers = fresh.overlay_scrollers;
-    @import("../ui/look.zig").popup.flat = fresh.popup_style == .flat;
     settings_ready = true;
     keys.rebuild(settings.binds);
     ws.title_mode = switch (settings.tab_title) {
@@ -100,31 +99,43 @@ fn fileExists(p: [:0]const u8) bool {
     return std.c.access(p, 0) == 0;
 }
 
-/// The path of custom theme `name` (see model/customtheme.zig) when its file exists, for `theme = <path>`.
+/// The path of a theme file MeowTerm supplies: one half of a built-in pair ("Tuxedo Light"), written on demand, or custom
+/// theme `name` (see model/customtheme.zig) when its file exists. For `theme = <path>`.
 fn customLookup(name: []const u8, buf: []u8) ?[]const u8 {
     var fb: [700]u8 = undefined;
-    const p = paths.customThemeFile(&fb, name) orelse return null;
-    if (!fileExists(p) or p.len > buf.len) return null;
-    @memcpy(buf[0..p.len], p);
-    return buf[0..p.len];
+    // The user's own file wins over a built-in theme of the same name.
+    if (paths.customThemeFile(&fb, name)) |p| if (fileExists(p) and p.len <= buf.len) {
+        @memcpy(buf[0..p.len], p);
+        return buf[0..p.len];
+    };
+    if (builtin.halfNamed(name)) |v| {
+        var nb: [64]u8 = undefined;
+        var tb: [1024]u8 = undefined;
+        const file = std.fmt.bufPrint(&nb, "{s}.theme", .{name}) catch return null;
+        const half = supportFile(&fb, file) orelse return null;
+        _ = paths.writeAll(half, builtin.variantText(&tb, v) orelse return null);
+        if (half.len > buf.len) return null;
+        @memcpy(buf[0..half.len], half);
+        return buf[0..half.len];
+    }
+    return null;
 }
 
-var pair_buf: [160]u8 = undefined;
+/// Whether the look depends on the light or dark setting of macOS.
+pub fn followsSystem() bool {
+    return settings.theme_mode == .system or settings.sidebar_theme == .system or tl.parsePair(savedTheme()) != null;
+}
 
-/// The theme to write: with `theme-follow-system` and both names set, the light and dark pair Ghostty switches by the system
-/// appearance (round 2, 3j-C); else the saved theme or the built-in one.
+/// The theme to write: the saved one (a `light:A,dark:B` pair follows the system by itself) or the built-in one.
 fn savedTheme() []const u8 {
-    if (settings.theme_follow and settings.theme_light.len > 0 and settings.theme_dark.len > 0) {
-        if (std.fmt.bufPrint(&pair_buf, "light:{s},dark:{s}", .{ settings.theme_light, settings.theme_dark })) |pair| return pair else |_| {}
-    }
-    return builtin.effective(settings.theme);
+    return builtin.effective(settings.theme, settings.ink_default);
 }
 
 /// The accent and sidebar colours of the custom theme in use (previewed, else saved), or null for any other theme. A
 /// light/dark pair uses the half that matches the system appearance.
 fn customExtras() ?custom.Extras {
     var name: []const u8 = preview orelse savedTheme();
-    if (tl.parsePair(name)) |p| name = if (systemIsDark()) p.dark else p.light;
+    name = shownOf(name).name;
     var fb: [700]u8 = undefined;
     const p = paths.customThemeFile(&fb, name) orelse return null;
     const text = paths.readAll(std.heap.c_allocator, p) orelse return null;
@@ -133,10 +144,39 @@ fn customExtras() ?custom.Extras {
     return custom.parseExtras(text);
 }
 
-/// K2: the built-in theme is Midnight Ink while no theme is saved and the setting is on.
-pub fn inkOn() bool {
-    const pair = settings.theme_follow and settings.theme_light.len > 0 and settings.theme_dark.len > 0;
-    return builtin.useInk(settings.theme, settings.ink_default, pair);
+/// The one theme that shows now, previewed or saved, and whether the dark half of a built-in pair is wanted. A
+/// `light:A,dark:B` value follows the system; a single name follows the setting theme-mode.
+fn shownOf(value: []const u8) struct { name: []const u8, dark: bool } {
+    const dark = if (tl.parsePair(value) != null) systemIsDark() else darkHalf();
+    return .{ .name = tl.halfOf(value, dark), .dark = dark };
+}
+
+/// The built-in half that shows now, or null for any other theme. A custom theme of the same name wins.
+pub fn activeHalf() ?*const builtin.Variant {
+    const s = shownOf(preview orelse savedTheme());
+    var fb: [700]u8 = undefined;
+    if (paths.customThemeFile(&fb, s.name)) |f| if (fileExists(f)) return null;
+    if (builtin.pairNamed(s.name)) |p| return p.half(s.dark);
+    return builtin.halfNamed(s.name);
+}
+
+/// The whole built-in pair, when the theme is one by name: the phone page gets both halves.
+pub fn activePair() ?*const builtin.Pair {
+    const p = builtin.pairNamed(preview orelse savedTheme()) orelse return null;
+    return if (activeHalf() == null) null else p;
+}
+
+/// Whether the dark half of a built-in pair shows now (setting theme-mode).
+pub fn darkHalf() bool {
+    return switch (settings.theme_mode) {
+        .system => systemIsDark(),
+        .light => false,
+        .dark => true,
+    };
+}
+
+fn increaseContrast() bool {
+    return u.cls("NSWorkspace").msgSend(u.objc.Object, "sharedWorkspace", .{}).msgSend(bool, "accessibilityDisplayShouldIncreaseContrast", .{});
 }
 
 /// `theme = <value>` for a saved or previewed theme. The built-in MeowTerm theme is written to a theme file in MeowTerm's
@@ -144,12 +184,21 @@ pub fn inkOn() bool {
 fn themeLine(out: []u8, value: []const u8) []const u8 {
     var fb: [700]u8 = undefined;
     var pb: [700]u8 = undefined;
-    var rb: [300]u8 = undefined;
+    var rb: [1500]u8 = undefined;
     const file: []const u8 = if (supportFile(&fb, "MeowTerm.theme")) |p| blk: {
-        if (builtin.fileTextFor(&pb, inkOn())) |text| _ = paths.writeAll(p, text);
+        if (builtin.fileText(&pb)) |text| _ = paths.writeAll(p, text);
         break :blk p;
     } else "";
-    const resolved = builtin.resolve(&rb, value, file, customLookup) orelse return "";
+    var hb: [128]u8 = undefined;
+    // Only the half in use is written. Of a pair, Ghostty shows the right half but reports the colours of the light one, which
+    // the window is painted with. A change of the system appearance loads the config again (see `followsSystem`).
+    const shown = shownOf(value);
+    var named = shown.name;
+    if (builtin.pairNamed(named)) |p| {
+        var cb: [700]u8 = undefined;
+        if (customLookup(named, &cb) == null) named = builtin.pairValue(&hb, p, if (shown.dark) .dark else .light) orelse named;
+    }
+    const resolved = builtin.resolve(&rb, named, file, customLookup) orelse return "";
     return std.fmt.bufPrint(out, "theme = {s}\n", .{resolved}) catch "";
 }
 
@@ -161,20 +210,26 @@ fn removeSupport(name: []const u8) void {
 fn buildOnce(with_overrides: bool, log_diags: bool) !c.ghostty_config_t {
     const cfg = c.ghostty_config_new() orelse return error.GhosttyConfig;
     var gb: [600]u8 = undefined;
+    // MeowTerm's own defaults go first, so the user's Ghostty files win: room between the text and the card's edge.
+    var db: [700]u8 = undefined;
+    if (supportFile(&db, "defaults.conf")) |p| {
+        _ = paths.writeAll(p, "window-padding-x = 12\nwindow-padding-y = 8\n");
+        c.ghostty_config_load_file(cfg, p.ptr);
+    }
     if (paths.ghosttyOverride(&gb)) |p| c.ghostty_config_load_file(cfg, p.ptr) else c.ghostty_config_load_default_files(cfg);
     c.ghostty_config_load_recursive_files(cfg);
     // theme.conf is regenerated from the saved `theme` key on every load.
     var tb: [700]u8 = undefined;
     // No saved theme means the built-in MeowTerm theme.
     if (supportFile(&tb, "theme.conf")) |p| {
-        var line: [900]u8 = undefined;
+        var line: [1600]u8 = undefined;
         const body: []const u8 = themeLine(&line, savedTheme());
         _ = paths.writeAll(p, body);
         if (body.len > 0) c.ghostty_config_load_file(cfg, p.ptr);
     }
     if (preview) |name| {
         var pb: [700]u8 = undefined;
-        var line: [900]u8 = undefined;
+        var line: [1600]u8 = undefined;
         if (supportFile(&pb, "theme-preview.conf")) |p| {
             _ = paths.writeAll(p, themeLine(&line, name));
             c.ghostty_config_load_file(cfg, p.ptr);
@@ -402,17 +457,23 @@ pub fn themePalette() theme.Palette {
         for (&ansi) |*dst| dst.* = fg;
     }
     var pal_out = theme.Palette.derive(bg, fg, &ansi);
-    if (inkOn() and (preview == null or std.mem.eql(u8, preview.?, builtin.name)) and !pal_out.is_light) pal_out = theme.ink(pal_out);
+    const half = activeHalf();
+    if (half) |v| pal_out = theme.paint(pal_out, v.chrome);
     const extras = customExtras();
     if (extras) |e| {
         if (e.accent) |a| {
             pal_out.accent = theme.Color.rgb(a.r, a.g, a.b);
+            pal_out.working = pal_out.accent;
             pal_out.accent_fg = if (pal_out.accent.luminance() > 0.5) theme.Color.rgb(0x10, 0x14, 0x18) else theme.Color.rgb(0xff, 0xff, 0xff);
         }
         if (e.sidebar) |s| pal_out.sidebar = theme.Color.rgb(s.r, s.g, s.b);
     }
     // S1: the sidebar, the title row and the gaps share one ground, a step away from the terminal card.
-    if (settings.calm_card) pal_out = theme.calmGround(pal_out, extras != null and extras.?.sidebar != null);
+    if (settings.calm_card) pal_out = theme.calmGround(pal_out, half != null or (extras != null and extras.?.sidebar != null));
+    // Increase Contrast in System Settings: the quietest text takes the next stronger role, and borders get heavier.
+    const strong = increaseContrast();
+    @import("../ui/look.zig").contrast = strong;
+    if (strong) pal_out.tertiary = pal_out.secondary;
     return pal_out;
 }
 

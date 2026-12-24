@@ -1,5 +1,5 @@
-//! A search field over a list in a popover (the reference design `QuickOpen`: 560 wide, a 36 point field, 26 point rows, 12
-//! rows at most). Go to File (⌘P) and project search (⇧⌘F) are two sources for it. The source owns the rows:
+//! A search field over a list in a popover: 560 wide, a 44 point search row, then rows under their headings. Go to File (⌘P) and project search (⇧⌘F) and the command
+//! palette are sources for it. The source owns the rows:
 //! the picker asks for the count and for each row, tells the source when the text changes, and tells it what
 //! was picked. A source that fills its rows later (a search on a worker) calls `refresh`.
 const std = @import("std");
@@ -14,7 +14,11 @@ const geometry = @import("geometry.zig");
 const theme = @import("theme.zig");
 const Win = window.Win;
 const gpa = std.heap.c_allocator;
-const E = look.editor;
+const poprow = @import("poprow.zig");
+const tabdraw = @import("tabdraw.zig");
+const a11y = @import("a11y.zig");
+const Provider = @import("../agent/state.zig").Provider;
+const P = look.pop;
 
 pub const Row = struct {
     title: []const u8,
@@ -27,9 +31,9 @@ pub const Row = struct {
     detail_marks: []const u32 = &.{},
     /// Drawn at the right end of the row in tertiary: a shortcut or an age.
     key: []const u8 = "",
-    /// An agent's logo in place of the symbol, and a state dot at its corner (the palette's tab rows).
-    logo: ?@import("../agent/manager.zig").Provider = null,
-    dot: ?theme.Color = null,
+    /// An agent's logo, or a tab's tile with its state, in place of the symbol.
+    logo: ?Provider = null,
+    tab: ?tabdraw.Tab = null,
 };
 
 /// A scope chip under the field (round 2, 3f-A).
@@ -39,7 +43,11 @@ pub const max_chips = 8;
 pub const Source = struct {
     ctx: ?*anyopaque,
     placeholder: []const u8,
-    width: f64 = E.quick_w,
+    width: f64 = look.editor.quick_w,
+    /// What VoiceOver calls the popover.
+    label: []const u8 = "Search",
+    /// Rows with a small second line (the palette) instead of one compact line (files).
+    tall: bool = false,
     /// Shown in the list when it is empty after a query.
     empty: []const u8 = "No results",
     /// Replaces `empty` when set: the text may depend on what is typed.
@@ -73,9 +81,10 @@ const State = struct {
     field: objc.Object,
     src: Source,
     sel: usize = 0,
-    scroll: usize = 0,
-    hover: ?usize = null,
-    typed: bool = false,
+    /// Points the list is scrolled down by.
+    scroll: f64 = 0,
+    /// The tallest the list may be in this window.
+    max_body: f64,
     /// A pick is running: the source outlives the popover until it returns.
     picking: bool = false,
 };
@@ -103,7 +112,13 @@ fn ensureClasses() void {
         .{ "keyDown:", keyDown },
         .{ "acceptsFirstResponder", yes },
         .{ "acceptsFirstMouse:", yesArg },
+        .{ "isAccessibilityElement", a11y.yes },
+        .{ "accessibilityRole", a11y.roleGroup },
+        .{ "accessibilityLabel", axLabel },
+        .{ "accessibilityChildren", axChildren },
     }, null);
+    a11y.registerPress("pick:", axPick);
+    a11y.registerPress("pickchip:", axChip);
     delegate = u.defineClass("NSObject", "MTPickerField", null, .{
         .{ "controlTextDidChange:", textChanged },
         .{ "control:textView:doCommandBySelector:", doCommand },
@@ -125,48 +140,50 @@ fn stateOf(self: u.Id) ?*State {
 }
 
 fn fieldH() f64 {
-    return z(E.quick_field);
+    return z(P.search_h);
 }
 
-fn rowH() f64 {
-    return z(E.quick_row);
+fn rowH(s: *const State) f64 {
+    return z(if (s.src.tall) P.row_h else look.editor.quick_row);
 }
 
 fn hidden(s: *const State) bool {
     return if (s.src.hidden_fn) |f| f(s.src.ctx) else false;
 }
 
-fn visibleRows(s: *const State) usize {
-    return @min(s.src.count(s.src.ctx), E.quick_rows);
-}
-
-fn headerText(s: *const State) []const u8 {
-    if (s.src.count(s.src.ctx) == 0) return "";
+/// The heading over row `i`, "" when the row above has the same one.
+fn captionOf(s: *const State, i: usize) []const u8 {
+    if (s.src.section_fn) |f| {
+        const name = f(s.src.ctx, i);
+        return if (i > 0 and std.mem.eql(u8, f(s.src.ctx, i - 1), name)) "" else name;
+    }
+    if (i > 0) return "";
     return if (s.src.header_fn) |f| f(s.src.ctx) else "";
 }
 
-/// The caption's band over the rows.
-fn headerH(s: *const State) f64 {
-    return if (headerText(s).len > 0) z(look.space.sm) + z(look.font.caption) + 4 else 0;
+/// Where row `i` starts, counted from the top of the whole list. Its heading is the band above it.
+fn rowTop(s: *const State, i: usize) f64 {
+    if (s.src.section_fn == null) return @as(f64, @floatFromInt(i)) * rowH(s) + (if (captionOf(s, 0).len > 0) z(P.head_h) else 0);
+    var y: f64 = 0;
+    for (0..i + 1) |k| {
+        if (k > 0) y += rowH(s);
+        if (captionOf(s, k).len > 0) y += z(P.head_h);
+    }
+    return y;
 }
 
-/// The caption band over row `i` when it opens a group: the first row shown, or one whose group differs from the row above.
-fn captionH(s: *const State, i: usize, first: usize) f64 {
-    const f = s.src.section_fn orelse return 0;
-    const name = f(s.src.ctx, i);
-    if (name.len == 0) return 0;
-    if (i > first and std.mem.eql(u8, f(s.src.ctx, i - 1), name)) return 0;
-    return z(look.space.sm) + z(look.font.caption) + 4;
+fn listH(s: *const State) f64 {
+    const n = s.src.count(s.src.ctx);
+    return if (n == 0) z(P.row_h) else rowTop(s, n - 1) + rowH(s);
 }
 
-/// The list's height from the top of the list: rows from the first one, plus the captions of the groups among them. Fixed
-/// while the list scrolls, so the popover does not change size.
+/// The part of the list that shows.
 fn bodyH(s: *const State) f64 {
-    const n = visibleRows(s);
-    if (n == 0) return rowH();
-    var h: f64 = 0;
-    for (0..n) |i| h += rowH() + captionH(s, i, 0);
-    return h;
+    return @min(listH(s), s.max_body);
+}
+
+fn bodyTop(s: *const State) f64 {
+    return fieldH() + 1 + chipsH(s) + z(4);
 }
 
 fn chipsH(s: *const State) f64 {
@@ -189,26 +206,26 @@ fn chipRects(s: *const State, labels: *[max_chips]Chip, rects: *[max_chips]u.Rec
 
 fn height(s: *const State) f64 {
     if (hidden(s)) return fieldH();
-    return fieldH() + 1 + chipsH(s) + headerH(s) + bodyH(s) + z(look.space.md);
+    return bodyTop(s) + bodyH(s) + z(P.foot);
 }
 
-/// Where row `i` (shown, at or after the scroll position) starts, counting from the top of the list.
-fn rowY(s: *const State, i: usize) f64 {
-    var y: f64 = 0;
-    var k = s.scroll;
-    while (k < i) : (k += 1) y += rowH() + captionH(s, k, s.scroll);
-    return y + captionH(s, i, s.scroll);
-}
-
-/// True when row `i` lies wholly inside the list at the present scroll position.
-fn fits(s: *const State, i: usize) bool {
-    return i >= s.scroll and rowY(s, i) + rowH() <= bodyH(s) + 0.5;
+/// Scrolls so that the selected row and its heading show.
+fn reveal(s: *State) void {
+    const n = s.src.count(s.src.ctx);
+    if (n == 0) {
+        s.scroll = 0;
+        return;
+    }
+    const y = rowTop(s, s.sel);
+    const cap: f64 = if (captionOf(s, s.sel).len > 0) z(P.head_h) else 0;
+    if (y - cap < s.scroll) s.scroll = y - cap;
+    if (y + rowH(s) > s.scroll + bodyH(s)) s.scroll = y + rowH(s) - bodyH(s);
 }
 
 fn placeholder(s: *State) void {
     var buf: [96]u8 = undefined;
     const t = if (s.src.placeholder_fn) |f| f(s.src.ctx, &buf) else s.src.placeholder;
-    s.field.msgSend(void, "setPlaceholderString:", .{u.strn(t).value});
+    draw.placeholder(s.field, t, window.palette);
 }
 
 /// Opens the picker over the window. One at a time: an open one closes first.
@@ -220,16 +237,17 @@ pub fn show(w: *Win, src: Source) void {
     const hb = overlay.hostBounds(h);
     const width = @min(z(src.width), hb.w - 2 * z(32));
     const content = view_class.?.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = 0, .y = 0, .w = width, .h = 100 }});
-    const field = u.cls("NSTextField").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{u.Rect{ .x = z(look.space.xl), .y = (fieldH() - 20) / 2, .w = width - 2 * z(look.space.xl), .h = 20 }});
-    s.* = .{ .uid = w.uid, .content = content, .field = field, .src = src };
+    const field = u.cls("NSTextField").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithFrame:", .{fieldRect(width)});
+    s.* = .{ .uid = w.uid, .content = content, .field = field, .src = src, .max_body = std.math.clamp(hb.h - geometry.titleRowH() - fieldH() - z(70), z(P.list_min), z(P.list_max)) };
     content.setInstanceVariable("mt_ptr", objc.Object.fromId(@as(u.Id, @ptrCast(s))));
-    field.msgSend(void, "setPlaceholderString:", .{u.strn(src.placeholder).value});
-    field.msgSend(void, "setFont:", .{u.cls("NSFont").msgSend(objc.Object, "systemFontOfSize:", .{z(look.font.body)}).value});
+    field.msgSend(void, "setFont:", .{u.cls("NSFont").msgSend(objc.Object, "systemFontOfSize:", .{z(P.search_text)}).value});
     field.msgSend(void, "setTextColor:", .{draw.col(pal().text, 1).value});
     field.msgSend(void, "setDrawsBackground:", .{false});
     field.msgSend(void, "setBezeled:", .{false});
     field.msgSend(void, "setFocusRingType:", .{@as(u64, 1)});
     field.msgSend(void, "setDelegate:", .{delegate.?.value});
+    field.msgSend(void, "setAccessibilityLabel:", .{u.strn(src.label).value});
+    u.obj(field.getProperty(u.Id, "cell")).msgSend(void, "setLineBreakMode:", .{@as(u64, 4)});
     content.msgSend(void, "addSubview:", .{field.value});
     field.msgSend(void, "release", .{}); // the content owns the field now
     const area = u.cls("NSTrackingArea").msgSend(objc.Object, "alloc", .{})
@@ -251,11 +269,98 @@ pub fn show(w: *Win, src: Source) void {
         return;
     }
     _ = w.ns.msgSend(bool, "makeFirstResponder:", .{field.value});
+    say(s, true);
     // Text put in the field (":") is kept: the caret goes after it, not over a selection of it.
     if (src.initial.len > 0) {
         const ed = field.getProperty(u.Id, "currentEditor");
         if (ed != null) u.obj(ed).msgSend(void, "setSelectedRange:", .{u.Range{ .location = src.initial.len, .length = 0 }});
     }
+}
+
+/// The text field in the search row, between the magnifier and the "esc" box.
+fn fieldRect(width: f64) u.Rect {
+    const x = z(14) + z(15) + z(P.gap);
+    const h = z(P.search_text) + 6;
+    return .{ .x = x, .y = (fieldH() - h) / 2, .w = width - x - z(60), .h = h };
+}
+
+/// VoiceOver hears the selected row while the keyboard stays in the field.
+fn say(s: *State, first: bool) void {
+    const w = window.byUid(s.uid) orelse return;
+    var b: [300]u8 = undefined;
+    var o = std.Io.Writer.fixed(&b);
+    if (first) o.print("{s}. ", .{s.src.label}) catch {};
+    const n = s.src.count(s.src.ctx);
+    if (!hidden(s)) {
+        if (n == 0) o.writeAll(emptyText(s)) catch {} else rowWords(&o, s.src.row(s.src.ctx, s.sel));
+    }
+    a11y.announce(w.ns, o.buffered(), !first);
+}
+
+fn emptyText(s: *const State) []const u8 {
+    return if (s.src.empty_fn) |f| f(s.src.ctx) else s.src.empty;
+}
+
+fn rowWords(o: *std.Io.Writer, r: Row) void {
+    o.writeAll(r.title) catch return;
+    if (r.tab) |t| o.writeAll(switch (t.word) {
+        .needs_you => ", needs you",
+        .working => ", working",
+        .done => ", done",
+        .none => "",
+    }) catch return;
+    if (r.detail.len > 0) o.print(", {s}", .{r.detail}) catch return;
+    if (r.key.len > 0) o.print(", {s}", .{r.key}) catch return;
+}
+
+fn axLabel(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    const s = stateOf(self) orelse return null;
+    return u.strn(s.src.label).value;
+}
+
+fn axChildren(self: u.Id, _: u.Sel) callconv(.c) u.Id {
+    const s = stateOf(self) orelse return null;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var specs: std.ArrayList(a11y.Spec) = .empty;
+    if (chipsH(s) > 0) {
+        var labels: [max_chips]Chip = undefined;
+        var rects: [max_chips]u.Rect = undefined;
+        const n = chipRects(s, &labels, &rects);
+        for (labels[0..n], rects[0..n], 0..) |c, r, i| specs.append(a, .{ .role = a11y.roles.radio, .label = c.label, .rect = r, .selected = c.on, .checked = c.on, .ident = std.fmt.allocPrint(a, "pickchip:{d}", .{i}) catch "" }) catch {};
+    }
+    if (!hidden(s)) {
+        const w = u.obj(self).getProperty(u.Rect, "bounds").w;
+        const n = s.src.count(s.src.ctx);
+        if (n == 0) specs.append(a, .{ .role = a11y.roles.text, .label = emptyText(s), .rect = rowRect(s, 0, w) }) catch {};
+        // A long file list is read as far as it is ranked for the eye too.
+        for (0..@min(n, 200)) |i| {
+            const cap = captionOf(s, i);
+            const r = rowRect(s, i, w);
+            if (cap.len > 0) specs.append(a, .{ .role = a11y.roles.heading, .label = cap, .rect = .{ .x = r.x, .y = r.y - z(P.head_h), .w = r.w, .h = z(P.head_h) } }) catch {};
+            const b = a.alloc(u8, 300) catch break;
+            var o = std.Io.Writer.fixed(b);
+            rowWords(&o, s.src.row(s.src.ctx, i));
+            specs.append(a, .{ .role = a11y.roles.button, .label = o.buffered(), .rect = r, .selected = i == s.sel, .ident = std.fmt.allocPrint(a, "pick:{d}", .{i}) catch "" }) catch {};
+        }
+    }
+    const arr = a11y.elements(u.obj(self), specs.items);
+    u.obj(arr).msgSend(void, "insertObject:atIndex:", .{ s.field.value, @as(u64, 0) });
+    return arr;
+}
+
+fn axPick(rest: []const u8) void {
+    const s = cur orelse return;
+    const i = std.fmt.parseInt(usize, rest, 10) catch return;
+    if (i >= s.src.count(s.src.ctx)) return;
+    s.sel = i;
+    choose(s);
+}
+
+fn axChip(rest: []const u8) void {
+    const s = cur orelse return;
+    if (s.src.chip_pick) |f| f(s.src.ctx, std.fmt.parseInt(usize, rest, 10) catch return);
 }
 
 fn closedCb(ctx: ?*anyopaque) void {
@@ -282,8 +387,7 @@ pub fn refresh() void {
     const s = cur orelse return;
     const n = s.src.count(s.src.ctx);
     if (s.sel >= n) s.sel = if (n == 0) 0 else n - 1;
-    if (s.scroll > s.sel) s.scroll = s.sel;
-    const w = window.byUid(s.uid) orelse return;
+    s.scroll = std.math.clamp(s.scroll, 0, @max(0, listH(s) - bodyH(s)));
     const sup = s.content.getProperty(u.Id, "superview");
     if (sup != null) {
         const f = u.obj(sup).getProperty(u.Rect, "frame");
@@ -291,7 +395,6 @@ pub fn refresh() void {
         if (f.h != h) u.obj(sup).msgSend(void, "setFrame:", .{u.Rect{ .x = f.x, .y = f.y, .w = f.w, .h = h }});
         s.content.msgSend(void, "setFrame:", .{u.Rect{ .x = 0, .y = 0, .w = f.w, .h = h }});
     }
-    _ = w;
     s.content.msgSend(void, "setNeedsDisplay:", .{true});
 }
 
@@ -301,10 +404,10 @@ fn textChanged(_: u.Id, _: u.Sel, note: u.Id) callconv(.c) void {
     if (obj != s.field.value) return;
     s.sel = 0;
     s.scroll = 0;
-    s.typed = true;
     s.src.query(s.src.ctx, u.utf8(s.field.msgSend(objc.Object, "stringValue", .{})));
     placeholder(s);
     refresh();
+    say(s, false);
 }
 
 fn move(s: *State, d: i64) void {
@@ -312,8 +415,8 @@ fn move(s: *State, d: i64) void {
     if (n == 0) return;
     const next = std.math.clamp(@as(i64, @intCast(s.sel)) + d, 0, @as(i64, @intCast(n)) - 1);
     s.sel = @intCast(next);
-    if (s.sel < s.scroll) s.scroll = s.sel;
-    while (s.scroll < s.sel and !fits(s, s.sel)) s.scroll += 1;
+    reveal(s);
+    say(s, false);
     s.content.msgSend(void, "setNeedsDisplay:", .{true});
 }
 
@@ -375,15 +478,16 @@ fn keyDown(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     }
 }
 
+fn rowRect(s: *const State, i: usize, w: f64) u.Rect {
+    return .{ .x = z(P.list_pad), .y = bodyTop(s) + rowTop(s, i) - s.scroll, .w = w - 2 * z(P.list_pad), .h = rowH(s) };
+}
+
 fn rowAt(s: *const State, y: f64) ?usize {
-    if (hidden(s)) return null;
-    const top = fieldH() + 1 + chipsH(s) + headerH(s);
-    if (y < top) return null;
-    const n = s.src.count(s.src.ctx);
-    var i = s.scroll;
-    while (i < n and i < s.scroll + E.quick_rows) : (i += 1) {
-        const y0 = top + rowY(s, i);
-        if (y >= y0 and y < y0 + rowH()) return i;
+    if (hidden(s) or y < bodyTop(s) or y >= bodyTop(s) + bodyH(s)) return null;
+    for (0..s.src.count(s.src.ctx)) |i| {
+        const r = rowRect(s, i, 0);
+        if (y < r.y) return null;
+        if (y < r.y + r.h) return i;
     }
     return null;
 }
@@ -420,11 +524,9 @@ fn mouseMoved(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
 
 fn scrollWheel(self: u.Id, _: u.Sel, ev: u.Id) callconv(.c) void {
     const s = stateOf(self) orelse return;
-    const n = s.src.count(s.src.ctx);
-    if (n <= E.quick_rows or hidden(s)) return;
-    const d = u.obj(ev).getProperty(f64, "scrollingDeltaY");
-    if (d > 0 and s.scroll > 0) s.scroll -= 1;
-    if (d < 0 and s.scroll + E.quick_rows < n) s.scroll += 1;
+    if (hidden(s)) return;
+    const d = u.obj(ev).getProperty(f64, "scrollingDeltaY") * (if (u.obj(ev).getProperty(bool, "hasPreciseScrollingDeltas")) @as(f64, 1) else 12);
+    s.scroll = std.math.clamp(s.scroll - d, 0, @max(0, listH(s) - bodyH(s)));
     u.obj(self).msgSend(void, "setNeedsDisplay:", .{true});
 }
 
@@ -432,6 +534,8 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
     const s = stateOf(self) orelse return;
     const p = pal();
     const b = u.obj(self).getProperty(u.Rect, "bounds");
+    draw.symbolAt("magnifyingglass", z(14) + z(7.5), fieldH() / 2, z(look.font.body), look.weight.regular, p.secondary, 1);
+    _ = poprow.keyBox("esc", b.w - z(14), fieldH() / 2, p);
     if (hidden(s)) return;
     draw.fillRect(.{ .x = 0, .y = fieldH(), .w = b.w, .h = 1 }, p.text, look.alpha.border);
     if (chipsH(s) > 0) {
@@ -444,116 +548,33 @@ fn drawRect(self: u.Id, _: u.Sel, _: u.Rect) callconv(.c) void {
         }
     }
     const n = s.src.count(s.src.ctx);
-    var top = fieldH() + 1 + chipsH(s);
-    if (n == 0) {
-        const t = if (s.src.empty_fn) |f| f(s.src.ctx) else s.src.empty;
-        draw.textMid(t, z(look.space.xl), top + rowH() / 2, b.w - 2 * z(look.space.xl), z(look.font.label), p.tertiary, .regular);
-        return;
-    }
-    const cap = headerText(s);
-    if (cap.len > 0) {
-        draw.textMid(cap, z(look.space.xl), top + z(look.space.sm) + z(look.font.caption) / 2 + 1, b.w - 2 * z(look.space.xl), z(look.font.caption), p.tertiary, .regular);
-        top += headerH(s);
-    }
-    const inset = z(look.space.sm);
-    var i = s.scroll;
-    while (i < n and i < s.scroll + E.quick_rows) : (i += 1) {
-        const cap_h = captionH(s, i, s.scroll);
-        const y0 = top + rowY(s, i) - cap_h;
-        if (y0 + cap_h + rowH() > top + bodyH(s) + 0.5) break;
-        if (cap_h > 0) {
-            const name = s.src.section_fn.?(s.src.ctx, i);
-            draw.textMid(name, z(look.space.xl), y0 + z(look.space.sm) + z(look.font.caption) / 2 + 1, b.w - 2 * z(look.space.xl), z(look.font.caption), p.tertiary, .semibold);
-        }
+    if (n == 0) return draw.textMid(emptyText(s), z(P.list_pad + P.row_pad), bodyTop(s) + z(P.row_h) / 2, b.w - 2 * z(P.list_pad + P.row_pad), z(look.font.body), p.secondary, .regular);
+    draw.saveState();
+    defer draw.restoreState();
+    draw.clipRound(.{ .x = 0, .y = bodyTop(s), .w = b.w, .h = bodyH(s) }, 0);
+    for (0..n) |i| {
+        const rect = rowRect(s, i, b.w);
+        if (rect.y - z(P.head_h) > bodyTop(s) + bodyH(s)) break;
+        if (rect.y + rect.h < bodyTop(s)) continue;
+        const cap = captionOf(s, i);
+        if (cap.len > 0) poprow.heading(cap, rect.x + z(P.row_pad), rect.y - z(P.head_h), rect.w, if (std.mem.eql(u8, cap, "Needs you")) p.warning else p.tertiary);
         const r = s.src.row(s.src.ctx, i);
-        const y = y0 + cap_h;
-        const rect = u.Rect{ .x = inset, .y = y, .w = b.w - 2 * inset, .h = rowH() };
-        if (i == s.sel) draw.fillRound(rect, z(look.radius.chip), p.surface_hover, 1);
-        const cy = y + rowH() / 2;
-        const mark_cx = rect.x + z(look.space.xl) + z(7);
-        if (r.logo) |lg| {
-            draw.providerMark(lg, mark_cx, cy, z(look.font.label), p.secondary, p.tertiary);
-        } else draw.symbolAt(r.symbol, mark_cx, cy, z(look.font.label), look.weight.regular, r.tint orelse p.secondary, 1);
-        if (r.dot) |dc| {
-            const dx = mark_cx + z(6);
-            const dy = cy + z(5);
-            draw.fillDot(dx, dy, z(8), p.surface_hover);
-            draw.fillDot(dx, dy, z(6), dc);
+        if (s.src.tall) {
+            poprow.row(.{ .lead = if (r.tab) |t| .{ .tab = t } else if (r.logo) |l| .{ .logo = l } else .{ .symbol = r.symbol }, .title = r.title, .marks = r.title_marks, .small = r.detail, .small_marks = r.detail_marks, .end = r.key, .tint = r.tint, .selected = i == s.sel }, rect, p);
+            continue;
         }
-        var x = rect.x + z(look.space.xl) + z(look.space.xxl) + z(look.space.md);
-        var right_edge = rect.x + rect.w - z(look.space.md);
+        if (i == s.sel) draw.fillRound(rect, z(P.row_r), p.surface_hover, 1);
+        const cy = rect.y + rect.h / 2;
+        draw.symbolAt(r.symbol, rect.x + z(P.row_pad + P.mark / 2), cy, z(look.font.label), look.weight.regular, r.tint orelse p.secondary, 1);
+        var x = rect.x + z(P.row_pad + P.mark + P.gap);
+        var right = rect.x + rect.w - z(P.row_pad);
         if (r.key.len > 0) {
             const kw = draw.textWidth(r.key, z(look.font.caption), .regular);
-            draw.textMid(r.key, right_edge - kw, cy, kw + 2, z(look.font.caption), p.tertiary, .regular);
-            right_edge -= kw + z(look.space.lg);
+            draw.textMid(r.key, right - kw, cy, kw + 2, z(look.font.caption), p.tertiary, .regular);
+            right -= kw + z(P.gap);
         }
-        const room = right_edge - x;
-        // Matched characters in the accent (the title's in semibold; a git-tinted name keeps its tint).
-        const title_w = @min(drawMarked(r.title, r.title_marks, x, cy, room, z(look.font.body), r.tint orelse p.text, r.tint orelse p.accent, true) + 2, room);
-        x += title_w + z(look.space.md);
-        if (r.detail.len > 0 and x < right_edge - z(40)) _ = drawMarkedHead(r.detail, r.detail_marks, x, cy, right_edge - x, z(look.font.label), p.tertiary, p.accent);
+        const room = right - x;
+        x += @min(poprow.marked(r.title, r.title_marks, x, cy, room, z(look.font.body), r.tint orelse p.text, r.tint orelse p.accent, true, .regular) + 2, room) + z(look.space.md);
+        if (r.detail.len > 0 and x < right - z(40)) _ = poprow.markedHead(r.detail, r.detail_marks, x, cy, right - x, z(look.font.label), p.tertiary, p.accent);
     }
-}
-
-fn charLen(b: u8) usize {
-    return if (b < 0x80) 1 else if (b >= 0xF0) 4 else if (b >= 0xE0) 3 else if (b >= 0xC0) 2 else 1;
-}
-
-/// As `drawMarked`, but a text too wide for `room` is cut at its head with an ellipsis, so the folder next to the file
-/// stays visible.
-fn drawMarkedHead(text: []const u8, marks: []const u32, x0: f64, cy: f64, room: f64, size: f64, base: theme.Color, mark: theme.Color) f64 {
-    if (draw.textWidth(text, size, .regular) <= room) return drawMarked(text, marks, x0, cy, room, size, base, mark, false);
-    const ell = "\u{2026}";
-    const ew = draw.textWidth(ell, size, .regular);
-    const start = headStart(text, room - ew, size);
-    var shifted: [64]u32 = undefined;
-    var n: usize = 0;
-    for (marks) |m| if (m >= start and n < shifted.len) {
-        shifted[n] = @intCast(m - start);
-        n += 1;
-    };
-    draw.textMid(ell, x0, cy, ew + 2, size, base, .regular);
-    return ew + drawMarked(text[start..], shifted[0..n], x0 + ew, cy, room - ew, size, base, mark, false);
-}
-
-/// The first byte of the part of `text` that fits `room` points counted from its end.
-fn headStart(text: []const u8, room: f64, size: f64) usize {
-    var i = text.len;
-    var w: f64 = 0;
-    while (i > 0) {
-        var j = i - 1;
-        while (j > 0 and text[j] & 0xC0 == 0x80) j -= 1;
-        const cw = draw.textWidth(text[j..i], size, .regular);
-        if (w + cw > room) break;
-        w += cw;
-        i = j;
-    }
-    return i;
-}
-
-fn markedAt(marks: []const u32, i: usize, len: usize) bool {
-    for (marks) |m| if (m >= i and m < i + len) return true;
-    return false;
-}
-
-/// `text` with the characters at `marks` (byte offsets) in `mark` and the rest in `base`, from `x`, at most `room` wide.
-/// Returns the width drawn.
-fn drawMarked(text: []const u8, marks: []const u32, x0: f64, cy: f64, room: f64, size: f64, base: theme.Color, mark: theme.Color, strong: bool) f64 {
-    var x = x0;
-    var i: usize = 0;
-    while (i < text.len and x < x0 + room) {
-        const m = markedAt(marks, i, @min(charLen(text[i]), text.len - i));
-        var j = i;
-        while (j < text.len) {
-            const l = @min(charLen(text[j]), text.len - j);
-            if (markedAt(marks, j, l) != m) break;
-            j += l;
-        }
-        const face: draw.Face = if (m and strong) .semibold else .regular;
-        const w = draw.textWidth(text[i..j], size, face);
-        draw.textMid(text[i..j], x, cy, @min(w + 1, x0 + room - x), size, if (m) mark else base, face);
-        x += w;
-        i = j;
-    }
-    return @min(x - x0, room);
 }

@@ -1,11 +1,6 @@
-//! The usage notch: a dark pill at the right end of the agent bar with one ring per agent that is switched on
-//! (Claude, Codex, Kiro, in that order), the percent under each ring. A ring fills to the share of the most used limit
-//! window and turns amber from 70 percent and red from 90. The agent's logo sits in the middle, a small dot at its
-//! corner says what the agent is doing (working, waiting for you, idle), and a ring with no reading is drawn as a ring
-//! of dots with a dash under it. Hovering a ring opens a card (below): a dark bubble with a pointer, drawn by the overlay
-//! host so it sits above everything. It stays while the pointer is over the ring or the card. A click on a ring, or on
-//! asks for a fresh reading; it never opens Settings. Readings come from agent/manager.zig `meterOf`; the
-//! numbers and colour steps are in agent/meter.zig.
+//! The card of the usage pill in the title row: the plan's limits, how much of each is used and when it resets, drawn by the overlay
+//! host so it sits above everything. It stays while the pointer is over the pill or the card, and a click on it opens the Usage
+//! window. Readings come from agent/manager.zig; the numbers and colour steps are in agent/meter.zig.
 const std = @import("std");
 const u = @import("../app/objc_util.zig");
 const objc = u.objc;
@@ -17,7 +12,6 @@ const overlay = @import("overlay.zig");
 const agentbar = @import("agentbar.zig");
 const manager = @import("../agent/manager.zig");
 const meter = @import("../agent/meter.zig");
-const state = @import("../agent/state.zig");
 const fsutil = @import("../agent/fsutil.zig");
 const runtime = @import("../ghostty/runtime.zig");
 const sysrate = @import("../app/sysrate.zig");
@@ -25,24 +19,8 @@ const sysrate = @import("../app/sysrate.zig");
 const Provider = manager.Provider;
 const Slot = manager.Slot;
 
-const ring_d: f64 = 24;
-const pill_pad_x: f64 = 10;
-const pill_pad_top: f64 = 5;
-const label_gap: f64 = 2;
-const label_h: f64 = 12;
-const col_w: f64 = 32;
-const col_gap: f64 = 6;
-const pill_h: f64 = pill_pad_top + ring_d + label_gap + label_h + 4;
-const pill_r: f64 = 15;
-/// Space between the notch and the window's right edge.
-const edge: f64 = look.space.lg;
-
 fn same(a: Slot, b: Slot) bool {
     return a.p == b.p and a.a == b.a;
-}
-
-fn z(v: f64) f64 {
-    return look.z(v);
 }
 
 /// The hover card's sizes: smaller, font too, with "compact-usage".
@@ -50,84 +28,9 @@ fn cz(v: f64) f64 {
     return look.z(v) * sysrate.cardScale(runtime.settings.compact_usage);
 }
 
-/// C4: the notch shows your own Claude, Codex and Kiro. The other Claude logins show in Claude's hover card, unless the
-/// setting `account-rings-all` asks for one ring each.
+/// C4: the other Claude logins show in Claude's card, unless the setting `account-rings-all` is on.
 fn compact() bool {
     return !runtime.settings.account_rings_all;
-}
-
-pub fn count() usize {
-    var n: usize = 0;
-    while (nth(n) != null) n += 1;
-    return n;
-}
-
-fn nth(i: usize) ?Slot {
-    var k: usize = 0;
-    var j: usize = 0;
-    while (manager.slotAt(j)) |s| : (j += 1) {
-        if (s.a > 0 and compact()) continue;
-        if (k == i) return s;
-        k += 1;
-    }
-    return null;
-}
-
-/// The room the notch takes at the right end of the bar, with the gap before it. 0 when no ring is shown.
-pub fn reserved() f64 {
-    const n = count();
-    if (n == 0) return 0;
-    return width(n) + z(edge) + z(look.space.md);
-}
-
-/// The bar must be tall enough for the pill and its percent text. 0 when no ring is shown.
-pub fn minBarHeight() f64 {
-    return if (count() == 0) 0 else z(pill_h + 8);
-}
-
-fn width(n: usize) f64 {
-    const nf: f64 = @floatFromInt(n);
-    return z(pill_pad_x) * 2 + nf * z(col_w) + (nf - 1) * z(col_gap);
-}
-
-fn pillRect(b: u.Rect) ?u.Rect {
-    const n = count();
-    if (n == 0) return null;
-    const w = width(n);
-    const h = z(pill_h);
-    return .{ .x = b.w - z(edge) - w, .y = @floor((b.h - h) / 2), .w = w, .h = h };
-}
-
-fn ringCx(r: u.Rect, i: usize) f64 {
-    return r.x + z(pill_pad_x) + z(col_w) / 2 + @as(f64, @floatFromInt(i)) * (z(col_w) + z(col_gap));
-}
-
-fn ringCy(r: u.Rect) f64 {
-    return r.y + z(pill_pad_top) + z(ring_d) / 2;
-}
-
-/// The agent whose ring is under (x, y) of the bar, or null.
-pub fn ringAt(b: u.Rect, x: f64, y: f64) ?Slot {
-    const r = pillRect(b) orelse return null;
-    if (y < r.y or y > r.y + r.h or x < r.x or x > r.x + r.w) return null;
-    var i: usize = 0;
-    while (nth(i)) |p| : (i += 1) {
-        const cx = ringCx(r, i);
-        if (x >= cx - z(col_w) / 2 - z(col_gap) / 2 and x <= cx + z(col_w) / 2 + z(col_gap) / 2) return p;
-    }
-    return null;
-}
-
-/// The ring of `p` in bar coordinates: where the card's pointer aims.
-fn ringRect(b: u.Rect, p: Slot) ?u.Rect {
-    const r = pillRect(b) orelse return null;
-    var i: usize = 0;
-    while (nth(i)) |q| : (i += 1) {
-        if (!same(q, p)) continue;
-        const d = z(ring_d);
-        return .{ .x = ringCx(r, i) - d / 2, .y = r.y, .w = d, .h = d + z(pill_pad_top) };
-    }
-    return null;
 }
 
 fn levelColor(l: meter.Level, p: theme.Palette) theme.Color {
@@ -138,74 +41,7 @@ fn levelColor(l: meter.Level, p: theme.Palette) theme.Color {
     };
 }
 
-/// The most urgent state among the agents of kind `p`: waiting for you, else working, else idle; null with none running.
-fn stateOf(p: Slot) ?state.RowState {
-    return manager.slotRowState(p);
-}
-
-pub fn paint(b: u.Rect, pal: theme.Palette, hover: ?Slot) void {
-    const r = pillRect(b) orelse return;
-    const now = fsutil.now();
-    // A dark pill on any theme: the notch is a small fixed object, like a hardware cut-out.
-    const pill = if (pal.is_light) theme.Color.rgb(0x17, 0x1b, 0x1f) else theme.Color.rgb(0x08, 0x0b, 0x0d);
-    draw.fillRound(r, z(pill_r), pill, 1);
-    draw.strokeRound(r, z(pill_r), theme.Color.rgb(0xff, 0xff, 0xff), 0.10, look.stroke.hairline);
-    const cy = ringCy(r);
-    const track = theme.Color.rgb(0xff, 0xff, 0xff);
-    const ink = theme.Color.rgb(0xe8, 0xea, 0xee);
-    var i: usize = 0;
-    while (nth(i)) |p| : (i += 1) {
-        const cx = ringCx(r, i);
-        const d = z(ring_d);
-        const ms = manager.meterOfSlot(p);
-        const lit = hover != null and same(hover.?, p);
-        if (lit) draw.fillRound(.{ .x = cx - z(col_w) / 2, .y = r.y + z(2), .w = z(col_w), .h = r.h - z(4) }, z(10), theme.Color.rgb(0xff, 0xff, 0xff), 0.08);
-        const frac: ?f64 = if (ms.reading) |rd| rd.main() else null;
-        if (frac) |f| {
-            const stale = now - ms.at > meter.stale_secs;
-            draw.ringProgress(cx, cy, d, f, levelColor(meter.level(f), pal), track, z(2.6));
-            if (stale) draw.strokeDot(cx, cy, d + z(3), pill, 0.35, z(1));
-        } else {
-            // No reading: a ring of dots.
-            const dots: usize = 12;
-            const rad = (d - z(2.6)) / 2;
-            var k: usize = 0;
-            while (k < dots) : (k += 1) {
-                const a = std.math.pi * 2.0 * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(dots));
-                draw.fillDotAlpha(cx + @sin(a) * rad, cy - @cos(a) * rad, z(1.8), track, 0.45);
-            }
-        }
-        draw.providerMark(p.p, cx, cy, z(12), ink, agentbar.providerColor(p.p));
-        if (stateOf(p)) |s| {
-            const col: ?theme.Color = switch (s) {
-                .needs_you => pal.warning,
-                .working => pal.accent,
-                .idle => pal.success,
-                .unknown => null,
-            };
-            if (col) |c| {
-                const dx = cx + d * 0.38;
-                const dy = cy + d * 0.38;
-                draw.fillDot(dx, dy, z(7), pill);
-                draw.fillDot(dx, dy, z(4.5), c);
-            }
-        }
-        // The percent under the ring; a dash when there is no reading.
-        var pb: [8]u8 = undefined;
-        const txt: []const u8 = if (frac) |f| std.fmt.bufPrint(&pb, "{d:.0}%", .{f * 100}) catch "" else "\u{2013}";
-        const fs = z(10);
-        const tw = draw.textWidth(txt, fs, .semibold);
-        draw.textMid(txt, cx - tw / 2, r.y + z(pill_pad_top) + d + z(label_gap) + z(label_h) / 2, tw + 4, fs, if (frac != null) ink else theme.Color.rgb(0x8a, 0x90, 0x98), .semibold);
-    }
-}
-
-// The usage pill inside the agent bar (2f-B): ring, plan and percent of the bar's own agent, next to its model chip.
-
-const inl_ring: f64 = 14;
-const inl_pad: f64 = 8;
-const inl_gap: f64 = 6;
-
-/// "Max · 62%", or "62%" when no plan is known, or a dash without a reading. Plan names come from `manager.planOf` only.
+/// "Max · 62%", or "62%" when no plan is known, or a dash without a reading (the status bar). Plan names come from `manager.planOf` only.
 pub fn inlineText(buf: []u8, p: Slot) []const u8 {
     const ms = manager.meterOfSlot(p);
     var plan = manager.planOfSlot(p);
@@ -222,72 +58,33 @@ pub fn inlineText(buf: []u8, p: Slot) []const u8 {
 
 var inline_name: [96]u8 = undefined;
 
-pub fn inlineWidth(text: []const u8) f64 {
-    return z(inl_pad) * 2 + z(inl_ring) + z(inl_gap) + @min(draw.textWidth(text, z(look.font.caption), .semibold), z(150));
-}
-
-pub fn paintInline(x: f64, w: f64, cy: f64, p: Slot, hot: bool, pal: theme.Palette) void {
-    const h = z(look.agent_bar.control_h);
-    const r = u.Rect{ .x = x, .y = cy - h / 2, .w = w, .h = h };
-    const pill = if (pal.is_light) theme.Color.rgb(0x17, 0x1b, 0x1f) else theme.Color.rgb(0x08, 0x0b, 0x0d);
-    draw.fillRound(r, h / 2, pill, 1);
-    draw.strokeRound(r, h / 2, theme.Color.rgb(0xff, 0xff, 0xff), if (hot) 0.22 else 0.10, look.stroke.hairline);
-    const ms = manager.meterOfSlot(p);
-    const frac: ?f64 = if (ms.reading) |rd| rd.main() else null;
-    const rcx = x + z(inl_pad) + z(inl_ring) / 2;
-    const track = theme.Color.rgb(0xff, 0xff, 0xff);
-    if (frac) |f| {
-        draw.ringProgress(rcx, cy, z(inl_ring), f, levelColor(meter.level(f), pal), track, z(2.2));
-    } else {
-        draw.strokeDot(rcx, cy, z(inl_ring) - z(1.2), track, 0.35, z(1.2));
-    }
-    draw.providerMark(p.p, rcx, cy, z(7), theme.Color.rgb(0xe8, 0xea, 0xee), agentbar.providerColor(p.p));
-    var tb: [64]u8 = undefined;
-    const txt = inlineText(&tb, p);
-    const tx = x + z(inl_pad) + z(inl_ring) + z(inl_gap);
-    draw.textMid(txt, tx, cy, @max(0, x + w - z(inl_pad) - tx), z(look.font.caption), if (frac != null) theme.Color.rgb(0xe8, 0xea, 0xee) else theme.Color.rgb(0x8a, 0x90, 0x98), .semibold);
-}
-
 // Hover card
 
 var cur: ?Slot = null;
 var cur_view: ?objc.Object = null;
-/// Where the card points while it was opened from the usage pill of the agent bar; null: at a ring of the notch.
-var inline_rect: ?u.Rect = null;
+/// The pill, in the coordinates of `cur_view`: what the card points at.
+var anchor: u.Rect = undefined;
 var card_w: f64 = 0;
 var card_h: f64 = 0;
 
-const grey = theme.Color.rgb(0x9a, 0xa0, 0xa8);
-const white = theme.Color.rgb(0xf2, 0xf4, 0xf6);
+/// The card's text colours, taken from the palette each time it is laid out.
+var grey = theme.Color.rgb(0x9a, 0xa0, 0xa8);
+var white = theme.Color.rgb(0xf2, 0xf4, 0xf6);
 const card_pad: f64 = 14;
 const head_h: f64 = 38;
 const block_h: f64 = 50;
 const block_gap: f64 = 12;
 const msg_h: f64 = 20;
 
-/// The pointer is over `p`'s ring (null: over no ring). Opens, keeps or schedules the end of the card.
-pub fn hoverRing(view: objc.Object, ns: objc.Object, p: ?Slot) void {
-    inline_rect = null;
-    hoverImpl(view, ns, p);
-}
-
-/// The pointer is over the usage pill inside the agent bar (`r`, in bar coordinates); the card points at it.
+/// The pointer is over the usage pill (`r` in `view`): opens or keeps its card.
 pub fn hoverInline(view: objc.Object, ns: objc.Object, p: Slot, r: u.Rect) void {
-    inline_rect = r;
-    hoverImpl(view, ns, p);
-}
-
-fn hoverImpl(view: objc.Object, ns: objc.Object, p: ?Slot) void {
-    const prov = p orelse {
-        overlay.cardLeave(ns);
-        return;
-    };
-    if (cur != null and same(cur.?, prov) and overlay.cardShown(ns, &card_ops)) return overlay.cardKeep(ns);
-    cur = prov;
+    anchor = r;
+    if (cur != null and same(cur.?, p) and overlay.cardShown(ns, &card_ops)) return overlay.cardKeep(ns);
+    cur = p;
     cur_view = view;
     // Hovering reads usage when due (Kiro: at most every 15 minutes, because its read can spend credits).
-    manager.requestUsageFor(prov);
-    if (prov.p == .claude and prov.a == 0 and compact()) {
+    manager.requestUsageFor(p);
+    if (p.p == .claude and p.a == 0 and compact()) {
         var a: u8 = 1;
         while (a <= manager.loginCount()) : (a += 1) manager.requestUsageFor(.{ .p = .claude, .a = a });
     }
@@ -300,10 +97,8 @@ pub fn leave(ns: objc.Object) void {
 
 fn show(ns: objc.Object, view: objc.Object) void {
     const p = cur orelse return;
-    const b = view.getProperty(u.Rect, "bounds");
-    const rr = inline_rect orelse (ringRect(b, p) orelse return);
     const hb = overlay.hostFor(ns) orelse return;
-    const a = overlay.rectToHost(hb, view, rr);
+    const a = overlay.rectToHost(hb, view, anchor);
     card_w = cz(264);
     card_h = layoutCard(p, null);
     overlay.showCard(ns, a, card_w, card_h, &card_ops);
@@ -360,6 +155,8 @@ fn dateText(buf: []u8, t_in: i64) []const u8 {
 /// Measures the card (body null) or draws it into `body` and returns its height either way.
 fn layoutCard(p: Slot, body: ?u.Rect) f64 {
     const pal = window.palette;
+    grey = pal.secondary;
+    white = pal.text;
     const ms = manager.meterOfSlot(p);
     const now = fsutil.now();
     const pad = cz(card_pad);
@@ -431,7 +228,7 @@ fn layoutCard(p: Slot, body: ?u.Rect) f64 {
     y = otherAccounts(p, body, x, y, w, pal);
     // A hint that the card opens the Usage window.
     y += cz(8);
-    if (body != null) draw.textMid("Click for limits and breakdown", x, y + cz(6), w, cz(10), grey, .regular);
+    if (body != null) draw.textMid("Click for limits", x, y + cz(6), w, cz(10), grey, .regular);
     y += cz(16);
     return y - y0 + 2 * pad;
 }
@@ -450,7 +247,7 @@ fn otherAccounts(p: Slot, body: ?u.Rect, x: f64, y_in: f64, w: f64, pal: theme.P
         if (!manager.slotShown(s)) continue;
         if (!any) {
             y += cz(10);
-            if (body != null) draw.fillRect(.{ .x = x, .y = y, .w = w, .h = look.stroke.hairline }, theme.Color.rgb(0xff, 0xff, 0xff), 0.12);
+            if (body != null) draw.fillRect(.{ .x = x, .y = y, .w = w, .h = look.stroke.hairline }, pal.text, look.alpha.border);
             y += cz(8);
             any = true;
         }
@@ -482,7 +279,7 @@ fn message(body: ?u.Rect, x: f64, y: f64, w: f64, text: []const u8) f64 {
 }
 
 pub fn bar(r: u.Rect, used: f64, pal: theme.Palette) void {
-    draw.fillCapsule(r, theme.Color.rgb(0xff, 0xff, 0xff), 0.14);
+    draw.fillCapsule(r, pal.text, 0.14);
     const f = std.math.clamp(used / 100.0, 0.0, 1.0);
     if (f <= 0.0) return;
     const fw = @max(r.h, r.w * f);
@@ -492,7 +289,7 @@ pub fn bar(r: u.Rect, used: f64, pal: theme.Palette) void {
 /// The account line under the title: the signed-in account when the CLI printed one.
 fn subtitle(p: Slot) []const u8 {
     const a = manager.authOfSlot(p);
-    // An extra login's address is masked as in Settings ("ro***@gmail.com").
+    // An extra login's address is masked as in Settings ("ro••••@gmail.com").
     const acct = if (a.status != .signed_in) "" else if (p.a > 0) @import("../agent/multi.zig").maskEmail(&mask_buf, a.accountText()) else a.accountText();
     const plan = manager.planOfSlot(p);
     if (plan.len == 0) return acct;

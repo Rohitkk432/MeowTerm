@@ -13,7 +13,7 @@ const history = @import("../model/history.zig");
 pub const Summary = history.Summary;
 pub const chunk = 128 * 1024;
 
-const ClaudeInfo = struct { title: []const u8, updated: i64, created: i64, cwd: []const u8, branch: []const u8 = "" };
+const ClaudeInfo = struct { title: []const u8, updated: i64, created: i64, cwd: []const u8, branch: []const u8 = "", prompt: []const u8 = "" };
 
 fn jsonStrAfter(line: []const u8, key: []const u8) ?[]const u8 {
     const p = std.mem.indexOf(u8, line, key) orelse return null;
@@ -115,7 +115,7 @@ pub fn claudeSummary(arena: std.mem.Allocator, head: []const u8, tail: []const u
     feed(arena, head, false, &st);
     feed(arena, tail, partial_tail, &st);
     const title = st.custom orelse st.ai orelse st.prompt orelse return null;
-    return .{ .title = title, .updated = st.updated, .created = st.created, .cwd = st.cwd orelse "", .branch = st.branch orelse "" };
+    return .{ .title = title, .updated = st.updated, .created = st.created, .cwd = st.cwd orelse "", .branch = st.branch orelse "", .prompt = if (st.custom orelse st.ai) |_| st.prompt orelse "" else "" };
 }
 
 /// Scans every project folder of Claude's config directory. `only_key` limits it to one project key.
@@ -167,6 +167,7 @@ fn scanClaudeDir(arena: std.mem.Allocator, cdir: []const u8, acct: u8, only_key:
                 .created = info.created,
                 .folder = info.cwd,
                 .branch = info.branch,
+                .prompt = info.prompt,
                 .path = arena.dupe(u8, fpath) catch "",
                 .account = acct,
             }) catch break;
@@ -487,6 +488,9 @@ test "claude summary: rename beats AI title beats first prompt; time from the la
     try std.testing.expectEqual(files.parseIso("2026-12-01T11:00:00Z"), info2.updated);
     const prompt_only = "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Write docs\\nplease\"}]}}\n";
     try std.testing.expectEqualStrings("Write docs", claudeSummary(a, prompt_only, "", false).?.title);
+    // The first prompt is kept for the detail pane only when the title says something else.
+    try std.testing.expectEqualStrings("", claudeSummary(a, prompt_only, "", false).?.prompt);
+    try std.testing.expectEqualStrings("Write docs", claudeSummary(a, prompt_only ++ "{\"type\":\"ai-title\",\"aiTitle\":\"Docs\"}\n", "", false).?.prompt);
 }
 
 test "claude summary skips caveats, sidechains and empty sessions" {

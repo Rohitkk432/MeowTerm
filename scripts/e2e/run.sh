@@ -20,7 +20,7 @@ export E2E_HOME
 OUT=$ROOT/docs/e2e/latest
 export OUT
 SOCK=$E2E_HOME/support/meowterm.sock
-APP=$ROOT/zig-out-e2e/MeowTerm.app
+APP="$ROOT/zig-out-e2e/MeowTerm E2E.app"
 BUNDLE_ID=dev.rohit.meowterm.e2e
 GUARD_N=0; PEAK_KB=0; PID=""; OUR_ASN=""
 unset MEOWTERM_SOCKET MEOWTERM_TAB MEOWTERM_PANE MEOWTERM_HOME
@@ -119,7 +119,7 @@ du -sk "$OUT" | awk '{print $1}' > "$OUT/out_kb"
 du -sk "$E2E_HOME" | awk '{print $1}' > "$OUT/home_kb"
 du -sk "$ROOT/zig-out-e2e" | awk '{print $1}' > "$OUT/build_kb"
 # The test build is deleted once the screenshots are saved (disk is tight); the next run rebuilds.
-find "$ROOT/zig-out-e2e" -mindepth 1 -delete 2>/dev/null; rmdir "$ROOT/zig-out-e2e/MeowTerm.app" "$ROOT/zig-out-e2e/bin" "$ROOT/zig-out-e2e" 2>/dev/null
+find "$ROOT/zig-out-e2e" -mindepth 1 -delete 2>/dev/null; rmdir "$ROOT/zig-out-e2e/MeowTerm E2E.app" "$ROOT/zig-out-e2e/bin" "$ROOT/zig-out-e2e" 2>/dev/null
 finish_report
 cat "$OUT/summary.md"
 grep -q $'\tFAIL\t' "$OUT/results.tsv" && exit 1

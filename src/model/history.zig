@@ -305,6 +305,8 @@ pub const Summary = struct {
     folder: []const u8 = "",
     /// The git branch the session recorded (Claude writes it on each line; Kiro does not). Empty when unknown.
     branch: []const u8 = "",
+    /// The first thing the person asked, for the detail pane. Empty when unknown or when it is the title already.
+    prompt: []const u8 = "",
     /// The file that holds the conversation (Claude's `.jsonl`, Kiro's `messages.jsonl`); empty when unknown.
     /// Only ever read, for the message count and the search inside chats.
     path: []const u8 = "",
@@ -407,31 +409,6 @@ fn matchesText(store: *const Store, s: Summary, q: Query) bool {
     return false;
 }
 
-/// Whether the title (the name shown in the row) holds the query. A row that matches only through its
-/// folder, its id or the chat's text shows another line under the title.
-pub fn titleMatches(store: *const Store, s: Summary, text: []const u8) bool {
-    const needle = std.mem.trim(u8, text, " \t");
-    return needle.len > 0 and std.ascii.findIgnoreCase(displayTitle(store, s), needle) != null;
-}
-
-/// The second line of a row: folder name, branch and message count, joined by " · ", for what is known.
-/// `folder` is the whole path (its last part is shown). The wide window has a folder column, so it passes `show_folder` false.
-pub fn metaLine(buf: []u8, folder: []const u8, branch: []const u8, messages: ?u32, show_folder: bool) []const u8 {
-    var n: usize = 0;
-    const base = std.fs.path.basename(folder);
-    if (show_folder and base.len > 0) n = put(buf, n, base);
-    if (branch.len > 0) {
-        if (n > 0) n = put(buf, n, " \u{b7} ");
-        n = put(buf, n, branch);
-    }
-    if (messages) |m| {
-        if (n > 0) n = put(buf, n, " \u{b7} ");
-        const t = std.fmt.bufPrint(buf[n..], "{d} {s}", .{ m, if (m == 1) "message" else "messages" }) catch "";
-        n += t.len;
-    }
-    return buf[0..n];
-}
-
 fn put(buf: []u8, at: usize, text: []const u8) usize {
     const k = @min(text.len, buf.len - at);
     @memcpy(buf[at .. at + k], text[0..k]);
@@ -513,7 +490,7 @@ pub fn filter(gpa: std.mem.Allocator, store: *const Store, sums: []const Summary
 }
 
 /// H4: how many sessions each agent chip and each login chip stands for.
-pub const max_logins = 8;
+pub const max_logins = 9; // the main login and eight more
 pub const Counts = struct {
     all: usize = 0,
     by_provider: [3]usize = .{ 0, 0, 0 },
@@ -768,16 +745,6 @@ pub const Selection = struct {
         for (visible) |i| try self.add(sums[i]);
     }
 
-    pub fn deselectVisible(self: *Selection, sums: []const Summary, visible: []const usize) void {
-        for (visible) |i| self.remove(sums[i]);
-    }
-
-    pub fn allSelected(self: *const Selection, sums: []const Summary, visible: []const usize) bool {
-        if (visible.len == 0) return false;
-        for (visible) |i| if (!self.has(sums[i])) return false;
-        return true;
-    }
-
     /// Keeps only what is visible, so a bulk action never reaches a hidden row.
     pub fn prune(self: *Selection, sums: []const Summary, visible: []const usize) void {
         var drop: std.ArrayList([]const u8) = .empty;
@@ -806,14 +773,6 @@ pub const Selection = struct {
         for (visible[lo .. hi + 1]) |i| try self.add(sums[i]);
     }
 
-    /// How many selected sessions are running (skipped by archive and delete).
-    pub fn runningCount(self: *const Selection, sums: []const Summary) usize {
-        var n: usize = 0;
-        for (sums) |s| if (s.running and self.has(s)) {
-            n += 1;
-        };
-        return n;
-    }
 };
 
 pub const BulkResult = struct { done: usize = 0, skipped_running: usize = 0 };
@@ -1153,7 +1112,7 @@ test "age text follows the reference design" {
     try std.testing.expectEqualStrings("", ageText(&b, now, 0));
 }
 
-test "selection: select all acts on filtered rows, prune, range, running count" {
+test "selection: select all acts on filtered rows, prune, range" {
     const gpa = std.testing.allocator;
     var sel = Selection.init(gpa);
     defer sel.deinit();
@@ -1162,22 +1121,19 @@ test "selection: select all acts on filtered rows, prune, range, running count" 
     const visible = [_]usize{ 0, 1, 2 };
     try sel.selectAll(&sums, &visible);
     try std.testing.expectEqual(@as(usize, 3), sel.count());
-    try std.testing.expect(sel.allSelected(&sums, &visible));
     // Same id under two providers are two entries.
     try std.testing.expect(sel.has(sums[2]) and sel.has(sums[0]));
     try std.testing.expect(!sel.has(sums[3]));
-    try std.testing.expectEqual(@as(usize, 1), sel.runningCount(&sums));
     sel.prune(&sums, &.{ 0, 1 });
     try std.testing.expectEqual(@as(usize, 2), sel.count());
     try std.testing.expect(!sel.has(sums[2]));
-    sel.deselectVisible(&sums, &.{ 0, 1 });
+    sel.clear();
     try std.testing.expectEqual(@as(usize, 0), sel.count());
     try sel.range(&sums, &visible, 2, 1);
     try std.testing.expectEqual(@as(usize, 2), sel.count());
     try sel.toggle(sums[2]);
     try std.testing.expectEqual(@as(usize, 1), sel.count());
     sel.clear();
-    try std.testing.expect(!sel.allSelected(&sums, &.{}));
 }
 
 test "bulk star, archive, restore, delete skip running sessions where they must" {
@@ -1256,7 +1212,7 @@ fn contentYes(_: Provider, id: []const u8) bool {
     return std.mem.eql(u8, id, "inside");
 }
 
-test "a chat whose text matched is listed, and the title test says the row matched elsewhere" {
+test "a chat whose text matched is listed" {
     const gpa = std.testing.allocator;
     var st = Store.init(gpa);
     defer st.deinit();
@@ -1264,9 +1220,6 @@ test "a chat whose text matched is listed, and the title test says the row match
     const idx = try filter(gpa, &st, &sums, .{ .text = "parser", .content_match = contentYes });
     defer gpa.free(idx);
     try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, idx);
-    try std.testing.expect(titleMatches(&st, sums[0], "parser"));
-    try std.testing.expect(!titleMatches(&st, sums[1], "parser"));
-    try std.testing.expect(!titleMatches(&st, sums[0], "  "));
 }
 
 test "latestIn: newest live session of one agent in one folder" {
@@ -1280,17 +1233,6 @@ test "latestIn: newest live session of one agent in one folder" {
     try std.testing.expectEqualStrings("k", latestIn(&st, &sums, .kiro, "/w/app").?.id);
     try std.testing.expect(latestIn(&st, &sums, .claude, "/w/other") == null);
     try std.testing.expect(latestIn(&st, &sums, .claude, "") == null);
-}
-
-test "meta line: folder, branch and count, whatever is known" {
-    var b: [128]u8 = undefined;
-    try std.testing.expectEqualStrings("proj \u{b7} main \u{b7} 42 messages", metaLine(&b, "/w/proj", "main", 42, true));
-    try std.testing.expectEqualStrings("proj \u{b7} 1 message", metaLine(&b, "/w/proj", "", 1, true));
-    try std.testing.expectEqualStrings("main \u{b7} 3 messages", metaLine(&b, "/w/proj", "main", 3, false));
-    try std.testing.expectEqualStrings("billing-api", metaLine(&b, "/x/billing-api", "", null, true));
-    try std.testing.expectEqualStrings("", metaLine(&b, "", "", null, true));
-    var tiny: [4]u8 = undefined;
-    try std.testing.expectEqual(@as(usize, 4), metaLine(&tiny, "/w/projects", "", null, true).len);
 }
 
 const TestFs = struct {

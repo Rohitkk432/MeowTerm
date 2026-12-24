@@ -1,9 +1,6 @@
-//! The horizontal tab strip (R7, after the reference design's `TabBar` and `TabStrip`, WorkspaceView.swift:30-1010): the tabs
-//! sit in the title row after the traffic lights, 220 to 90 points wide with their names, then as first
-//! letters with the active tab's name before them, then scrolling with `»N` after. A tab group has a chip
-//! before its tabs and a line under them. The arithmetic is `strip_layout.zig`; this file draws the strip in
-//! the title row's view and handles its clicks, drags, scrolling and menus. It shows when the Settings
-//! switch "Vertical tabs" is off.
+//! The tab strip in the title row, for the layout with the tabs on top (`vertical-tabs = false`). Tabs are drawn by `tabdraw.top`,
+//! `strip_layout.zig` does the arithmetic, and this file handles clicks, drags, scrolling and the keyboard. The title row's view
+//! calls in; points are in its coordinates (flipped).
 const std = @import("std");
 const u = @import("../app/objc_util.zig");
 const objc = u.objc;
@@ -19,651 +16,553 @@ const overlay = @import("overlay.zig");
 const agents = @import("../agent/manager.zig");
 const rowanim = @import("rowanim.zig");
 const boardui = @import("boardui.zig");
+const rename = @import("rename.zig");
 const runtime = @import("../ghostty/runtime.zig");
+const tabdraw = @import("tabdraw.zig");
 const theme = @import("theme.zig");
+const titlerow = @import("titlerow.zig");
+const a11y = @import("a11y.zig");
+const a11y_text = @import("a11y_text.zig");
 const Win = window.Win;
-const S = look.strip;
+const T = look.tab;
+const z = look.z;
 
 /// `held`: the press did not select its tab because a board is shown; the tab may be dragged onto it.
-const Down = struct { tab: ?ws.Id = null, chip: ?usize = null, x: f64 = 0, close: bool = false, started: bool = false, clicks: i64 = 1, held: bool = false };
+const Down = struct { id: ws.Id, chip: bool = false, x: f64 = 0, grip: f64 = 0, close: bool = false, clicks: i64 = 1, held: bool = false };
+
+/// A tab being dragged: the slot it would take among the other cells, and where its left edge is drawn (strip coordinates).
+const Drag = struct { id: ws.Id, slot: usize, x: f64 };
 
 pub const State = struct {
     scroll: f64 = 0,
-    hover_tab: ?usize = null,
-    hover_close: bool = false,
-    hover_chip: ?usize = null,
-    hover_overflow: bool = false,
+    /// A smooth scroll: where it started and when (milliseconds); `scroll` is where it ends.
+    scroll_from: f64 = 0,
+    scroll_at: i64 = 0,
+    hover: ?ws.Id = null,
+    hover_chip: ?ws.Id = null,
     down: ?Down = null,
-    /// A tab being dragged: its place in the strip and how far the pointer has taken it. The tabs it
-    /// passes slide a slot aside, glides kept by `anim`.
-    drag_from: ?usize = null,
-    drag_dx: f64 = 0,
-    /// The tab the dragged one's middle rests over, and once it has rested for the dwell time, the tab the drop
-    /// groups it with.
+    drag: ?Drag = null,
+    /// The tab or folded group that the dragged tab rests over, and once it has rested for the dwell time, what the drop joins.
     rest: ?ws.Id = null,
-    group_with: ?ws.Id = null,
+    join: ?ws.Id = null,
     rest_gen: u64 = 0,
     anim: rowanim.Tracker = .{},
     ticking: bool = false,
-    /// A working tab's spinner redraws the strip about 30 times a second.
     spin_ticking: bool = false,
 };
 
-var spin_wanted = false;
+const scroll_ms = 160;
 
-fn spinTick(ctx: ?*anyopaque) callconv(.c) void {
-    const w = window.byUid(@intFromPtr(ctx)) orelse return;
-    if (w.dead) return;
-    w.title_state.strip.spin_ticking = false;
+fn redrawRow(w: *Win) void {
     w.title_view.msgSend(void, "setNeedsDisplay:", .{true});
 }
 
-extern fn CFAbsoluteTimeGetCurrent() f64;
-
-fn nowMs() i64 {
-    return @intFromFloat(CFAbsoluteTimeGetCurrent() * 1000.0);
+/// The next step of the working arc.
+fn spinTick(ctx: ?*anyopaque) callconv(.c) void {
+    const w = window.byUid(@intFromPtr(ctx)) orelse return;
+    w.title_state.strip.spin_ticking = false;
+    redrawRow(w);
 }
 
-fn chipKey(gid: ws.Id) u64 {
-    return @as(u64, gid) | (1 << 62);
+/// Frames for the glides and the scroll, until both have ended.
+fn animTick(ctx: ?*anyopaque) callconv(.c) void {
+    const w = window.byUid(@intFromPtr(ctx)) orelse return;
+    const st = &w.title_state.strip;
+    redrawRow(w);
+    if (st.anim.active(u.nowMs()) or u.nowMs() - st.scroll_at < scroll_ms) return u.onMainAfter(16, ctx, animTick);
+    st.ticking = false;
+}
+
+fn startTicking(w: *Win) void {
+    if (w.title_state.strip.ticking) return;
+    w.title_state.strip.ticking = true;
+    u.onMainAfter(16, @ptrFromInt(w.uid), animTick);
 }
 
 const Data = struct {
     n: usize = 0,
-    ids: [sl.max_tabs]ws.Id = undefined,
-    nchips: usize = 0,
-    chip_gid: [sl.max_chips]ws.Id = undefined,
+    cells: [sl.max_cells]sl.Cell = undefined,
     strip: sl.Strip = undefined,
-    /// Where the strip starts in the title row, and the room it has.
+    /// Where the strip starts in the title row.
     x0: f64 = 0,
-    avail: f64 = 0,
-    /// Where the scrolling part starts and how wide it is.
-    region_x: f64 = 0,
-    active: ?usize = null,
+
+    fn add(d: *Data, c: sl.Cell) void {
+        if (d.n >= sl.max_cells) return;
+        d.cells[d.n] = c;
+        d.n += 1;
+    }
+
+    fn find(d: *const Data, chip: bool, id: ws.Id) ?usize {
+        for (d.cells[0..d.n], 0..) |c, i| if (c.id == id and (c.kind == .chip) == chip) return i;
+        return null;
+    }
 };
 
-fn pal() theme.Palette {
-    return window.palette;
+fn chipWidth(w: *Win, g: *const ws.Group) f64 {
+    var nb: [8]u8 = undefined;
+    const fs = z(look.font.label);
+    var width = 2 * z(8) + draw.textWidth(g.name, fs, .semibold) + 1;
+    if (g.icon != null) width += z(18);
+    if (!g.folded) return @min(width, z(T.top_max));
+    width += z(5) + draw.textWidth(std.fmt.bufPrint(&nb, "{d}", .{g.tabs.items.len}) catch "", fs, .medium);
+    if (agents.groupState(w, g) != .idle) width += z(5 + T.end_mark);
+    return @min(width, z(T.top_max));
 }
 
-fn z(v: f64) f64 {
-    return look.z(v);
-}
-
-fn chipWidth(g: *const ws.Group, count: usize) f64 {
-    const pad = z(9);
-    var width: f64 = 2 * pad;
-    width += if (g.name.len == 0) z(8) else draw.textWidth(g.name, z(look.font.label), .bold);
-    if (g.folded) {
-        var nb: [8]u8 = undefined;
-        const cs = std.fmt.bufPrint(&nb, "{d}", .{count}) catch "";
-        // The count, then the point that says a tab in it works.
-        width += z(look.space.sm) + draw.textWidth(cs, z(look.font.label), .medium) + z(look.space.sm) + z(look.sidebar.point);
-    }
-    return std.math.clamp(width, z(S.dot_chip), z(S.tab_max));
-}
-
-/// The tabs the strip shows (a folded group's are in its chip, but the open tab) and the chips among them.
+/// The cells of the strip and their places: pinned tabs, then the rest in the model's order. A folded group shows its chip and,
+/// when it holds the open tab, that tab. While a tab is dragged it stands in the slot it would take.
+/// `titlerow.sync` must have told geometry about the pills first.
 pub fn compute(w: *Win, width: f64) Data {
-    var d = Data{};
-    var chips: [sl.max_chips]sl.Chip = undefined;
-    for (w.model.items.items) |it| switch (it) {
-        .tab => |t| {
-            if (d.n < sl.max_tabs) {
-                d.ids[d.n] = t.id;
-                d.n += 1;
-            }
-        },
-        .group => |g| {
-            if (d.nchips < sl.max_chips) {
-                chips[d.nchips] = .{ .id = g.id, .before = d.n, .named = chipWidth(&g, g.tabs.items.len), .folded = g.folded };
-                d.chip_gid[d.nchips] = g.id;
-                d.nchips += 1;
-            }
-            for (g.tabs.items) |t| {
-                if (d.n < sl.max_tabs and (t.id == w.model.active or !g.folded)) {
-                    d.ids[d.n] = t.id;
-                    d.n += 1;
-                }
-            }
+    var d = Data{ .x0 = geometry.rowInsetX() };
+    const cellOf = struct {
+        fn f(win: *Win, t: *const ws.Tab) sl.Cell {
+            const plain = t.kind() == .terminal and (if (agents.entryOfTab(win, t.id)) |e| e.reading() == null else true);
+            return .{ .id = t.id, .open = t.id == win.model.active, .kind = if (t.pinned) .pinned else if (plain) .shell else .tab, .fixed = rename.tabWidth(win, t.id) orelse 0 };
+        }
+    }.f;
+    for ([_]bool{ true, false }) |pins| for (w.model.items.items) |*it| switch (it.*) {
+        .tab => |*t| if (t.pinned == pins) d.add(cellOf(w, t)),
+        .group => |*g| {
+            if (!pins) d.add(.{ .id = g.id, .kind = .chip, .fixed = chipWidth(w, g) });
+            for (g.tabs.items) |*t| if (t.pinned == pins and (pins or !g.folded or t.id == w.model.active)) d.add(cellOf(w, t));
         },
     };
-    geometry.setFullScreen(w.fullscreen);
-    d.x0 = geometry.stripX0();
-    d.avail = @max(0, geometry.stripRoomEnd(width) - d.x0);
-    d.strip = sl.Strip.init(d.n, d.avail, chips[0..d.nchips]);
-    d.region_x = d.x0 + (if (d.strip.name > 0) d.strip.name + S.gap else 0);
-    for (d.ids[0..d.n], 0..) |id, i| if (id == w.model.active) {
-        d.active = i;
+    if (w.title_state.strip.drag) |dr| if (d.find(false, dr.id)) |i| {
+        const c = d.cells[i];
+        const to = @min(dr.slot, d.n - 1);
+        if (to > i) std.mem.copyForwards(sl.Cell, d.cells[i..to], d.cells[i + 1 .. to + 1]) else std.mem.copyBackwards(sl.Cell, d.cells[to + 1 .. i + 1], d.cells[to..i]);
+        d.cells[to] = c;
     };
+    d.strip = sl.Strip.init(d.cells[0..d.n], @max(0, geometry.titleRoomEnd(width) - d.x0));
     return d;
 }
 
-/// How far tab `i` is from its place while a tab drags: the dragged one with the pointer, the ones it passes aside,
-/// gliding there.
-fn tabShift(d: *const Data, st: *const State, i: usize) f64 {
-    const from = st.drag_from orelse return st.anim.sample(d.ids[i], nowMs()).dy;
-    if (i == from) return st.drag_dx;
-    const to = d.strip.dragTarget(from, st.drag_dx);
-    return d.strip.tabShift(from, to, st.drag_dx, i) + st.anim.sample(d.ids[i], nowMs()).dy;
+/// Where + goes: after the last tab.
+pub fn endX(d: *const Data) f64 {
+    return d.x0 + d.strip.pins + d.strip.visible + (if (d.strip.visible > 0) z(look.space.xs) else 0);
 }
 
-fn chipShift(d: *const Data, st: *const State, k: usize) f64 {
-    const glide = st.anim.sample(chipKey(d.chip_gid[k]), nowMs()).dy;
-    const from = st.drag_from orelse return glide;
-    return d.strip.chipShift(from, d.strip.dragTarget(from, st.drag_dx), k) + glide;
+fn scrollNow(st: *const State) f64 {
+    const t = @as(f64, @floatFromInt(u.nowMs() - st.scroll_at)) / scroll_ms;
+    if (t >= 1 or t < 0) return st.scroll;
+    const left = 1 - t;
+    return st.scroll_from + (st.scroll - st.scroll_from) * (1 - left * left * left);
 }
 
-/// The drag moved: tell the glides where every tab and chip now belongs (the dragged tab follows the pointer, it
-/// does not glide), and keep the redraws going until they settle.
-fn trackDrag(w: *Win, d: *const Data, st: *State) void {
-    var keys: [sl.max_tabs + sl.max_chips]u64 = undefined;
-    var tops: [sl.max_tabs + sl.max_chips]f64 = undefined;
-    var n: usize = 0;
-    const from = st.drag_from;
-    const to = if (from) |f| d.strip.dragTarget(f, st.drag_dx) else 0;
-    for (0..d.n) |i| {
-        keys[n] = d.ids[i];
-        tops[n] = d.strip.minX(i) + (if (from) |f| (if (i == f) 0 else d.strip.tabShift(f, to, 0, i)) else 0);
-        n += 1;
-    }
-    for (0..d.nchips) |k| {
-        keys[n] = chipKey(d.chip_gid[k]);
-        tops[n] = d.strip.chipMinX(k) + (if (from) |f| d.strip.chipShift(f, to, k) else 0);
-        n += 1;
-    }
-    const now = nowMs();
-    st.anim.retarget(keys[0..n], tops[0..n], now, from != null and !overlay.reduceMotion());
-    if (st.anim.active(now) and !st.ticking) {
-        st.ticking = true;
-        u.onMainAfter(16, @ptrFromInt(w.uid), animTick);
-    }
+fn cellKey(c: sl.Cell) u64 {
+    return if (c.kind == .chip) c.id | (1 << 62) else c.id;
 }
 
-fn animTick(ctx: ?*anyopaque) callconv(.c) void {
-    const w = window.byUid(@intFromPtr(ctx)) orelse return;
-    if (w.dead) return;
-    const st = &w.title_state.strip;
-    w.title_view.msgSend(void, "setNeedsDisplay:", .{true});
-    if (st.anim.active(nowMs())) {
-        u.onMainAfter(16, ctx, animTick);
-    } else {
-        st.ticking = false;
-    }
+/// The box of cell `i` in the title row, scrolled and with its glide.
+fn rectOf(d: *const Data, st: *const State, i: usize) u.Rect {
+    const c = d.cells[i];
+    const joined = c.open and runtime.settings.tab_open == .joined;
+    const h: f64 = if (c.kind == .chip) z(look.title_row.chip_h) else if (joined) z(T.top_joined_h) else z(T.top_h);
+    const row_h = geometry.titleRowH();
+    const shift = if (st.drag != null and st.drag.?.id == c.id and c.kind != .chip) st.drag.?.x - d.strip.x[i] else st.anim.sample(cellKey(c), u.nowMs()).dy;
+    const scrolled = if (i < d.strip.npins) 0 else scrollNow(st);
+    return .{ .x = d.x0 + d.strip.x[i] + shift - scrolled, .y = if (joined) row_h - h else (row_h - h) / 2, .w = d.strip.w[i], .h = h };
 }
 
-fn tabY(h: f64) f64 {
-    return (h - z(S.tab_h)) / 2;
+fn synced(w: *Win) Data {
+    const b = w.title_view.getProperty(u.Rect, "bounds");
+    titlerow.sync(w, b.w, b.h);
+    return compute(w, b.w);
 }
 
-/// A tab's rectangle in the title row (flipped), scrolled.
-fn tabRect(d: *const Data, st: *const State, i: usize, h: f64) u.Rect {
-    return .{ .x = d.region_x + d.strip.minX(i) - st.scroll + tabShift(d, st, i), .y = tabY(h), .w = d.strip.tab, .h = z(S.tab_h) };
+/// The box of a tab in the title row; null when it has none (its group is folded).
+pub fn tabBox(w: *Win, id: ws.Id) ?u.Rect {
+    const d = synced(w);
+    return rectOf(&d, &w.title_state.strip, d.find(false, id) orelse return null);
 }
 
-fn chipRect(d: *const Data, st: *const State, k: usize, h: f64) u.Rect {
-    const ch = z(S.dot_chip); // the chip is as high as a nameless one is wide
-    return .{ .x = d.region_x + d.strip.chipMinX(k) - st.scroll + chipShift(d, st, k), .y = (h - ch) / 2, .w = d.strip.chip_w[k], .h = ch };
+pub fn chipBox(w: *Win, gid: ws.Id) ?u.Rect {
+    const d = synced(w);
+    return rectOf(&d, &w.title_state.strip, d.find(true, gid) orelse return null);
 }
 
-fn overflowRect(d: *const Data, h: f64) u.Rect {
-    return .{ .x = d.region_x + d.strip.visible + S.gap, .y = tabY(h), .w = S.overflow, .h = z(S.tab_h) };
-}
-
-fn inRect(r: u.Rect, p: u.Point) bool {
-    return p.x >= r.x and p.x < r.x + r.w and p.y >= r.y and p.y < r.y + r.h;
-}
-
-fn inRegion(d: *const Data, x: f64) bool {
-    return x >= d.region_x and x < d.region_x + d.strip.visible;
-}
-
-fn clampScroll(d: *const Data, st: *State) void {
-    st.scroll = std.math.clamp(st.scroll, 0, @max(0, d.strip.content() - d.strip.visible));
-}
-
-// Showing the active tab
-
-/// Scrolls the active tab into view, clear of the soft edges. Called after every model change.
+/// Scrolls the open tab into view, clear of the soft edges. Called after every model change.
 pub fn reveal(w: *Win) void {
     if (runtime.settings.vertical_tabs) return;
-    const width = w.title_view.getProperty(u.Rect, "bounds").w;
-    const d = compute(w, width);
+    const d = synced(w);
     const st = &w.title_state.strip;
-    if (!d.strip.overflows) {
-        st.scroll = 0;
-        return;
-    }
-    if (d.active) |i| if (d.strip.reveal(i, st.scroll)) |to| {
+    if (st.drag != null) return;
+    // A tab that is being renamed stays in view, also when it is not the open one.
+    const shown = if (w.side_state.editing) |e| (if (e.is_group) w.model.active else e.id) else w.model.active;
+    const to = if (d.find(false, shown)) |i| d.strip.reveal(i, st.scroll) else std.math.clamp(st.scroll, 0, d.strip.maxScroll());
+    if (@abs(to - st.scroll) > 0.5) {
+        st.scroll_from = scrollNow(st);
+        st.scroll_at = if (overlay.reduceMotion() or w.side_state.editing != null) 0 else u.nowMs();
         st.scroll = to;
-    };
-    clampScroll(&d, st);
+        startTicking(w);
+    }
+    track(w, &d, !overlay.reduceMotion() and w.side_state.editing == null);
+}
+
+/// Tells the glides where every cell now belongs. The dragged tab follows the pointer and does not glide.
+fn track(w: *Win, d: *const Data, animate: bool) void {
+    const st = &w.title_state.strip;
+    var keys: [sl.max_cells]u64 = undefined;
+    for (d.cells[0..d.n], 0..) |c, i| keys[i] = cellKey(c);
+    st.anim.retarget(keys[0..d.n], d.strip.x[0..d.n], u.nowMs(), animate);
+    if (st.anim.active(u.nowMs())) startTicking(w);
 }
 
 // Drawing
 
 extern fn NSRectClip(r: u.Rect) void;
 
-pub fn drawStrip(w: *Win, b: u.Rect) void {
+pub fn drawStrip(w: *Win, b: u.Rect, focused: bool) void {
     const d = compute(w, b.w);
     const st = &w.title_state.strip;
-    clampScroll(&d, st);
-    const p = pal();
-    const h = b.h;
-    spin_wanted = false;
-    defer if (spin_wanted and !st.spin_ticking and u.windowShown(w.ns)) {
+    st.scroll = std.math.clamp(st.scroll, 0, d.strip.maxScroll());
+    const p = window.palette;
+    const pos = scrollNow(st);
+    const s = &d.strip;
+    const region = u.Rect{ .x = d.x0 + s.pins, .y = 0, .w = s.visible, .h = b.h };
+    var spin = false;
+    const held_i: ?usize = if (st.drag) |dr| d.find(false, dr.id) else null;
+    // The part that scrolls, clipped to its width; then the pinned tabs, which stay; the dragged tab over all of them.
+    draw.saveState();
+    NSRectClip(region);
+    for (s.npins..d.n) |i| if (i != held_i) drawCell(w, &d, st, i, focused, &spin);
+    draw.restoreState();
+    if (pos > 0.5) fade(.{ .x = region.x, .y = 0, .w = z(T.top_fade), .h = b.h }, true, p);
+    if (pos < s.maxScroll() - 0.5) fade(.{ .x = region.x + region.w - z(T.top_fade), .y = 0, .w = z(T.top_fade), .h = b.h }, false, p);
+    for (0..s.npins) |i| if (i != held_i) drawCell(w, &d, st, i, focused, &spin);
+    if (held_i) |i| drawCell(w, &d, st, i, focused, &spin);
+    if (spin and !st.spin_ticking and !overlay.reduceMotion() and u.windowShown(w.ns)) {
         st.spin_ticking = true;
         u.onMainAfter(sidebar.anim_ms, @ptrFromInt(w.uid), spinTick);
-    };
-    // The active tab's name stands before the strip while the tabs show letters.
-    if (d.strip.name > 0) if (d.active) |ai| if (w.model.tab(d.ids[ai])) |t| {
-        const tint: theme.Color = if (t.color) |c| groupColor(c) else p.text;
-        draw.textMid(w.model.displayTitle(t.id), d.x0 + z(look.space.sm), h / 2, d.strip.name - z(look.space.sm), z(look.font.body), tint, if (t.isPreview()) .italic else .regular);
-    };
-    // The scrolling part is clipped to its width.
-    draw.saveState();
-    NSRectClip(.{ .x = d.region_x, .y = 0, .w = d.strip.visible, .h = h });
-    var gi: usize = 0;
-    while (gi < d.nchips) : (gi += 1) drawChip(w, &d, st, gi, h, p);
-    for (0..d.n) |i| if (st.drag_from == null or st.drag_from.? != i) drawTab(w, &d, st, i, h, p);
-    drawGroupLines(w, &d, st, h, p);
-    // The dragged tab is over the others.
-    if (st.drag_from) |f| if (f < d.n) drawTab(w, &d, st, f, h, p);
-    draw.restoreState();
-    // Soft edges where tabs go on past the strip.
-    const sh = d.strip.shown(st.scroll);
-    if (d.strip.overflows) {
-        if (sh.leading) fade(.{ .x = d.region_x, .y = 0, .w = z(S.fade), .h = h }, true, p);
-        if (sh.trailing) fade(.{ .x = d.region_x + d.strip.visible - z(S.fade), .y = 0, .w = z(S.fade), .h = h }, false, p);
-        const o = overflowRect(&d, h);
-        if (st.hover_overflow) draw.fillRound(o, z(look.radius.control), p.surface, 1);
-        var nb: [12]u8 = undefined;
-        const label = std.fmt.bufPrint(&nb, "»{d}", .{d.strip.hidden(sh)}) catch "»";
-        const lw = draw.textWidth(label, z(look.font.label), .medium);
-        draw.textMid(label, o.x + (o.w - lw) / 2, h / 2, lw + 2, z(look.font.label), if (st.hover_overflow) p.text else p.secondary, .medium);
     }
 }
 
 fn fade(r: u.Rect, leading: bool, p: theme.Palette) void {
-    const clear = draw.col(p.background, 0);
-    const solid = draw.col(p.background, 1);
+    const clear = draw.col(p.sidebar, 0);
+    const solid = draw.col(p.sidebar, 1);
     const g = u.cls("NSGradient").msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "initWithStartingColor:endingColor:", .{ (if (leading) solid else clear).value, (if (leading) clear else solid).value });
     g.msgSend(void, "drawInRect:angle:", .{ r, @as(f64, 0) });
     g.msgSend(void, "release", .{});
 }
 
-fn groupColor(i: u8) theme.Color {
-    return pal().group[i % 8];
-}
-
-fn drawChip(w: *Win, d: *const Data, st: *const State, k: usize, h: f64, p: theme.Palette) void {
-    _ = p;
-    const g = w.model.group(d.chip_gid[k]) orelse return;
-    const r = chipRect(d, st, k, h);
-    if (r.x + r.w < d.region_x or r.x > d.region_x + d.strip.visible) return;
-    const c = groupColor(g.color);
-    const hot = st.hover_chip != null and st.hover_chip.? == k;
-    draw.fillRound(r, z(look.radius.chip), c, if (hot) 0.25 else look.alpha.group_wash);
-    const dot_only = r.w <= z(S.dot_chip) + 0.5 or g.name.len == 0;
-    if (dot_only) return draw.fillDot(r.x + r.w / 2, r.y + r.h / 2, z(8), c);
-    var x = r.x + z(9);
-    const nw = draw.textWidth(g.name, z(look.font.label), .bold);
-    draw.textMid(g.name, x, r.y + r.h / 2, @min(nw + 2, r.w - z(18)), z(look.font.label), c, .bold);
-    x += nw + z(look.space.sm);
-    if (g.folded) {
-        var nb: [8]u8 = undefined;
-        const cs = std.fmt.bufPrint(&nb, "{d}", .{g.tabs.items.len}) catch "";
-        draw.textMid(cs, x, r.y + r.h / 2, r.x + r.w - x, z(look.font.label), c, .medium);
-        // The point: a tab in it works (the text colour), or waits for an answer (sand).
-        const st_g = agents.groupState(w, g);
-        if (st_g != .idle) {
-            const px = x + draw.textWidth(cs, z(look.font.label), .medium) + z(look.space.sm) + z(3);
-            const pc = if (st_g == .waiting) pal().group[3] else pal().text;
-            draw.fillDot(px, r.y + r.h / 2, z(look.sidebar.point), pc);
-        }
+fn drawCell(w: *Win, d: *const Data, st: *const State, i: usize, focused: bool, spin: *bool) void {
+    const c = d.cells[i];
+    const p = window.palette;
+    const r = rectOf(d, st, i);
+    const held = st.drag != null and st.drag.?.id == c.id and c.kind != .chip;
+    const joins = st.join != null and st.join.? == c.id;
+    if (c.kind == .chip) return drawChip(w, c.id, r, joins or (st.hover_chip != null and st.hover_chip.? == c.id));
+    var fb: sidebar.FaceBuf = .{};
+    var t = sidebar.faceOf(w, c.id, &fb) orelse return;
+    t.hover = c.kind != .pinned and st.hover != null and st.hover.? == c.id and st.drag == null;
+    t.focused = (focused and c.open) or agents.flashing(w.uid, c.id, u.nowMs());
+    if (t.word == .working) spin.* = true;
+    if (t.group) |gc| draw.fillRect(.{ .x = r.x + z(4), .y = (geometry.titleRowH() + z(T.top_h)) / 2 + z(1), .w = r.w - z(8), .h = z(2) }, gc, look.alpha.group_line);
+    draw.saveState();
+    defer draw.restoreState();
+    if (held) draw.setAlpha(look.alpha.drag_ghost);
+    tabdraw.top(t, tabdraw.Looks.of(&runtime.settings), r, p, look.scale, sidebar.arcTurn());
+    if (joins) {
+        const jc = t.group orelse sidebar.groupColor(w.model.firstUnusedColor());
+        draw.fillRound(r, z(look.corner), jc, look.alpha.group_target);
+        draw.strokeDashed(r, z(look.corner), jc, 1, look.stroke.outline, look.stroke.dash_on, look.stroke.dash_off);
     }
 }
 
-/// A line of the group's colour under the tabs of an open group, from its chip to its last tab.
-fn drawGroupLines(w: *Win, d: *const Data, st: *const State, h: f64, p: theme.Palette) void {
-    _ = p;
-    for (0..d.nchips) |k| {
-        const g = w.model.group(d.chip_gid[k]) orelse continue;
-        if (g.folded and d.n == 0) continue;
-        var last: ?usize = null;
-        var i: usize = 0;
-        while (i < d.n) : (i += 1) if (w.model.groupOf(d.ids[i])) |gid| {
-            if (gid == g.id) last = i;
-        };
-        const end = last orelse continue;
-        const x0 = d.region_x + d.strip.chipMinX(k) - st.scroll + z(4);
-        const x1 = d.region_x + d.strip.maxX(end) - st.scroll - z(4);
-        if (x1 > x0) draw.fillRound(.{ .x = x0, .y = tabY(h) + z(S.tab_h) + 1, .w = x1 - x0, .h = z(S.group_line) }, 1, groupColor(g.color), look.alpha.group_line);
-    }
-}
-
-fn drawTab(w: *Win, d: *const Data, st: *const State, i: usize, h: f64, p: theme.Palette) void {
-    const t = w.model.tab(d.ids[i]) orelse return;
-    const r = tabRect(d, st, i, h);
-    if (r.x + r.w < d.region_x or r.x > d.region_x + d.strip.visible) return;
-    const active = d.ids[i] == w.model.active;
-    const hovered = st.hover_tab != null and st.hover_tab.? == i;
-    const radius = z(look.radius.control); // The reference design `TabItem`: `Radius.control` for the active, hover and drop fills (N20)
-    if (active) draw.fillRound(r, radius, p.accent, look.alpha.selected_focused) else if (hovered) draw.fillRound(r, radius, p.accent, look.alpha.tab_hover);
-    const gid = w.model.groupOf(t.id);
-    // A dragged tab that rested on this one: its outline and wash, in its group's colour or the one a new group takes.
-    if (st.group_with != null and st.group_with.? == t.id) {
-        const c = if (gid) |g| groupColor(w.model.group(g).?.color) else groupColor(w.model.firstUnusedColor());
-        draw.fillRound(r, radius, c, look.alpha.group_target);
-        draw.strokeDashed(r, radius, c, 1, look.stroke.outline, look.stroke.dash_on, look.stroke.dash_off);
-    }
-    if (gid) |g| if (w.model.group(g)) |grp| {
-        draw.fillRect(.{ .x = r.x, .y = r.y + z(4), .w = z(2), .h = r.h - z(8) }, groupColor(grp.color), look.alpha.group_line);
-    };
-    const tint: ?theme.Color = if (t.color) |c| groupColor(c) else null;
+fn drawChip(w: *Win, gid: ws.Id, r: u.Rect, hot: bool) void {
+    const g = w.model.group(gid) orelse return;
+    const p = window.palette;
+    const c = sidebar.groupColor(g.color);
+    draw.fillRound(r, z(6), c, if (hot) 0.30 else 0.18);
     const cy = r.y + r.h / 2;
-    const mark_cx = r.x + sl.markCx(d.strip.label, r.w);
-    const kind = agents.entryOfTab(w, t.id);
-    const claude: ?agents.Provider = if (kind) |e| (if (e.reading()) |rd| rd.provider else null) else null;
-    const working = agents.tabWorking(w, t.id);
-    if (working and claude != null and !overlay.reduceMotion()) spin_wanted = true;
-    sidebar.drawTabMark(t, i + 1, mark_cx, cy, active, tint orelse p.secondary, claude, working, agents.boardState(w, t.id));
-    if (t.badge) draw.fillDot(mark_cx + z(look.sidebar.mark_box) / 2 + z(look.sidebar.badge_dx) - z(look.sidebar.badge) / 2, cy - z(look.sidebar.mark_box) / 2 + z(look.sidebar.badge_dy) + z(look.sidebar.badge) / 2, z(look.sidebar.badge), p.accent);
-    // A file deleted on disk: struck through, in the danger colour.
-    const gone = if (w.model.filePathOf(t.id)) |fp| sidebar.fileGone(fp) else false;
-    const label_color = if (gone) p.danger else tint orelse if (active) p.text else p.secondary;
-    const text_x = r.x + sl.textX(d.strip.label);
-    const close_cx = r.x + r.w - sl.closeFromRight();
-    const roomy = d.strip.label != .mark and r.w >= z(S.tab_letters);
-    const show_close = roomy and (hovered or active);
-    const right = if (show_close) close_cx - z(look.sidebar.close_box) / 2 - z(look.space.xs) else r.x + r.w - z(look.space.md);
-    const title = w.model.displayTitle(t.id);
-    const face: draw.Face = if (gone) .strike else if (t.isPreview()) .italic else .regular;
-    switch (d.strip.label) {
-        .name => draw.textMid(title, text_x, cy, @max(0, right - text_x), z(look.font.body), label_color, face),
-        .letters => {
-            const shown = sl.letters(title, @max(0, right - text_x), z(7));
-            draw.textMid(shown, text_x, cy, @max(0, right - text_x), z(look.font.body), label_color, face);
-        },
-        .mark => {},
+    const fs = z(look.font.label);
+    var x = r.x + z(8);
+    if (g.icon != null) {
+        sidebar.groupMark(g, x + z(7), cy, p);
+        x += z(18);
     }
-    if (roomy) {
-        if (t.pinned) draw.symbolAt("pin.fill", close_cx, cy, z(look.font.glyph_close), look.weight.regular, if (hovered or active) p.accent else p.tertiary, 1) else if (t.isDirty() and !(hovered and st.hover_close)) draw.fillDot(close_cx, cy, z(look.sidebar.tab_dirty), p.text) else if (show_close) draw.symbolAt("xmark", close_cx, cy, z(look.font.glyph_close), look.weight.bold, p.secondary, 1);
+    var right = r.x + r.w - z(8);
+    if (g.folded) {
+        const mark: ?draw.Mark = switch (agents.groupState(w, g)) {
+            .waiting => .needs_you,
+            .working => .working,
+            .idle => null,
+        };
+        if (mark) |m| {
+            draw.stateMark(m, right - z(T.end_mark) / 2, cy, z(T.end_mark), 0, p, p.sidebar, 0);
+            right -= z(T.end_mark + 5);
+        }
+        var nb: [8]u8 = undefined;
+        const n = std.fmt.bufPrint(&nb, "{d}", .{g.tabs.items.len}) catch "";
+        const nw = draw.textWidth(n, fs, .medium);
+        draw.textMid(n, right - nw, cy, nw + 2, fs, c, .medium);
+        right -= nw + z(5);
     }
+    draw.textMid(g.name, x, cy, @max(0, right - x) + 1, fs, c, .semibold);
 }
 
-// Mouse. Points are in the title row's coordinates (flipped).
+// Mouse
 
-const Hit = union(enum) { none, tab: usize, tab_close: usize, chip: usize, overflow };
+const Hit = struct { i: usize, close: bool = false };
 
-fn hitAt(_: *Win, d: *const Data, st: *const State, p: u.Point, h: f64) Hit {
-    if (d.strip.overflows and inRect(overflowRect(d, h), p)) return .overflow;
-    if (!inRegion(d, p.x)) return .none;
-    for (0..d.nchips) |k| if (inRect(chipRect(d, st, k, h), p)) return .{ .chip = k };
-    for (0..d.n) |i| {
-        const r = tabRect(d, st, i, h);
-        if (!inRect(r, p)) continue;
-        const roomy = d.strip.label != .mark and r.w >= z(S.tab_letters);
-        const close_cx = r.x + r.w - sl.closeFromRight();
-        if (roomy and @abs(p.x - close_cx) <= z(look.sidebar.close_hit) / 2) return .{ .tab_close = i };
-        return .{ .tab = i };
+fn hitAt(d: *const Data, st: *const State, p: u.Point) ?Hit {
+    const inside = struct {
+        fn f(r: u.Rect, q: u.Point) bool {
+            return q.x >= r.x and q.x < r.x + r.w and q.y >= r.y and q.y < r.y + r.h;
+        }
+    }.f;
+    const s = &d.strip;
+    const region = d.x0 + s.pins;
+    if (p.x < d.x0 or p.x >= region + s.visible) return null;
+    const pinned = p.x < region;
+    for (if (pinned) 0 else s.npins..if (pinned) s.npins else d.n) |i| {
+        const r = rectOf(d, st, i);
+        if (!inside(r, p)) continue;
+        const c = d.cells[i];
+        // The close mark is centred 16 from the edge; the tab shows it under the pointer.
+        const close = c.kind != .chip and c.kind != .pinned and @abs(p.x - (r.x + r.w - z(T.close_from_right))) <= z(look.sidebar.close_hit) / 2;
+        return .{ .i = i, .close = close };
     }
-    return .none;
+    return null;
 }
 
-pub fn moved(w: *Win, p: u.Point, h: f64, width: f64) bool {
+pub fn moved(w: *Win, p: u.Point, width: f64) void {
     const d = compute(w, width);
     const st = &w.title_state.strip;
-    const hit = hitAt(w, &d, st, p, h);
-    var tab: ?usize = null;
-    var close = false;
-    var chip: ?usize = null;
-    var of = false;
-    switch (hit) {
-        .tab => |i| tab = i,
-        .tab_close => |i| {
-            tab = i;
-            close = true;
-        },
-        .chip => |k| chip = k,
-        .overflow => of = true,
-        .none => {},
-    }
-    const changed = tab != st.hover_tab or close != st.hover_close or chip != st.hover_chip or of != st.hover_overflow;
-    st.hover_tab = tab;
-    st.hover_close = close;
+    const h = hitAt(&d, st, p);
+    const c: ?sl.Cell = if (h) |x| d.cells[x.i] else null;
+    const tab: ?ws.Id = if (c) |x| (if (x.kind != .chip) x.id else null) else null;
+    const chip: ?ws.Id = if (c) |x| (if (x.kind == .chip) x.id else null) else null;
+    if (tab == st.hover and chip == st.hover_chip) return;
+    st.hover = tab;
     st.hover_chip = chip;
-    st.hover_overflow = of;
-    if (changed) w.title_view.msgSend(void, "setNeedsDisplay:", .{true});
-    return hit != .none;
+    redrawRow(w);
 }
 
 pub fn exited(w: *Win) void {
-    const st = &w.title_state.strip;
-    st.hover_tab = null;
-    st.hover_close = false;
-    st.hover_chip = null;
-    st.hover_overflow = false;
+    w.title_state.strip.hover = null;
+    w.title_state.strip.hover_chip = null;
 }
 
 /// True when the click was the strip's.
-pub fn down(w: *Win, p: u.Point, h: f64, width: f64, clicks: i64) bool {
+pub fn down(w: *Win, p: u.Point, width: f64, clicks: i64) bool {
     const d = compute(w, width);
     const st = &w.title_state.strip;
-    switch (hitAt(w, &d, st, p, h)) {
-        .none => return false,
-        .overflow => {
-            hiddenMenu(w, &d, st, h);
-            return true;
-        },
-        .chip => |k| {
-            st.down = .{ .chip = k, .x = p.x };
-            return true;
-        },
-        .tab_close => |i| {
-            st.down = .{ .tab = d.ids[i], .x = p.x, .close = true };
-            return true;
-        },
-        .tab => |i| {
-            // Over a board a chat tab is not selected on press: the board stays shown to take it.
-            const hold = boardShown(w) and !(if (w.model.tab(d.ids[i])) |t| t.isBoard() else true);
-            st.down = .{ .tab = d.ids[i], .x = p.x, .clicks = clicks, .held = hold };
-            // A tab is selected on press, as in the sidebar.
-            if (d.ids[i] != w.model.active and !hold) commands.selectTab(w, d.ids[i]);
-            return true;
-        },
-    }
+    const h = hitAt(&d, st, p) orelse return false;
+    const c = d.cells[h.i];
+    const r = rectOf(&d, st, h.i);
+    st.down = .{ .id = c.id, .chip = c.kind == .chip, .x = p.x, .grip = p.x - r.x, .close = h.close, .clicks = clicks };
+    if (c.kind == .chip or h.close) return true;
+    // Over a board a chat tab is not selected on press: the board stays shown to take it.
+    st.down.?.held = isBoard(w, w.model.active) and !isBoard(w, c.id);
+    if (c.id != w.model.active and !st.down.?.held) commands.selectTab(w, c.id);
+    return true;
 }
 
-fn boardShown(w: *Win) bool {
-    const t = w.model.tab(w.model.active) orelse return false;
-    return t.isBoard();
+fn isBoard(w: *Win, id: ws.Id) bool {
+    return if (w.model.tab(id)) |t| t.isBoard() else false;
 }
-
-/// The tab whose middle third the dragged tab's middle is over.
-fn restingOn(d: *const Data, from: usize, dx: f64) ?usize {
-    const to = d.strip.dragTarget(from, dx);
-    const k: usize = if (dx > 0) to + 1 else if (dx < 0 and to > 0) to - 1 else return null;
-    if (k == from or k >= d.n) return null;
-    const c = d.strip.minX(from) + d.strip.tab / 2 + dx;
-    return if (@abs(c - (d.strip.minX(k) + d.strip.maxX(k)) / 2) <= d.strip.tab / 6) k else null;
-}
-
-var dwell_win: ?*Win = null;
 
 fn dwellFired(ctx: ?*anyopaque) callconv(.c) void {
-    const w = dwell_win orelse return;
-    if (w.dead) return;
+    const w = window.byUid(@intFromPtr(ctx)) orelse return;
     const st = &w.title_state.strip;
-    if (st.drag_from == null or st.rest == null or st.rest_gen + 1 != @intFromPtr(ctx.?)) return;
-    st.group_with = st.rest;
-    w.title_view.msgSend(void, "setNeedsDisplay:", .{true});
+    // The timer of an earlier rest finds another count.
+    if (st.rest_gen > 0) st.rest_gen -= 1;
+    if (st.rest_gen > 0 or st.drag == null or st.rest == null) return;
+    st.join = st.rest;
+    redrawRow(w);
 }
 
-pub fn dragged(w: *Win, p: u.Point, _: f64, width: f64) bool {
+pub fn dragged(w: *Win, p: u.Point, width: f64) void {
     const st = &w.title_state.strip;
-    var dn = st.down orelse return false;
-    if (dn.tab == null or dn.close) return true;
-    if (!dn.started and @abs(p.x - dn.x) < z(look.sidebar.drag_threshold)) return true;
-    dn.started = true;
-    st.down = dn;
-    const d = compute(w, width);
-    const i = std.mem.indexOfScalar(ws.Id, d.ids[0..d.n], dn.tab.?) orelse return true;
-    // The tab follows the pointer, kept within the strip; the ones it passes slide aside.
-    st.drag_from = i;
-    st.drag_dx = d.strip.clampDrag(i, p.x - dn.x);
+    const dn = st.down orelse return;
+    if (dn.chip or dn.close) return;
+    if (st.drag == null and @abs(p.x - dn.x) < z(look.sidebar.drag_threshold)) return;
+    var d = compute(w, width);
+    var i = d.find(false, dn.id) orelse return;
+    const s = &d.strip;
+    const pinned = i < s.npins;
+    if (st.drag == null) st.drag = .{ .id = dn.id, .slot = i, .x = 0 };
+    const dr = &st.drag.?;
+    // Near an edge of a strip that scrolls, the strip moves on under the tab.
+    if (!pinned) {
+        const edge = z(T.top_fade);
+        if (p.x < d.x0 + s.pins + edge) st.scroll -= z(8) else if (p.x > d.x0 + s.pins + s.visible - edge) st.scroll += z(8);
+        st.scroll = std.math.clamp(st.scroll, 0, s.maxScroll());
+        st.scroll_at = 0;
+    }
+    const off = if (pinned) 0 else st.scroll;
+    dr.x = std.math.clamp(p.x - dn.grip - d.x0 + off, if (pinned) 0 else s.pins, @max(0, (if (pinned) s.pins - z(T.top_gap) else s.pins + s.content) - s.w[i]));
+    const centre = dr.x + s.w[i] / 2;
     // Over the board it shows the ghost of where the tab would land; no grouping there.
-    const over_board = dn.held and boardui.incomingHover(w, dn.tab.?, w.title_view, p);
-    const rest: ?ws.Id = if (!over_board) (if (restingOn(&d, i, st.drag_dx)) |k| d.ids[k] else null) else null;
+    const over_board = dn.held and boardui.incomingHover(w, dn.id, w.title_view, p);
+    var rest: ?ws.Id = null;
+    if (!over_board and !pinned) for (s.npins..d.n) |k| {
+        if (k == i or @abs(centre - s.mid(k)) > s.w[k] / 4) continue;
+        const c = d.cells[k];
+        // A chip takes a tab only while its group is folded; the tabs of an open group are there to drop between.
+        if (c.kind != .chip or (if (w.model.group(c.id)) |g| g.folded else false)) rest = c.id;
+    };
     if (rest != st.rest) {
         st.rest = rest;
-        st.group_with = null;
-        st.rest_gen += 1;
+        st.join = null;
         if (rest != null) {
-            dwell_win = w;
-            u.onMainAfter(geometry.dwell_ms, @ptrFromInt(st.rest_gen + 1), dwellFired);
+            st.rest_gen += 1;
+            u.onMainAfter(geometry.dwell_ms, @ptrFromInt(w.uid), dwellFired);
         }
     }
-    trackDrag(w, &d, st);
-    w.title_view.msgSend(void, "setNeedsDisplay:", .{true});
-    return true;
+    // A tab that would join another one leaves the others where they are.
+    const slot = if (st.join != null) dr.slot else s.slotFor(i, pinned, centre);
+    if (slot != dr.slot) {
+        dr.slot = slot;
+        d = compute(w, width);
+        i = d.find(false, dn.id) orelse return;
+        track(w, &d, !overlay.reduceMotion());
+    }
+    redrawRow(w);
 }
 
-pub fn up(w: *Win, p: u.Point, h: f64, width: f64) bool {
+/// Esc while a tab is dragged: it goes back and nothing moves. False when no tab is dragged.
+pub fn cancelDrag(w: *Win) bool {
     const st = &w.title_state.strip;
-    const dn = st.down orelse return false;
-    st.down = null;
-    const from = st.drag_from;
-    const dx = st.drag_dx;
-    const group_with = st.group_with;
-    st.drag_from = null;
-    st.drag_dx = 0;
-    st.rest = null;
-    st.group_with = null;
-    st.rest_gen += 1;
-    st.anim.retarget(&.{}, &.{}, nowMs(), false);
-    if (dn.held) _ = boardui.incomingClear(w);
-    w.title_view.msgSend(void, "setNeedsDisplay:", .{true});
-    const d = compute(w, width);
-    if (dn.chip) |k| {
-        if (hitAt(w, &d, st, p, h) == .chip and hitAt(w, &d, st, p, h).chip == k) {
-            const gid = d.chip_gid[k];
-            if (w.model.group(gid)) |g| w.model.setFolded(gid, !g.folded);
-            window.changed(w);
-        }
-        return true;
-    }
-    const id = dn.tab orelse return true;
-    if (dn.close) {
-        const hit = hitAt(w, &d, st, p, h);
-        if (hit == .tab_close and d.ids[hit.tab_close] == id and !(if (w.model.tab(id)) |pt| pt.pinned else false)) commands.closeTabUser(w, id);
-        return true;
-    }
-    if (dn.started) {
-        if (dn.held and boardui.incomingDrop(w, id, w.title_view, p)) return true;
-        // A tab that rested on another one is grouped with it.
-        if (group_with) |other| {
-            const had = w.model.groupOf(other) != null;
-            const gid = w.model.groupOnto(id, other) catch null;
-            commands.selectTab(w, id);
-            window.changed(w);
-            if (gid) |g| if (!had) sidebar.deferRename(w, true, g);
-            return true;
-        }
-        if (dn.held) commands.selectTab(w, id);
-        if (from) |f| {
-            const to = d.strip.dragTarget(f, dx);
-            // The tab glides from where it was let go into its slot; the others are already there.
-            if (!overlay.reduceMotion()) {
-                const steps: f64 = @as(f64, @floatFromInt(to)) - @as(f64, @floatFromInt(f));
-                st.anim.seed(id, dx - steps * d.strip.slot(), nowMs());
-                if (!st.ticking) {
-                    st.ticking = true;
-                    u.onMainAfter(16, @ptrFromInt(w.uid), animTick);
-                }
-            }
-            // Lands before the tab it took the place of (after it when moving right).
-            if (to != f) moveTo(w, id, d.ids[0..d.n], if (to > f) to + 1 else to);
-        }
-        return true;
-    }
-    if (dn.held) commands.selectTab(w, id);
-    // A double click on a preview keeps it (VS Code, the reference design `keep`).
-    if (dn.clicks >= 2) {
-        w.model.keepOpen(id);
-        window.changed(w);
-    }
-    return true;
-}
-
-/// A dragged tab lands in the gap before shown tab `gap` (`n` for the end).
-fn moveTo(w: *Win, id: ws.Id, shown: []const ws.Id, gap: usize) void {
-    const row: usize = if (gap >= shown.len) w.rows.items.len else sidebar.rowOfTab(w, shown[gap]) orelse return;
-    const place = w.model.dropPlace(w.rows.items, row, false);
-    w.model.moveTab(id, place) catch return;
-    window.changed(w);
-}
-
-pub fn rightDown(w: *Win, p: u.Point, h: f64, width: f64) bool {
-    const d = compute(w, width);
-    const st = &w.title_state.strip;
-    switch (hitAt(w, &d, st, p, h)) {
-        .tab, .tab_close => |i| {
-            const row = sidebar.rowOfTab(w, d.ids[i]) orelse return true;
-            sidebar.tabMenuAt(w, w.title_view, p, row);
-            return true;
-        },
-        .chip => |k| {
-            const row = sidebar.rowOfGroup(w, d.chip_gid[k]) orelse return true;
-            sidebar.groupMenuAt(w, w.title_view, p, row);
-            return true;
-        },
-        else => return false,
-    }
-}
-
-pub fn scroll(w: *Win, p: u.Point, dx: f64, dy: f64, width: f64) bool {
-    const d = compute(w, width);
-    if (!d.strip.overflows or !inRegion(&d, p.x)) return false;
-    const st = &w.title_state.strip;
-    st.scroll -= if (@abs(dx) > @abs(dy)) dx else dy;
-    clampScroll(&d, st);
-    w.title_view.msgSend(void, "setNeedsDisplay:", .{true});
-    return true;
-}
-
-pub fn tooltip(w: *Win, p: u.Point, h: f64, width: f64) ?[]const u8 {
-    const d = compute(w, width);
-    const st = &w.title_state.strip;
-    return switch (hitAt(w, &d, st, p, h)) {
-        .tab => |i| w.model.displayTitle(d.ids[i]),
-        .tab_close => "Close Tab",
-        .overflow => "Hidden tabs",
-        .chip => |k| if (w.model.group(d.chip_gid[k])) |g| g.name else null,
-        .none => null,
+    if (st.drag == null) return false;
+    if (st.down) |dn| if (dn.held) {
+        _ = boardui.incomingClear(w);
     };
+    st.down = null;
+    endDrag(st);
+    reveal(w);
+    redrawRow(w);
+    return true;
 }
 
-// »N: the tabs out of view
+fn endDrag(st: *State) void {
+    st.drag = null;
+    st.rest = null;
+    st.join = null;
+}
 
-fn hiddenMenu(w: *Win, d: *const Data, st: *const State, h: f64) void {
-    const sh = d.strip.shown(st.scroll);
-    var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var items: std.ArrayList(overlay.Item) = .empty;
-    for (0..d.n) |i| {
-        if (!sh.hides(i)) continue;
-        const title = a.dupe(u8, w.model.displayTitle(d.ids[i])) catch return;
-        items.append(a, .{ .title = title, .tag = @intCast(d.ids[i]) }) catch return;
+pub fn up(w: *Win, p: u.Point, width: f64) void {
+    const st = &w.title_state.strip;
+    const dn = st.down orelse return;
+    st.down = null;
+    const d = compute(w, width);
+    if (st.drag) |dr| {
+        const join = st.join;
+        const i = d.find(false, dr.id);
+        // The tab glides from where it was let go into its slot; the others are already there.
+        if (i) |k| if (!overlay.reduceMotion()) st.anim.seed(dr.id, dr.x - d.strip.x[k], u.nowMs());
+        endDrag(st);
+        startTicking(w);
+        redrawRow(w);
+        if (dn.held) {
+            if (boardui.incomingDrop(w, dn.id, w.title_view, p)) return;
+            _ = boardui.incomingClear(w);
+        }
+        if (join) |other| joinWith(w, dn.id, other) else if (i) |k| drop(w, &d, k, dr.x);
+        if (dn.held) commands.selectTab(w, dn.id) else window.changed(w);
+        return;
     }
-    if (items.items.len == 0) return;
-    const o = overflowRect(d, h);
-    overlay.showMenu(w.ns, w.title_view, .{ .x = o.x, .y = o.y + o.h }, items.items, w, hiddenPicked);
+    const h = hitAt(&d, st, p);
+    const same = h != null and d.cells[h.?.i].id == dn.id and (d.cells[h.?.i].kind == .chip) == dn.chip;
+    if (dn.chip) {
+        const g = w.model.group(dn.id) orelse return;
+        if (!same) return;
+        if (dn.clicks >= 2) return sidebar.deferRename(w, true, dn.id);
+        w.model.setFolded(dn.id, !g.folded);
+        return window.changed(w);
+    }
+    if (dn.close) {
+        if (same and h.?.close) commands.closeTabUser(w, dn.id);
+        return;
+    }
+    if (dn.held) commands.selectTab(w, dn.id);
+    if (dn.clicks >= 2) {
+        // A preview is kept first, as a double click on it always did.
+        w.model.keepOpen(dn.id);
+        sidebar.deferRename(w, false, dn.id);
+    }
 }
 
-fn hiddenPicked(ctx: ?*anyopaque, tag: i64) void {
-    const w: *Win = @ptrCast(@alignCast(ctx.?));
-    if (w.dead) return;
-    commands.selectTab(w, @intCast(tag));
+/// The dragged tab rested on `other`: a tab makes or shares a group with it, a folded group takes it in.
+fn joinWith(w: *Win, id: ws.Id, other: ws.Id) void {
+    if (w.model.group(other)) |g| return w.model.moveTab(id, .{ .group = .{ .id = other, .index = g.tabs.items.len } }) catch {};
+    const had = w.model.groupOf(other) != null;
+    const gid = w.model.groupOnto(id, other) catch return;
+    if (!had) sidebar.deferRename(w, true, gid);
+}
+
+/// Cell `k` of `d` is the slot the tab was dropped in. Its neighbours say where that is in the model: before the right one, which
+/// puts it in the group of that tab, else after the left one.
+fn drop(w: *Win, d: *const Data, k: usize, x: f64) void {
+    const id = d.cells[k].id;
+    const rowFor = struct {
+        fn f(c: sl.Cell) ws.Row {
+            return if (c.kind == .chip) .{ .header = c.id } else .{ .tab = c.id };
+        }
+    }.f;
+    const pins = d.strip.npins;
+    const right: ?sl.Cell = if (k + 1 < d.n and (k + 1 < pins) == (k < pins)) d.cells[k + 1] else null;
+    const left: ?sl.Cell = if (k > 0 and (k - 1 < pins) == (k < pins)) d.cells[k - 1] else null;
+    const inGroup = struct {
+        fn f(win: *Win, c: ?sl.Cell) ?ws.Id {
+            const cell = c orelse return null;
+            return if (cell.kind == .chip) null else win.model.groupOf(cell.id);
+        }
+    }.f;
+    var place: ws.Place = undefined;
+    if (inGroup(w, right) != null) {
+        place = w.model.dropPlace(&.{rowFor(right.?)}, 0, false);
+    } else if (left) |l| {
+        const gid = inGroup(w, l);
+        // After the last tab of a group: a tab of that group stays in it unless it was pulled well past the end.
+        const stays = gid != null and w.model.groupOf(id) != null and w.model.groupOf(id).? == gid.? and x < d.strip.x[k] + d.strip.w[k] / 4;
+        place = if (gid != null and !stays) .{ .top = w.model.locate(l.id).?.item + 1 } else w.model.dropPlace(&.{rowFor(l)}, 0, true);
+    } else if (right) |r| place = w.model.dropPlace(&.{rowFor(r)}, 0, false) else return;
+    w.model.moveTab(id, place) catch {};
+}
+
+pub fn middleUp(w: *Win, p: u.Point, width: f64) void {
+    const d = compute(w, width);
+    const h = hitAt(&d, &w.title_state.strip, p) orelse return;
+    if (d.cells[h.i].kind != .chip) commands.closeTabUser(w, d.cells[h.i].id);
+}
+
+pub fn rightDown(w: *Win, p: u.Point, width: f64) bool {
+    const d = compute(w, width);
+    const h = hitAt(&d, &w.title_state.strip, p) orelse return false;
+    sidebar.menuAt(w, w.title_view, p, d.cells[h.i].kind == .chip, d.cells[h.i].id);
+    return true;
+}
+
+pub fn scroll(w: *Win, p: u.Point, dx: f64, dy: f64, width: f64) void {
+    const d = compute(w, width);
+    if (!d.strip.overflows() or p.x < d.x0 or p.x >= d.x0 + d.strip.pins + d.strip.visible) return;
+    const st = &w.title_state.strip;
+    st.scroll = std.math.clamp(scrollNow(st) - (if (@abs(dx) > @abs(dy)) dx else dy), 0, d.strip.maxScroll());
+    st.scroll_at = 0;
+    if (w.side_state.editing != null) rename.finish(w, true);
+    redrawRow(w);
+}
+
+/// The id under `p`, for the tooltip.
+pub fn at(w: *Win, p: u.Point, width: f64) ?struct { id: ws.Id, chip: bool, close: bool } {
+    const d = compute(w, width);
+    const h = hitAt(&d, &w.title_state.strip, p) orelse return null;
+    return .{ .id = d.cells[h.i].id, .chip = d.cells[h.i].kind == .chip, .close = h.close };
+}
+
+/// The strip's tabs and chips for VoiceOver, in the order they stand.
+pub fn axSpecs(a: std.mem.Allocator, w: *Win, width: f64, out: *std.ArrayList(a11y.Spec)) !void {
+    const d = compute(w, width);
+    const st = &w.title_state.strip;
+    for (0..d.n) |i| {
+        const c = d.cells[i];
+        const lb = try a.alloc(u8, 240);
+        const r = rectOf(&d, st, i);
+        if (c.kind == .chip) {
+            const g = w.model.group(c.id) orelse continue;
+            try out.append(a, .{ .role = a11y.roles.button, .label = a11y_text.groupLabel(lb, g.name, g.tabs.items.len, g.folded, agents.groupWorking(w, g)), .rect = r, .ident = try std.fmt.allocPrint(a, "title:{d}:g{d}", .{ w.uid, c.id }) });
+        } else try out.append(a, .{ .role = a11y.roles.button, .label = sidebar.axTab(w, c.id, lb), .rect = r, .selected = c.open, .ident = try std.fmt.allocPrint(a, "title:{d}:t{d}", .{ w.uid, c.id }) });
+    }
 }

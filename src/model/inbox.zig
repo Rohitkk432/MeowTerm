@@ -82,11 +82,11 @@ pub fn agoText(buf: []u8, now: i64, at: i64) []const u8 {
     return r catch "";
 }
 
-/// What an event says about its title: "needs approval", "finished", or nothing for a terminal notice.
+/// What an event says about its title: "Needs you", "Finished", or nothing for a terminal notice.
 pub fn verb(k: Kind) []const u8 {
     return switch (k) {
-        .needs_approval => "needs approval",
-        .finished => "finished",
+        .needs_approval => "Needs you",
+        .finished => "Finished",
         .notice => "",
     };
 }

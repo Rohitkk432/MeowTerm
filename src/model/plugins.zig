@@ -1,53 +1,8 @@
-//! Settings > Plugins, pure part: the catalogue (one entry per plugin), the state a plugin is in, the group it is listed
-//! under, the hidden list, and the rules for copying a bundled program to its install path. Nothing here touches a file,
-//! a view or a process; ui/settings.zig and ui/multiui.zig ask these functions and do the work.
-//! A future plugin is one more `Entry` in `catalogue` (and a `Source` of `.available` or `.installed`).
+//! Settings > Plugins, pure part: the state claude-multi is in, whether the config file hides it, and the rules for copying a
+//! bundled program to its install path. Nothing here touches a file, a view or a process; ui/pluginsui.zig and ui/multiui.zig
+//! ask these functions and do the work.
+//! shortcut: claude-multi is the only plugin, so the page is written for it; a second one needs a list of plugins here.
 const std = @import("std");
-
-pub const Source = enum {
-    /// Ships inside the app and is always listed.
-    built_in,
-    /// Ships with MeowTerm but is not installed until the user installs it.
-    available,
-    /// Added by the user.
-    installed,
-};
-
-pub const Entry = struct {
-    /// Stable id: the key in `plugins-hidden`.
-    id: []const u8,
-    name: []const u8,
-    /// One letter in the tile.
-    tile: u8,
-    version: []const u8 = "",
-    licence: []const u8 = "",
-    source: Source,
-    blurb: []const u8,
-    /// The file name copied into `~/.local/bin` (built-in programs only), empty when the plugin has no program.
-    program: []const u8 = "",
-    /// Where the plugin writes, shown as one line in its detail pane. Empty: nothing beyond the program.
-    writes: []const u8 = "",
-};
-
-/// Every plugin MeowTerm knows. shortcut: one hand-written entry; a plugin read from a folder of manifests is the upgrade
-/// when a second plugin that ships outside the app exists.
-pub const catalogue = [_]Entry{
-    .{
-        .id = "claude-multi",
-        .name = "claude-multi",
-        .tile = 'C',
-        .version = "built in",
-        .licence = "no licence file found",
-        .source = .built_in,
-        .blurb = "Run several Claude logins side by side. MeowTerm shows each login in the agent bar, usage card, sidebar and History.",
-        .program = "claude-multi",
-    },
-};
-
-pub fn find(id: []const u8) ?*const Entry {
-    for (&catalogue) |*e| if (std.mem.eql(u8, e.id, id)) return e;
-    return null;
-}
 
 /// What the build and the machine say about a plugin's program.
 pub const Facts = struct {
@@ -71,38 +26,6 @@ pub fn stateOf(f: Facts) State {
     return if (f.bundled) .built_in_not_installed else .not_included;
 }
 
-pub const Group = enum {
-    built_in,
-    installed,
-    available,
-
-    pub fn title(self: Group) []const u8 {
-        return switch (self) {
-            .built_in => "Built in",
-            .installed => "Installed",
-            .available => "Available",
-        };
-    }
-};
-
-/// Built in plugins stay under Built in. Other plugins are Installed once installed, else Available.
-pub fn groupOf(src: Source, is_installed: bool) Group {
-    return switch (src) {
-        .built_in => .built_in,
-        .installed => .installed,
-        .available => if (is_installed) .installed else .available,
-    };
-}
-
-/// The chip text of the list row and the detail pane.
-pub fn stateLabel(s: State, enabled: bool) []const u8 {
-    return switch (s) {
-        .installed => if (enabled) "Installed, enabled" else "Installed, off",
-        .built_in_not_installed => "Not installed",
-        .not_included => "Not in this build",
-    };
-}
-
 // The hidden list
 
 /// `csv` is the `plugins-hidden` value (ids separated by commas). `legacy_card_off` is the old `claude-multi-card = false`:
@@ -112,29 +35,6 @@ pub fn isHidden(csv: []const u8, legacy_card_off: bool, id: []const u8) bool {
     var it = std.mem.splitScalar(u8, csv, ',');
     while (it.next()) |part| if (std.mem.eql(u8, std.mem.trim(u8, part, " "), id)) return true;
     return false;
-}
-
-pub fn hiddenCount(csv: []const u8, legacy_card_off: bool) usize {
-    var n: usize = 0;
-    for (catalogue) |e| {
-        if (isHidden(csv, legacy_card_off, e.id)) n += 1;
-    }
-    return n;
-}
-
-/// The new `plugins-hidden` value with `id` added (`hide`) or removed. The result is written into `buf`; ids that are not
-/// in the catalogue and duplicates are dropped, so the value cannot grow without bound.
-pub fn withHidden(buf: []u8, csv: []const u8, id: []const u8, hide: bool) []const u8 {
-    var n: usize = 0;
-    for (catalogue) |e| {
-        const was = isHidden(csv, false, e.id);
-        const now = if (std.mem.eql(u8, e.id, id)) hide else was;
-        if (!now) continue;
-        const sep: []const u8 = if (n > 0) "," else "";
-        const w = std.fmt.bufPrint(buf[n..], "{s}{s}", .{ sep, e.id }) catch break;
-        n += w.len;
-    }
-    return buf[0..n];
 }
 
 // Installing the bundled program
@@ -173,8 +73,29 @@ pub fn installPath(buf: []u8, home: []const u8, program: []const u8) ?[]const u8
     return std.fmt.bufPrint(buf, "{s}/.local/bin/{s}", .{ std.mem.trimEnd(u8, home, "/"), program }) catch null;
 }
 
-/// The three places claude-multi may be besides `~/.local/bin`, as shown to the user in the next-step box.
-pub const checked_paths = "~/.local/bin, /opt/homebrew/bin, /usr/local/bin";
+/// The note MeowTerm leaves about the copy it made: the path, then the size and time of the file it wrote.
+pub fn copyNote(buf: []u8, path: []const u8, size: i64, mtime: i64) ?[]const u8 {
+    return std.fmt.bufPrint(buf, "{s}\n{d} {d}\n", .{ path, size, mtime }) catch null;
+}
+
+/// The file at `path` is still that copy. A file somebody put in its place since has another size or time, so it is never
+/// overwritten or deleted. A note of an older MeowTerm holds the path alone, which says nothing about the file there now.
+pub fn isCopy(note: []const u8, path: []const u8, size: i64, mtime: i64) bool {
+    const t = std.mem.trim(u8, note, " \n");
+    const nl = std.mem.indexOfScalar(u8, t, '\n') orelse return false;
+    var b: [60]u8 = undefined;
+    return std.mem.eql(u8, t[0..nl], path) and std.mem.eql(u8, t[nl + 1 ..], std.fmt.bufPrint(&b, "{d} {d}", .{ size, mtime }) catch return false);
+}
+
+test "only the copy MeowTerm wrote is its own" {
+    var b: [200]u8 = undefined;
+    const note = copyNote(&b, "/h/.local/bin/x", 10, 99).?;
+    try std.testing.expect(isCopy(note, "/h/.local/bin/x", 10, 99));
+    try std.testing.expect(!isCopy(note, "/h/.local/bin/x", 11, 99));
+    try std.testing.expect(!isCopy(note, "/h/.local/bin/x", 10, 100));
+    try std.testing.expect(!isCopy(note, "/h/.local/bin/y", 10, 99));
+    try std.testing.expect(!isCopy("/h/.local/bin/x", "/h/.local/bin/x", 5, 5));
+}
 
 test "state follows the build and the machine" {
     try std.testing.expectEqual(State.installed, stateOf(.{ .bundled = true, .found = true }));
@@ -183,28 +104,11 @@ test "state follows the build and the machine" {
     try std.testing.expectEqual(State.not_included, stateOf(.{ .bundled = false, .found = false }));
 }
 
-test "groups: built in stays, available moves to installed after install" {
-    try std.testing.expectEqual(Group.built_in, groupOf(.built_in, true));
-    try std.testing.expectEqual(Group.built_in, groupOf(.built_in, false));
-    try std.testing.expectEqual(Group.available, groupOf(.available, false));
-    try std.testing.expectEqual(Group.installed, groupOf(.available, true));
-    try std.testing.expectEqual(Group.installed, groupOf(.installed, false));
-}
-
-test "hidden list round trips and honours the old card switch" {
-    var b: [64]u8 = undefined;
+test "a plugin is hidden by the file, by its own switch or its place in the list" {
     try std.testing.expect(!isHidden("", false, "claude-multi"));
     try std.testing.expect(isHidden("", true, "claude-multi"));
-    const hid = withHidden(&b, "", "claude-multi", true);
-    try std.testing.expectEqualStrings("claude-multi", hid);
-    try std.testing.expect(isHidden(hid, false, "claude-multi"));
-    var b2: [64]u8 = undefined;
-    try std.testing.expectEqualStrings("", withHidden(&b2, hid, "claude-multi", false));
-    // Unknown ids and repeats are dropped.
-    var b3: [64]u8 = undefined;
-    try std.testing.expectEqualStrings("claude-multi", withHidden(&b3, "ghost,claude-multi,claude-multi", "claude-multi", true));
-    try std.testing.expectEqual(@as(usize, 1), hiddenCount("claude-multi", false));
-    try std.testing.expectEqual(@as(usize, 0), hiddenCount("", false));
+    try std.testing.expect(isHidden("ghost, claude-multi", false, "claude-multi"));
+    try std.testing.expect(!isHidden("ghost", false, "claude-multi"));
 }
 
 test "install plan: no overwrite, no link followed, folder created when missing" {
@@ -223,13 +127,4 @@ test "install path stays inside ~/.local/bin" {
     try std.testing.expect(installPath(&b, "/Users/x", "a/b") == null);
     try std.testing.expect(installPath(&b, "/Users/x", "") == null);
     try std.testing.expect(installPath(&b, "", "claude-multi") == null);
-}
-
-test "catalogue ids are unique and the built in entry has a program" {
-    for (catalogue, 0..) |e, i| {
-        for (catalogue[i + 1 ..]) |o| try std.testing.expect(!std.mem.eql(u8, e.id, o.id));
-        if (e.source == .built_in) try std.testing.expect(e.program.len > 0);
-    }
-    try std.testing.expect(find("claude-multi") != null);
-    try std.testing.expect(find("figxit") == null);
 }

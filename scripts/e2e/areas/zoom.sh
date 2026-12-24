@@ -10,7 +10,7 @@ area_zoom() {
 
   T ZOM-03 "Overlays at 130: a context menu and a tooltip grow"
   rclick_re "tab 1 of"; sleep_ms 400; shot ZOM-03-menu-130; key escape
-  hover_name title:settings; shot ZOM-03b-tooltip-130; E
+  hover_name title:more; shot ZOM-03b-tooltip-130; E
 
   T ZOM-04 "Cmd+0 returns to 100 percent"
   key "cmd+0"; sleep_ms 700
